@@ -1,0 +1,120 @@
+package us.snakepit.hylo.core.designsystem.theme
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
+import us.snakepit.hylo.core.designsystem.color.PaletteSource
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapes
+import us.snakepit.hylo.core.designsystem.type.HyloTypography
+
+/**
+ * Root Hylo Material 3 Expressive theme (`D3`, `D4`, `D5`).
+ *
+ * Wraps [MaterialExpressiveTheme] with three-tier HCT color generation (`Signature`, `Dynamic`,
+ * `AgentSeed`), AMOLED Pure-Black dark override, `Google Sans Flex` 30-style variable typography,
+ * 9-step corner tokens, and the `Calmer Motion` accessibility toggle.
+ */
+@Composable
+fun HyloExpressiveTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    paletteSource: PaletteSource = PaletteSource.Signature,
+    amoledBlack: Boolean = false,
+    calmerMotion: Boolean = false,
+    animatePaletteTransition: Boolean = true,
+    shapes: Shapes = HyloShapes,
+    typography: Typography? = null,
+    content: @Composable () -> Unit,
+) {
+    val motionScheme = HyloMotion.resolveMotionScheme(calmerMotion = calmerMotion)
+    val targetColorScheme = HyloPaletteEngine.rememberHyloColorScheme(
+        paletteSource = paletteSource,
+        darkTheme = darkTheme,
+        amoledBlack = amoledBlack,
+    )
+    val colorScheme = if (animatePaletteTransition) {
+        animateHyloColorScheme(
+            target = targetColorScheme,
+            effectsSpec = motionScheme.defaultEffectsSpec(),
+        )
+    } else {
+        targetColorScheme
+    }
+    val resolvedTypography = typography ?: HyloTypography.rememberTypography()
+
+    MaterialExpressiveTheme(
+        colorScheme = colorScheme,
+        motionScheme = motionScheme,
+        shapes = shapes,
+        typography = resolvedTypography,
+        content = content,
+    )
+}
+
+@Composable
+private fun animateHyloColorScheme(
+    target: ColorScheme,
+    effectsSpec: FiniteAnimationSpec<Color>,
+): ColorScheme {
+    val primary by animateColorAsState(target.primary, effectsSpec, label = "hylo_primary")
+    val onPrimary by animateColorAsState(target.onPrimary, effectsSpec, label = "hylo_onPrimary")
+    val primaryContainer by animateColorAsState(target.primaryContainer, effectsSpec, label = "hylo_primaryContainer")
+    val onPrimaryContainer by animateColorAsState(target.onPrimaryContainer, effectsSpec, label = "hylo_onPrimaryContainer")
+    val secondary by animateColorAsState(target.secondary, effectsSpec, label = "hylo_secondary")
+    val onSecondary by animateColorAsState(target.onSecondary, effectsSpec, label = "hylo_onSecondary")
+    val secondaryContainer by animateColorAsState(target.secondaryContainer, effectsSpec, label = "hylo_secondaryContainer")
+    val onSecondaryContainer by animateColorAsState(target.onSecondaryContainer, effectsSpec, label = "hylo_onSecondaryContainer")
+    val tertiary by animateColorAsState(target.tertiary, effectsSpec, label = "hylo_tertiary")
+    val onTertiary by animateColorAsState(target.onTertiary, effectsSpec, label = "hylo_onTertiary")
+    val tertiaryContainer by animateColorAsState(target.tertiaryContainer, effectsSpec, label = "hylo_tertiaryContainer")
+    val onTertiaryContainer by animateColorAsState(target.onTertiaryContainer, effectsSpec, label = "hylo_onTertiaryContainer")
+    val background by animateColorAsState(target.background, effectsSpec, label = "hylo_background")
+    val onBackground by animateColorAsState(target.onBackground, effectsSpec, label = "hylo_onBackground")
+    val surface by animateColorAsState(target.surface, effectsSpec, label = "hylo_surface")
+    val onSurface by animateColorAsState(target.onSurface, effectsSpec, label = "hylo_onSurface")
+    val surfaceVariant by animateColorAsState(target.surfaceVariant, effectsSpec, label = "hylo_surfaceVariant")
+    val onSurfaceVariant by animateColorAsState(target.onSurfaceVariant, effectsSpec, label = "hylo_onSurfaceVariant")
+    val surfaceContainerLowest by animateColorAsState(target.surfaceContainerLowest, effectsSpec, label = "hylo_surfaceLowest")
+    val surfaceContainerLow by animateColorAsState(target.surfaceContainerLow, effectsSpec, label = "hylo_surfaceLow")
+    val surfaceContainer by animateColorAsState(target.surfaceContainer, effectsSpec, label = "hylo_surfaceContainer")
+    val surfaceContainerHigh by animateColorAsState(target.surfaceContainerHigh, effectsSpec, label = "hylo_surfaceHigh")
+    val surfaceContainerHighest by animateColorAsState(target.surfaceContainerHighest, effectsSpec, label = "hylo_surfaceHighest")
+    val outline by animateColorAsState(target.outline, effectsSpec, label = "hylo_outline")
+    val outlineVariant by animateColorAsState(target.outlineVariant, effectsSpec, label = "hylo_outlineVariant")
+
+    return target.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiaryContainer = onTertiaryContainer,
+        background = background,
+        onBackground = onBackground,
+        surface = surface,
+        onSurface = onSurface,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        surfaceContainerLowest = surfaceContainerLowest,
+        surfaceContainerLow = surfaceContainerLow,
+        surfaceContainer = surfaceContainer,
+        surfaceContainerHigh = surfaceContainerHigh,
+        surfaceContainerHighest = surfaceContainerHighest,
+        outline = outline,
+        outlineVariant = outlineVariant,
+    )
+}
