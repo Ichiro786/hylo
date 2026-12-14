@@ -1,0 +1,1227 @@
+package us.snakepit.hylo.ui.chat
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Looper
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import us.snakepit.hylo.coil.HardenedCoilImageLoader
+import us.snakepit.hylo.core.database.HyloDatabase
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
+import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
+import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
+import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.TokenRefreshCoordinator
+import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
+import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.HERMES_GATEWAY_SUBPROTOCOL
+import us.snakepit.hylo.core.protocol.HyloJson
+import us.snakepit.hylo.core.protocol.ValueResult
+import us.snakepit.hylo.core.security.EndpointSecurityValidator
+import us.snakepit.hylo.core.security.InMemoryCredentialVault
+import us.snakepit.hylo.ui.shell.StudioDeckShell
+import us.snakepit.hylo.ui.shell.StudioDeckTestTags
+import us.snakepit.hylo.ui.shell.StudioDeckViewModel
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp")
+class Wave2ChatAndCardsTest {
+
+    @get:Rule
+    val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private lateinit var server: MockWebServer
+    private lateinit var database: HyloDatabase
+    private lateinit var prefsScope: CoroutineScope
+    private lateinit var engineScope: CoroutineScope
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var preferencesRepository: HyloPreferencesRepository
+    private lateinit var vault: InMemoryCredentialVault
+    private lateinit var validator: EndpointSecurityValidator
+    private lateinit var hardenedOkHttp: OkHttpClient
+    private lateinit var refreshCoordinator: TokenRefreshCoordinator
+    private lateinit var restClient: HermesGatewayRestClient
+    private lateinit var sessionEngine: GatewaySessionEngine
+    private lateinit var genUiRepository: GenUiBoardRepository
+    private lateinit var genUiLivingRegistry: GenUiLivingBoardRegistry
+
+    private val trackedServerSockets = CopyOnWriteArrayList<WebSocket>()
+    private val receivedRpcFrames = CopyOnWriteArrayList<JsonObject>()
+    private val receivedClientResponses = CopyOnWriteArrayList<JsonObject>()
+    private val wsUpgradeEnabled = AtomicBoolean(true)
+    private val customRpcHandlerRef = AtomicReference<((WebSocket, JsonObject) -> Boolean)?>(null)
+    private val genUiBoardsById = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+
+        database = HyloDatabase.buildInMemory(context)
+        prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        val prefsFile = File(tempFolder.newFolder("datastore"), "wave2_prefs.preferences_pb")
+        dataStore = PreferenceDataStoreFactory.create(
+            scope = prefsScope,
+            produceFile = { prefsFile },
+        )
+        preferencesRepository = HyloPreferencesRepository(dataStore)
+
+        vault = InMemoryCredentialVault()
+        validator = EndpointSecurityValidator { host ->
+            listOf(InetAddress.getByName(host))
+        }
+        hardenedOkHttp = OkHttpClient.Builder()
+            .enforceCleartextEndpointSecurity(validator)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        refreshCoordinator = TokenRefreshCoordinator(
+            okHttpClient = hardenedOkHttp,
+            credentialVault = vault,
+            endpointSecurityValidator = validator,
+        )
+        restClient = HermesGatewayRestClient(
+            okHttpClient = hardenedOkHttp,
+            credentialVault = vault,
+            endpointSecurityValidator = validator,
+            tokenRefreshCoordinator = refreshCoordinator,
+        )
+        sessionEngine = GatewaySessionEngine(
+            okHttpClient = hardenedOkHttp,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            scope = engineScope,
+            initialBackoffMs = 80L,
+            maxBackoffMs = 150L,
+            jitterFactorProvider = { 0.0 },
+        )
+        genUiRepository = GenUiBoardRepository(
+            restClient = restClient,
+            scope = engineScope,
+        )
+        genUiLivingRegistry = GenUiLivingBoardRegistry()
+
+        installDefaultGatewayDispatcher()
+    }
+
+    @After
+    fun tearDown() {
+        sessionEngine.disconnect()
+        for (ws in trackedServerSockets) {
+            runCatching { ws.close(1000, "tearDown") }
+        }
+        engineScope.cancel()
+        prefsScope.cancel()
+        hardenedOkHttp.connectionPool.evictAll()
+        database.close()
+        runCatching { server.shutdown() }
+    }
+
+    private fun baseUrl(): String = "http://127.0.0.1:${server.port}"
+
+    private suspend fun seedPairedMachine(
+        activeProfile: String = "coder",
+    ): MachineEntity {
+        val machine = MachineEntity(
+            machineId = "machine-w2",
+            displayName = "Aurora Bench",
+            baseUrl = baseUrl(),
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = true,
+            activeProfileName = activeProfile,
+            isPrimary = true,
+            lastConnectedAtEpochMs = 1_797_280_000_000L,
+            createdAtEpochMs = 1_797_270_000_000L,
+        )
+        database.machineDao().upsertAsPrimary(machine)
+        vault.saveNativeTokens(
+            machineId = machine.machineId,
+            accessToken = "at_wave2_valid",
+            refreshToken = "rt_wave2_valid",
+            provider = "nous",
+            userId = "jason",
+        )
+        database.agentProfileDao().upsertAll(
+            listOf(
+                AgentProfileEntity(
+                    machineId = machine.machineId,
+                    profileName = "coder",
+                    displayName = "Coder",
+                    description = "Implementation engineer",
+                    modelName = "claude-opus-4-6",
+                    providerName = "anthropic",
+                    seedColorArgb = HyloColorTokens.CopperSpark.toArgb(),
+                    shapeId = "GEM",
+                    isActiveOnHost = true,
+                    updatedAtEpochMs = 1_797_280_000_000L,
+                ),
+                AgentProfileEntity(
+                    machineId = machine.machineId,
+                    profileName = "researcher",
+                    displayName = "Researcher",
+                    description = "Deep research specialist",
+                    modelName = "gemini-3-pro",
+                    providerName = "google",
+                    seedColorArgb = HyloColorTokens.JadeCanopy.toArgb(),
+                    shapeId = "CLOVER_4",
+                    isActiveOnHost = false,
+                    updatedAtEpochMs = 1_797_280_000_000L,
+                ),
+            ),
+        )
+        return machine
+    }
+
+    private fun installDefaultGatewayDispatcher() {
+        val wsListener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                trackedServerSockets.add(webSocket)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true,"session_authority":true,"replay_epoch":"ep-w2"}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = HyloJson.parseToJsonElement(text).jsonObject
+                if (frame["method"] == null && (frame["result"] != null || frame["error"] != null)) {
+                    receivedClientResponses.add(frame)
+                    return
+                }
+                receivedRpcFrames.add(frame)
+
+                val customHandler = customRpcHandlerRef.get()
+                if (customHandler != null && customHandler.invoke(webSocket, frame)) {
+                    return
+                }
+
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"capabilities_result":{"server_requests":["approval","clarify","sudo","secret","vault.code","vault.unlock_prompt","vault.save_login"]},"skin_etag":"","per_session_replay":[],"open_requests":[]}}""",
+                        )
+                    }
+                    GatewayMethods.RUNTIME_DESCRIBE -> {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-w2","profile_id":"coder","authority_epoch":4,"capabilities":["sessions-v1"],"session_create":{"sources":["gui","webapp"],"parameters":["client"]}}}""",
+                        )
+                    }
+                    GatewayMethods.PROFILES_LIST -> {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"coder","display_name":"Coder","is_default":true,"model":"claude-opus-4-6","provider":"anthropic"},{"name":"researcher","display_name":"Researcher","is_default":false,"model":"gemini-3-pro","provider":"google"}],"bot_mode_protocol":true,"install_id":"inst-w2"}}""",
+                        )
+                    }
+                    GatewayMethods.SESSION_LIST -> {
+                        val scope = frame["params"]?.jsonObject?.get("scope")?.jsonPrimitive?.content
+                        if (scope == "live") {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"live","sessions":[{"session_id":"sess-live-1","id":"sess-live-1","title":"Active Build Loop","preview":"Running gradle checks","message_count":9,"running":true,"git_branch":"feat/wave2","last_active_at":1797283900.0}]}}""",
+                            )
+                        } else {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"stored","sessions":[{"session_id":"sess-pinned-1","id":"sess-pinned-1","title":"Pinned Architecture","preview":"Approved W2-D1..W2-D10","message_count":14,"running":false,"pinned":true,"git_branch":"main","last_active_at":1797282000.0},{"session_id":"sess-stored-2","id":"sess-stored-2","title":"Database Migration v2","preview":"Exported 2.json schema","message_count":6,"running":false,"git_branch":"feat/room-v2","last_active_at":1797281000.0}]}}""",
+                            )
+                        }
+                    }
+                    GatewayMethods.SESSION_CREATE -> {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-new-gui-1","stored_session_id":"sess-new-gui-1","messages":[],"message_count":0,"running":false,"authority_epoch":4,"replay_epoch":"ep-w2","last_sequence":1,"subscription_id":"sub-new-1","revision":1,"execution_generation":1,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"Fresh GUI Thread","model":"anthropic/claude-opus-4-6","context_length":200000}}}""",
+                        )
+                    }
+                    GatewayMethods.SESSION_RESUME -> {
+                        val sid = frame["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content ?: "sess-stored-2"
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","stored_session_id":"$sid","messages":[],"messages_omitted":true,"message_count":6,"running":false,"authority_epoch":4,"replay_epoch":"ep-w2","last_sequence":5,"subscription_id":"sub-res-1","revision":2,"execution_generation":2,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"Database Migration v2","model":"anthropic/claude-opus-4-6","context_length":200000}}}""",
+                        )
+                    }
+                    GatewayMethods.SESSION_TRANSCRIPT -> {
+                        val cursor = frame["params"]?.jsonObject?.get("cursor")?.jsonPrimitive?.content
+                        if (cursor == "older-reset-cursor") {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-stored-2","reset":true,"rows":[{"row_kind":"compaction","compacted_messages":8,"row_id":1},{"row_kind":"message","role":"user","text":"Reset replacement user row","row_id":2},{"row_kind":"message","role":"assistant","text":"Reset replacement assistant reply","row_id":3}]}}""",
+                            )
+                        } else {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-stored-2","next_cursor":"older-reset-cursor","reset":false,"rows":[{"row_kind":"message","role":"user","text":"Verify Room v1 to v2 migration","row_id":10},{"row_kind":"message","role":"assistant","text":"Migration 1 -> 2 verified cleanly.","row_id":11}]}}""",
+                            )
+                        }
+                    }
+                    GatewayMethods.PROMPT_SUBMIT -> {
+                        val subId = frame["params"]?.jsonObject?.get("submission_id")?.jsonPrimitive?.content ?: "adm-1"
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"admission_id":"adm-$subId","status":"started","authority_epoch":4,"execution_generation":3,"user_row_id":42}}""",
+                        )
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                runCatching { webSocket.close(code, reason) }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path?.substringBefore('?').orEmpty()
+                return when {
+                    path == "/api/auth/ws-ticket" -> {
+                        if (!wsUpgradeEnabled.get()) {
+                            MockResponse().setResponseCode(503).setBody("""{"error":"offline"}""")
+                        } else {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"ticket":"wst_w2_live","ttl_seconds":30}""")
+                        }
+                    }
+                    path == "/api/ws" -> {
+                        if (!wsUpgradeEnabled.get()) {
+                            MockResponse().setResponseCode(503)
+                        } else {
+                            MockResponse()
+                                .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                                .withWebSocketUpgrade(wsListener)
+                        }
+                    }
+                    path.startsWith("/api/plugins/hermes-genui/blocks/") -> {
+                        val tail = path.removePrefix("/api/plugins/hermes-genui/blocks/")
+                        val blockId = tail.substringBefore('/')
+                        val subRoute = tail.substringAfter('/', missingDelimiterValue = "")
+                        when (subRoute) {
+                            "" -> {
+                                val body = genUiBoardsById[blockId]
+                                if (body != null) {
+                                    MockResponse()
+                                        .setResponseCode(200)
+                                        .setHeader("Content-Type", "application/json")
+                                        .setBody(body)
+                                } else {
+                                    MockResponse().setResponseCode(404).setBody("""{"error":"not_found"}""")
+                                }
+                            }
+                            "state" -> MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody(if (request.method == "PUT") """{"ok":true}""" else """{"state":{}}""")
+                            "versions" -> MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"versions":[{"version":1,"updated_at":1797283000.0}]}""")
+                            "markdown" -> MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"markdown":"### Fallback Markdown"}""")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                    path == "/img.png" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "image/png")
+                        .setBody("PNG")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+    }
+
+    private fun awaitCondition(
+        description: String = "condition",
+        timeoutMillis: Long = 6_000L,
+        predicate: () -> Boolean,
+    ) {
+        try {
+            composeTestRule.waitUntil(timeoutMillis = timeoutMillis) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                predicate()
+            }
+        } catch (err: Throwable) {
+            throw AssertionError("Timed out waiting for $description", err)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+    }
+
+    private fun mountStudioDeckWithWave2Chat(
+        submissionIdProvider: () -> String = { java.util.UUID.randomUUID().toString() },
+    ): Triple<StudioDeckViewModel, ChatsHubViewModel, ChatThreadViewModel> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val deckVm = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            gatewaySessionEngine = sessionEngine,
+        )
+        val chatsHubVm = ChatsHubViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            sessionSummaryDao = database.sessionSummaryDao(),
+            gatewaySessionEngine = sessionEngine,
+            genUiLivingBoardRegistry = genUiLivingRegistry,
+        )
+        val chatThreadVm = ChatThreadViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            sessionSummaryDao = database.sessionSummaryDao(),
+            pendingSubmissionDao = database.pendingSubmissionDao(),
+            gatewaySessionEngine = sessionEngine,
+            genUiBoardRepository = genUiRepository,
+            genUiLivingBoardRegistry = genUiLivingRegistry,
+            photoAttachmentEncoder = AndroidPhotoAttachmentEncoder(context),
+            submissionIdProvider = submissionIdProvider,
+        )
+
+        composeTestRule.setContent {
+            val deckState by deckVm.uiState.collectAsStateWithLifecycle()
+            HyloExpressiveTheme(
+                darkTheme = false,
+                paletteSource = deckState.resolvedPaletteSource,
+                amoledBlack = deckState.preferences.amoledDark,
+                calmerMotion = deckState.preferences.calmerMotion,
+                animatePaletteTransition = false,
+            ) {
+                StudioDeckShell(
+                    uiState = deckState,
+                    onSelectDestination = deckVm::selectDestination,
+                    onSelectAgentProfile = deckVm::selectAgentProfile,
+                    onOpenAgentSwitcher = deckVm::openAgentSwitcher,
+                    onDismissAgentSwitcher = deckVm::dismissAgentSwitcher,
+                    onOpenAppearanceSheet = deckVm::openAppearanceSheet,
+                    onDismissAppearanceSheet = deckVm::dismissAppearanceSheet,
+                    onOpenMachineSheet = deckVm::openMachineDiagnosticsSheet,
+                    onDismissMachineSheet = deckVm::dismissMachineDiagnosticsSheet,
+                    onSelectPrimaryMachine = deckVm::switchPrimaryMachine,
+                    onThemeModeChange = deckVm::setThemeMode,
+                    onPaletteSourceChange = deckVm::setPaletteSource,
+                    onAmoledDarkChange = deckVm::setAmoledDark,
+                    onCalmerMotionChange = deckVm::setCalmerMotion,
+                    onReconnect = deckVm::reconnect,
+                    onRequestReauth = {},
+                    onRequestAddMachine = {},
+                    chatsHubViewModel = chatsHubVm,
+                    chatThreadViewModel = chatThreadVm,
+                )
+            }
+        }
+        return Triple(deckVm, chatsHubVm, chatThreadVm)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun compact360dp_chatsHubMergesLiveAndStoredRosterCreatesGuiNewChatHidesShortNavAndReturnsOnBack() {
+        runBlocking { seedPairedMachine() }
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("merged live + stored roster in ChatsHubViewModel") {
+            chatsHubVm.uiState.value.sessions.size == 3
+        }
+
+        // Compact roster shows ShortNavigationBar, PINNED strip, LIVE badge, and unsegmented rows
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.SHORT_NAV).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_PINNED_STRIP).assertIsDisplayed()
+        composeTestRule.onNodeWithText("PINNED").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Active Build Loop").assertIsDisplayed()
+        composeTestRule.onNodeWithText("LIVE").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Database Migration v2").assertIsDisplayed()
+
+        //Search filter narrows visible rows cleanly (advance mainClock past 180ms keystroke debounce)
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_SEARCH_INPUT).performTextInput("room-v2")
+        composeTestRule.mainClock.advanceTimeBy(250L)
+        awaitCondition("search filter applied") {
+            chatsHubVm.uiState.value.sessions.size == 1
+        }
+        assertEquals("sess-stored-2", chatsHubVm.uiState.value.sessions.single().sessionId)
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_SEARCH_CLEAR).performClick()
+        awaitCondition("search filter cleared") {
+            chatsHubVm.uiState.value.sessions.size == 3
+        }
+
+        // Expand HyloFabMenu and tap "New chat" -> MUST pass source="gui" + client=webapp/hylo (W2-D2)
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE)
+            .assertWidthIsAtLeast(56.dp)
+            .assertHeightIsAtLeast(56.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("new GUI session created and opened in Active Chat") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val createRpc = receivedRpcFrames.lastOrNull {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_CREATE
+        }
+        assertNotNull("Expected session.create JSON-RPC request", createRpc)
+        val createParams = createRpc!!["params"]!!.jsonObject
+        assertEquals("gui", createParams["source"]?.jsonPrimitive?.content)
+        assertEquals("coder", createParams["profile"]?.jsonPrimitive?.content)
+        val createClient = createParams["client"]?.jsonObject
+        assertNotNull("session.create must include CanonicalClientIdentity", createClient)
+        assertEquals("webapp", createClient?.get("kind")?.jsonPrimitive?.content)
+        assertEquals("hylo", createClient?.get("name")?.jsonPrimitive?.content)
+
+        // W2-D9: On compact (< 600dp), opening Active Chat hides ShortNavigationBar for 100% prose + Floating Composer Dock
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.SHORT_NAV).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_THREAD_PANE).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_COMPOSER_BAR).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Fresh GUI Thread").assertIsDisplayed()
+
+        // Predictive back / top-bar back button closes Active Chat and restores ShortNavigationBar + Roster
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON)
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("returned to compact Chats roster") {
+            !chatThreadVm.uiState.value.hasActiveSession
+        }
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.SHORT_NAV).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_ROSTER_PANE).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w840dp-h900dp")
+    fun expanded840dp_rendersTwoPaneRoster360dpAndActiveChatInsideWideNavigationRailAndHonorsTranscriptReset() {
+        runBlocking { seedPairedMachine() }
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("840dp roster loaded") {
+            chatsHubVm.uiState.value.sessions.size == 3
+        }
+
+        // WideNavigationRail is shown; ShortNavigationBar is hidden; Two-Pane split renders Roster + Empty Stage
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.WIDE_RAIL).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.SHORT_NAV).assertDoesNotExist()
+
+        val rosterBounds = composeTestRule
+            .onNodeWithTag(ChatTestTags.CHATS_ROSTER_PANE)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val emptyStageBounds = composeTestRule
+            .onNodeWithTag(ChatTestTags.CHATS_TWO_PANE_EMPTY_STAGE)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        composeTestRule.onNodeWithText("Select a thread").assertIsDisplayed()
+
+        // Left Roster bench is 360.dp on >= 840.dp and sits cleanly to the left of the right Active Chat stage
+        assertEquals(360f, rosterBounds.width, 1.5f)
+        assertTrue(
+            "Expected left roster (${rosterBounds.right}) beside right stage (${emptyStageBounds.left})",
+            rosterBounds.right <= emptyStageBounds.left + 1.5f,
+        )
+
+        // Tap stored session row in left bench -> attaches in right pane while keeping left bench visible!
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}sess-stored-2")
+            .performClick()
+
+        awaitCondition("stored session attached and transcript loaded") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-stored-2" &&
+                chatThreadVm.uiState.value.timeline.size == 2
+        }
+
+        // Verify session.resume passed omit_messages = true
+        val resumeParams = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_RESUME
+        }["params"]!!.jsonObject
+        assertEquals("sess-stored-2", resumeParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals(true, resumeParams["omit_messages"]?.jsonPrimitive?.booleanOrNull)
+
+        // Both panes stay visible side-by-side; Two-Pane top bar omits compact Back button
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_ROSTER_PANE).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_THREAD_PANE).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Verify Room v1 to v2 migration").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Migration 1 -> 2 verified cleanly.").assertIsDisplayed()
+
+        // Tap "Load older" -> mock returns reset=true + compaction row, replacing previous rows cleanly (W2-D3)
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_LOAD_OLDER_TRANSCRIPT_BUTTON)
+            .performClick()
+
+        awaitCondition("transcript reset=true applied with compaction divider") {
+            chatThreadVm.uiState.value.timeline.any { it is TimelineItem.CompactionDivider }
+        }
+        composeTestRule.onNodeWithText("Context compacted").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reset replacement assistant reply").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Verify Room v1 to v2 migration").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h1000dp")
+    fun streamingAssistantTurn_rendersMarkdownActiveThenSettledWavyToolPillInlineGenUiBoardAndSubmitsFollowUpPrompt() {
+        genUiBoardsById["7f3a09bc"] = """
+            {
+              "version": 1,
+              "follow_ups": [
+                {"label": "Compare Q4 latency", "run": "Compare Q4 p99 latency across regions"},
+                {"label": "Unsafe slash", "run": "/wipe_workspace"}
+              ],
+              "blocks": [
+                {"type": "heading", "text": "Cluster Throughput"},
+                {"type": "kpis", "items": [
+                  {"label": "Requests/sec", "value": "14.2k", "delta": "+18%"}
+                ]},
+                {"type": "checklist", "title": "Rollout", "items": ["Canary healthy"]}
+              ]
+            }
+        """.trimIndent()
+
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("socket connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+
+        // Open new GUI session directly
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("active session sess-new-gui-1 open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val serverWs = trackedServerSockets.last()
+
+        // 1. Stream message.start + reasoning + active tool.start -> verify Thinking & HyloWavyProgressBar
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-new-gui-1","seq":2,"replay_epoch":"ep-w2","authority_epoch":4,"execution_generation":2,"payload":{"turn_id":"turn-genui-1"}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"reasoning.delta","session_id":"sess-new-gui-1","seq":3,"replay_epoch":"ep-w2","payload":{"text":"Inspecting regional telemetry..."}}}""",
+        )
+        awaitCondition("streaming reasoning header visible") {
+            composeTestRule.onAllNodesWithText("Thinking...").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"reasoning.available","session_id":"sess-new-gui-1","seq":4,"replay_epoch":"ep-w2","payload":{"text":"Inspecting regional telemetry..."}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"tool.start","session_id":"sess-new-gui-1","seq":5,"replay_epoch":"ep-w2","payload":{"tool_id":"tc-1","name":"show_blocks","preview":"title=Cluster Throughput"}}}""",
+        )
+
+        awaitCondition("active tool group pill with HyloWavyProgressBar rendered") {
+            val turn = chatThreadVm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantTurn>().lastOrNull()
+            val group = turn?.parts?.filterIsInstance<AssistantTurnPart.ToolGroup>()?.firstOrNull()
+            group != null && group.runningCount == 1
+        }
+        val toolGroupPart = chatThreadVm.uiState.value.timeline
+            .filterIsInstance<TimelineItem.AssistantTurn>()
+            .single()
+            .parts
+            .filterIsInstance<AssistantTurnPart.ToolGroup>()
+            .single()
+
+        composeTestRule.onNodeWithText("Running show_blocks").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHAT_TOOL_WAVY_BAR_PREFIX}${toolGroupPart.partId}")
+            .assertIsDisplayed()
+
+        // 2. Complete tool -> wavy bar MUST disappear and settle into "Used 1 tool" (Anti-Pattern #3)
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"tool.complete","session_id":"sess-new-gui-1","seq":6,"replay_epoch":"ep-w2","payload":{"tool_id":"tc-1","name":"show_blocks","duration_s":0.8,"summary":"Board 7f3a09bc ready"}}}""",
+        )
+        awaitCondition("tool group settled") {
+            val turn = chatThreadVm.uiState.value.timeline.filterIsInstance<TimelineItem.AssistantTurn>().single()
+            turn.parts.filterIsInstance<AssistantTurnPart.ToolGroup>().single().runningCount == 0
+        }
+        composeTestRule.onNodeWithText("Used 1 tool").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHAT_TOOL_WAVY_BAR_PREFIX}${toolGroupPart.partId}")
+            .assertDoesNotExist()
+
+        // 3. Stream Markdown + inline ::blocks{id="7f3a09bc"} + session.usage + message.complete
+        val markdownWithBoard = "### Telemetry Summary\\nHere is the live regional breakdown:\\n::blocks{id=\\\"7f3a09bc\\\"}\\nAll SLOs green."
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"sess-new-gui-1","seq":7,"replay_epoch":"ep-w2","payload":{"turn_id":"turn-genui-1","segment":0,"offset":0,"text":"$markdownWithBoard"}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"session.usage","session_id":"sess-new-gui-1","seq":8,"replay_epoch":"ep-w2","payload":{"model":"anthropic/claude-opus-4-6","context_tokens":84000,"context_length":200000,"prompt_tokens":80000,"completion_tokens":4000}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-new-gui-1","seq":9,"replay_epoch":"ep-w2","payload":{"text":"$markdownWithBoard","status":"complete"}}}""",
+        )
+
+        // Wait for GenUiBoardRepository to fetch /api/plugins/hermes-genui/blocks/7f3a09bc and mount inline!
+        awaitCondition("inline GenUI board Cluster Throughput rendered") {
+            composeTestRule.onAllNodesWithText("Cluster Throughput").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Raw ::blocks tag is stripped; Markdown prose, usage chip ("42%"), and native GenUI board are all visible
+        composeTestRule.onNodeWithText("::blocks", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Telemetry Summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cluster Throughput").assertIsDisplayed()
+        composeTestRule.onNodeWithText("14.2k").assertIsDisplayed()
+        composeTestRule.onNodeWithText("42%").assertIsDisplayed()
+
+        // 4. Unsafe slash follow-up ("/wipe_workspace") MUST be stripped by GenUiSafetyFilter and never rendered
+        composeTestRule.onNodeWithText("Unsafe slash").assertDoesNotExist()
+        val submitsBefore = receivedRpcFrames.count {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT
+        }
+
+        // 5. Tap valid GenUI follow-up "Compare Q4 latency" -> dispatches real prompt.submit turn!
+        composeTestRule
+            .onNodeWithText("Compare Q4 latency")
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("GenUI follow-up prompt.submit dispatched") {
+            receivedRpcFrames.count { it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT } == submitsBefore + 1
+        }
+        val submitParams = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT
+        }["params"]!!.jsonObject
+        assertEquals("sess-new-gui-1", submitParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals("Compare Q4 p99 latency across regions", submitParams["text"]?.jsonPrimitive?.content)
+        assertEquals(true, submitParams["clarify_batch"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun crashDurableOutbox_persistsPendingSubmissionAcrossDisconnectAndRetriesWithExactSameSubmissionId() {
+        runBlocking { seedPairedMachine() }
+        val generatedIds = listOf("sub-durable-001", "sub-durable-002", "sub-durable-003")
+        val idCursor = AtomicInteger(0)
+
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat(
+            submissionIdProvider = { generatedIds[idCursor.getAndIncrement()] },
+        )
+
+        awaitCondition("connected before creating session") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session sess-new-gui-1 open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        // Take gateway offline BEFORE user taps Send
+        wsUpgradeEnabled.set(false)
+        sessionEngine.disconnect()
+        awaitCondition("gateway disconnected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Disconnected
+        }
+
+        // User types a message in Floating M3E Composer Dock and taps Send while offline
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_COMPOSER_INPUT)
+            .performTextInput("Ship Wave 2 release candidate")
+        awaitCondition("draft updated in ViewModel") {
+            chatThreadVm.uiState.value.draftText == "Ship Wave 2 release candidate"
+        }
+        composeTestRule
+            .onNodeWithContentDescription("Send message")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        // Outbox persists PendingSubmissionEntity with exact "sub-durable-001" and renders optimistic capsule
+        awaitCondition("pending outbox row stored in Room") {
+            chatThreadVm.uiState.value.pendingOutbox.size == 1
+        }
+        assertEquals("", chatThreadVm.uiState.value.draftText)
+        assertEquals("sub-durable-001", chatThreadVm.uiState.value.pendingOutbox.single().submissionId)
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHAT_PENDING_CAPSULE_PREFIX}sub-durable-001")
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Waiting to reconnect").assertIsDisplayed()
+
+        runBlocking {
+            val dbRow = database.pendingSubmissionDao().getById("sub-durable-001")
+            assertNotNull(dbRow)
+            assertEquals(PendingSubmissionStatus.PENDING, dbRow?.status)
+            assertEquals("Ship Wave 2 release candidate", dbRow?.text)
+        }
+
+        // Restore connectivity -> reconnect flushes outbox reusing EXACT "sub-durable-001" (never "sub-durable-002"!)
+        wsUpgradeEnabled.set(true)
+        sessionEngine.connect("machine-w2", force = true)
+
+        awaitCondition("outbox flushed on reconnect and admitted to timeline") {
+            chatThreadVm.uiState.value.pendingOutbox.isEmpty() &&
+                chatThreadVm.uiState.value.timeline.any {
+                    it is TimelineItem.UserMessage && it.text == "Ship Wave 2 release candidate"
+                }
+        }
+
+        val submitFrames = receivedRpcFrames.filter {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT
+        }
+        assertEquals(1, submitFrames.size)
+        val flushedParams = submitFrames.single()["params"]!!.jsonObject
+        assertEquals(
+            "Outbox retry MUST reuse original client-generated submission_id",
+            "sub-durable-001",
+            flushedParams["submission_id"]?.jsonPrimitive?.content,
+        )
+        assertEquals("Ship Wave 2 release candidate", flushedParams["text"]?.jsonPrimitive?.content)
+        assertEquals(1, idCursor.get())
+
+        runBlocking {
+            assertEquals(null, database.pendingSubmissionDao().getById("sub-durable-001"))
+        }
+
+        // Settle the admitted turn so the session returns to idle ("Send message" mode)
+        val reconnectedServerWs = trackedServerSockets.last()
+        reconnectedServerWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-new-gui-1","seq":15,"replay_epoch":"ep-w2","payload":{"text":"Release candidate shipped.","status":"complete"}}}""",
+        )
+        awaitCondition("turn settled back to idle") {
+            !chatThreadVm.uiState.value.isRunning
+        }
+
+        // Also verify definitive non-admission JSON-RPC error clears outbox row and restores user draft (W2-D5)
+        customRpcHandlerRef.set { ws, frame ->
+            if (frame["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT) {
+                val id = frame["id"]!!.jsonPrimitive.content
+                ws.send("""{"jsonrpc":"2.0","id":"$id","error":{"code":-32000,"message":"Session locked by another run"}}""")
+                true
+            } else {
+                false
+            }
+        }
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_COMPOSER_INPUT)
+            .performTextInput("Draft to restore on reject")
+        awaitCondition("second draft ready") {
+            chatThreadVm.uiState.value.draftText == "Draft to restore on reject"
+        }
+        composeTestRule.onNodeWithContentDescription("Send message").performClick()
+
+        awaitCondition("non-admitted prompt restores draft and clears outbox") {
+            chatThreadVm.uiState.value.pendingOutbox.isEmpty() &&
+                chatThreadVm.uiState.value.draftText == "Draft to restore on reject" &&
+                chatThreadVm.uiState.value.statusNotice == "Session locked by another run"
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun approvalCard_enforcesTwoStepAlwaysArmingGuardAndSupportsNetworkDenyReason() {
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val serverWs = trackedServerSockets.last()
+
+        // 1. Push high-risk command approval -> test 2-step arming guard on Always!
+        serverWs.send(
+            """{"jsonrpc":"2.0","id":"srq-ap-always","method":"approval","params":{"session_id":"sess-new-gui-1","request_id":"ap-1","kind":"command","command":"rm -rf build/tmp-cache","risk":"high","choices":["once","session","always","deny"]}}""",
+        )
+
+        awaitCondition("ApprovalCard displayed") {
+            chatThreadVm.uiState.value.inlineServerRequests.size == 1
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.SERVER_REQ_APPROVAL_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Approval needed").assertIsDisplayed()
+        composeTestRule.onNodeWithText("HIGH RISK").assertIsDisplayed()
+        composeTestRule.onNodeWithText("rm -rf build/tmp-cache").assertIsDisplayed()
+
+        // First tap on Always MUST NOT send RPC response; MUST arm with "Tap again to save rule"!
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.APPROVAL_BTN_ALWAYS)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "First tap on Always must NEVER send an immediate approval response",
+            receivedClientResponses.none { it["id"]?.jsonPrimitive?.content == "srq-ap-always" },
+        )
+        composeTestRule.onNodeWithText("Tap again to save rule").assertIsDisplayed()
+        assertEquals(1, chatThreadVm.uiState.value.inlineServerRequests.size)
+
+        // Second tap while armed sends {"choice":"always"} and clears the card!
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.APPROVAL_BTN_ALWAYS)
+            .performClick()
+
+        awaitCondition("Always approval response delivered") {
+            receivedClientResponses.any { it["id"]?.jsonPrimitive?.content == "srq-ap-always" } &&
+                chatThreadVm.uiState.value.inlineServerRequests.isEmpty()
+        }
+        val alwaysReply = receivedClientResponses.single {
+            it["id"]?.jsonPrimitive?.content == "srq-ap-always"
+        }
+        assertEquals("always", alwaysReply["result"]?.jsonObject?.get("choice")?.jsonPrimitive?.content)
+
+        // 2. Push network approval -> verify optional deny reason submission
+        serverWs.send(
+            """{"jsonrpc":"2.0","id":"srq-ap-net","method":"approval","params":{"session_id":"sess-new-gui-1","request_id":"ap-2","kind":"network","host":"untrusted.example.org:443","choices":["once","deny"]}}""",
+        )
+        awaitCondition("Network approval card displayed") {
+            chatThreadVm.uiState.value.inlineServerRequests.size == 1
+        }
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.APPROVAL_DENY_REASON_INPUT)
+            .performTextInput("External host blocked by policy")
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.APPROVAL_BTN_DENY)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("Network deny response sent") {
+            receivedClientResponses.any { it["id"]?.jsonPrimitive?.content == "srq-ap-net" }
+        }
+        val denyResult = receivedClientResponses.single {
+            it["id"]?.jsonPrimitive?.content == "srq-ap-net"
+        }["result"]!!.jsonObject
+        assertEquals("deny", denyResult["choice"]?.jsonPrimitive?.content)
+        assertEquals("External host blocked by policy", denyResult["reason"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun clarifyCard_stepsMultiQuestionChipsAndCustomInputAndSubmitsCanonicalAnswers() {
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val serverWs = trackedServerSockets.last()
+        serverWs.send(
+            """
+            {
+              "jsonrpc": "2.0",
+              "id": "srq-clarify-1",
+              "method": "clarify",
+              "params": {
+                "session_id": "sess-new-gui-1",
+                "questions": [
+                  {"qid": "env", "question": "Target environment?", "choices": ["Staging", "Production"], "multi_select": false},
+                  {"qid": "checks", "question": "Verification gates?", "choices": ["Unit tests", "Lint"], "multi_select": true}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        awaitCondition("ClarifyCard displayed") {
+            chatThreadVm.uiState.value.inlineServerRequests.size == 1
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.SERVER_REQ_CLARIFY_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Agent question").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Target environment?").assertIsDisplayed()
+
+        // Step 1: Select single-choice "Staging" and tap "Next"
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CLARIFY_CHIP_PREFIX}env_0")
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CLARIFY_NEXT_SUBMIT_BUTTON)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        // Step 2: Select both multi-select chips + custom "Other..." text and tap "Submit answers"
+        composeTestRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Verification gates?").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ChatTestTags.CLARIFY_CHIP_PREFIX}checks_0").performClick()
+        composeTestRule.onNodeWithTag("${ChatTestTags.CLARIFY_CHIP_PREFIX}checks_1").performClick()
+        composeTestRule.onNodeWithTag(ChatTestTags.CLARIFY_OTHER_INPUT).performTextInput("APK size check")
+        composeTestRule.onNodeWithTag(ChatTestTags.CLARIFY_NEXT_SUBMIT_BUTTON).performClick()
+
+        awaitCondition("ClarifyResult delivered over /api/ws") {
+            receivedClientResponses.any { it["id"]?.jsonPrimitive?.content == "srq-clarify-1" } &&
+                chatThreadVm.uiState.value.inlineServerRequests.isEmpty()
+        }
+
+        val clarifyResult = receivedClientResponses.single {
+            it["id"]?.jsonPrimitive?.content == "srq-clarify-1"
+        }["result"]!!.jsonObject
+        assertEquals("submitted", clarifyResult["outcome"]?.jsonPrimitive?.content)
+        val answers = clarifyResult["answers"]!!.jsonObject
+        assertEquals("Staging", answers["env"]?.jsonPrimitive?.content)
+        assertEquals("Unit tests, Lint, APK size check", answers["checks"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun secretVaultSheet_appliesFlagSecureOnOpenSubmitsRedactedCredentialsAndClearsFlagSecureOnCancelAndSubmit() {
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        // Baseline: FLAG_SECURE is NOT set before a secret/vault server_request arrives
+        assertEquals(
+            0,
+            composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE,
+        )
+
+        val serverWs = trackedServerSockets.last()
+
+        // 1. Push sudo request -> verify FLAG_SECURE set, then Cancel clears FLAG_SECURE reliably
+        serverWs.send(
+            """{"jsonrpc":"2.0","id":"srq-sudo-1","method":"sudo","params":{"session_id":"sess-new-gui-1","command":"systemctl restart hermes-gateway"}}""",
+        )
+        awaitCondition("sudo SecretVaultSheet mounted") {
+            chatThreadVm.uiState.value.activeSecretRequest?.id == "srq-sudo-1"
+        }
+        composeTestRule.onNodeWithText("FLAG_SECURE · NEVER LOGGED").assertIsDisplayed()
+        assertTrue(
+            "Expected FLAG_SECURE set while sudo SecretVaultSheet is open",
+            (composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.SECRET_VAULT_CANCEL_BUTTON)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("sudo SecretVaultSheet dismissed on Cancel") {
+            chatThreadVm.uiState.value.activeSecretRequest == null &&
+                receivedClientResponses.any { it["id"]?.jsonPrimitive?.content == "srq-sudo-1" }
+        }
+        assertEquals(
+            "Expected FLAG_SECURE cleared immediately after cancelling SecretVaultSheet",
+            0,
+            composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE,
+        )
+        val sudoCancelReply = receivedClientResponses.single {
+            it["id"]?.jsonPrimitive?.content == "srq-sudo-1"
+        }
+        assertNotNull("Cancelling sudo must send JSON-RPC error response", sudoCancelReply["error"])
+
+        // 2. Push vault.save_login -> verify FLAG_SECURE re-applied, submit dual credentials, and verify cleanup + redaction
+        serverWs.send(
+            """{"jsonrpc":"2.0","id":"srq-vault-save-1","method":"vault.save_login","params":{"session_id":"sess-new-gui-1","site":"github.com","origin":"https://github.com"}}""",
+        )
+        awaitCondition("vault.save_login SecretVaultSheet mounted") {
+            chatThreadVm.uiState.value.activeSecretRequest?.id == "srq-vault-save-1"
+        }
+        composeTestRule.onNodeWithText("Save host login").assertIsDisplayed()
+        assertTrue(
+            "Expected FLAG_SECURE re-applied for vault.save_login sheet",
+            (composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.SECRET_VAULT_PRIMARY_INPUT)
+            .performTextInput("operator@snakepit.us")
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.SECRET_VAULT_SECONDARY_INPUT)
+            .performTextInput("ultra-secret-vault-pw-99")
+
+        // Verify ValueResult redacts toString()
+        val sampleValueResult = ValueResult(value = "ultra-secret-vault-pw-99")
+        assertFalse(sampleValueResult.toString().contains("ultra-secret-vault-pw-99"))
+        assertTrue(sampleValueResult.toString().contains("[REDACTED]"))
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.SECRET_VAULT_SUBMIT_BUTTON)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("vault.save_login response delivered and sheet dismissed") {
+            chatThreadVm.uiState.value.activeSecretRequest == null &&
+                receivedClientResponses.any { it["id"]?.jsonPrimitive?.content == "srq-vault-save-1" }
+        }
+        assertEquals(
+            "Expected FLAG_SECURE cleared after submitting SecretVaultSheet",
+            0,
+            composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE,
+        )
+
+        val saveReplyValue = receivedClientResponses.single {
+            it["id"]?.jsonPrimitive?.content == "srq-vault-save-1"
+        }["result"]!!.jsonObject["value"]!!.jsonPrimitive.content
+        val decodedLogin = HyloJson.parseToJsonElement(saveReplyValue).jsonObject
+        assertEquals("operator@snakepit.us", decodedLogin["identifier"]?.jsonPrimitive?.content)
+        assertEquals("ultra-secret-vault-pw-99", decodedLogin["password"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun hardenedCoilImageLoaderAndPhotoAttachmentEncoder_enforceCleartextPolicyDownscale2048pxAndRedactBase64() {
+        // 1. Verify HardenedCoilImageLoader traverses Hylo's cleartext-enforcing OkHttpClient (D11, W2-D1, W2-D7)
+        val allowPrivateCleartext = AtomicBoolean(false)
+        val callFactory = HardenedCoilImageLoader.createCallFactory(
+            sharedOkHttpClient = hardenedOkHttp,
+            allowPrivateCleartextProvider = { allowPrivateCleartext.get() },
+        )
+
+        val privateHttpImageRequest = Request.Builder()
+            .url("${baseUrl()}/img.png")
+            .get()
+            .build()
+
+        // Default allowPrivateCleartext == false MUST block cleartext HTTP even to 127.0.0.1!
+        try {
+            callFactory.newCall(privateHttpImageRequest).execute().close()
+            fail("Expected cleartext HTTP image fetch to fail closed when allowPrivateCleartext is false")
+        } catch (_: IOException) {
+            // Expected fail-closed rejection
+        }
+
+        // Opting into allowPrivateCleartext == true permits private/loopback HTTP image fetch
+        allowPrivateCleartext.set(true)
+        callFactory.newCall(privateHttpImageRequest).execute().use { response ->
+            assertEquals(200, response.code)
+        }
+
+        // Public-IP cleartext HTTP MUST STILL fail closed even when allowPrivateCleartext == true!
+        val publicHttpImageRequest = Request.Builder()
+            .url("http://93.184.216.34/img.png")
+            .get()
+            .build()
+        try {
+            callFactory.newCall(publicHttpImageRequest).execute().close()
+            fail("Expected public-IP cleartext HTTP image fetch to be blocked unconditionally")
+        } catch (_: IOException) {
+            // Expected unconditional rejection of public cleartext HTTP
+        }
+
+        // 2. Verify AndroidPhotoAttachmentEncoder downscales > 2048px images to <= 2048px and redacts base64 toString()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val oversizedFile = File(tempFolder.newFolder("photos"), "oversized_capture.jpg")
+        val sourceBitmap = Bitmap.createBitmap(3000, 1500, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(42, 120, 210))
+        }
+        FileOutputStream(oversizedFile).use { out ->
+            assertTrue(sourceBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out))
+        }
+        sourceBitmap.recycle()
+
+        val encoder = AndroidPhotoAttachmentEncoder(context = context)
+        val encoded = runBlocking {
+            encoder.encode(Uri.fromFile(oversizedFile))
+        }
+
+        assertEquals(2048, encoded.width)
+        assertEquals(1024, encoded.height)
+        assertEquals("image/jpeg", encoded.mime)
+        assertEquals("jpg", encoded.ext)
+        assertTrue(encoded.base64Data.isNotBlank())
+        assertFalse(
+            "EncodedPhotoAttachment.toString() must redact raw base64 payload",
+            encoded.toString().contains(encoded.base64Data),
+        )
+        assertTrue(encoded.toString().contains("base64Data=[REDACTED]"))
+    }
+}

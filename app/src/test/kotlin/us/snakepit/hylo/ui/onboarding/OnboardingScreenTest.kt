@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -178,19 +179,47 @@ class OnboardingScreenTest {
         assertFalse(viewModel.uiState.value.allowPrivateCleartext)
         composeTestRule.onNodeWithTag(OnboardingTestTags.ALLOW_CLEARTEXT_SWITCH).assertDoesNotExist()
 
-        composeTestRule
+        val checkHostLeft = composeTestRule
             .onNodeWithTag(OnboardingTestTags.CHECK_HOST_BUTTON)
             .performScrollTo()
             .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .left
 
-        composeTestRule
+        val advancedToggleLeft = composeTestRule
             .onNodeWithTag(OnboardingTestTags.ADVANCED_NETWORK_TOGGLE)
             .performScrollTo()
             .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .left
+
+        val advancedLabelLeft = composeTestRule
+            .onNodeWithTag(OnboardingTestTags.ADVANCED_NETWORK_TOGGLE, useUnmergedTree = true)
+            .onChildren()
+            .onFirst()
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .left
+
+        val urlInputLeft = composeTestRule
+            .onNodeWithTag(OnboardingTestTags.URL_INPUT)
+            .performScrollTo()
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .left
+
+        // W2-D9 & DIRECTION-wave2-chat.md §6: Advanced network options aligns flush with Gateway URL & Check host
+        // (0.dp horizontal contentPadding -> label sits at exact 24.dp icon + 6.dp spacer = 30.dp, not 42.dp!)
+        val expectedIconPlusSpacerPx = with(composeTestRule.density) { 30.dp.toPx() }
+        assertEquals(urlInputLeft, advancedToggleLeft, 0.5f)
+        assertEquals(checkHostLeft, advancedToggleLeft, 0.5f)
+        assertEquals(urlInputLeft + expectedIconPlusSpacerPx, advancedLabelLeft, 1.5f)
 
         // Enter private-LAN HTTP URL without opting in
         composeTestRule
