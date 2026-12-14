@@ -1,0 +1,920 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package us.snakepit.hylo.ui.onboarding
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.view.WindowManager
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.network.GatewayHostProbe
+import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+
+/**
+ * Abstraction over RFC 8252 Chrome Custom Tabs launching (`D8`) so Robolectric UI tests can
+ * intercept the loopback redirect URI deterministically without an installed browser package.
+ */
+fun interface NativeAuthTabLauncher {
+    fun launch(context: Context, authorizeUrl: String)
+
+    companion object {
+        val ChromeCustomTab: NativeAuthTabLauncher = NativeAuthTabLauncher { context, authorizeUrl ->
+            val uri = Uri.parse(authorizeUrl)
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+            if (context !is Activity) {
+                customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                customTabsIntent.launchUrl(context, uri)
+            }.onFailure {
+                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                runCatching { context.startActivity(fallback) }
+            }
+        }
+    }
+}
+
+@Composable
+fun OnboardingScreen(
+    viewModel: OnboardingViewModel,
+    onOnboardingComplete: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onNavigateBack: (() -> Unit)? = null,
+    authTabLauncher: NativeAuthTabLauncher = NativeAuthTabLauncher.ChromeCustomTab,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel, context, authTabLauncher) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is OnboardingEffect.LaunchAuthTab -> {
+                    authTabLauncher.launch(context, effect.authorizeUrl)
+                }
+
+                is OnboardingEffect.Completed -> {
+                    onOnboardingComplete(effect.machineId)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.statusNotice) {
+        val notice = uiState.statusNotice ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = notice,
+            actionLabel = "Retry",
+            duration = SnackbarDuration.Short,
+        )
+        viewModel.dismissStatusNotice()
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.retryLastAuthAttempt()
+        }
+    }
+
+    OnboardingContent(
+        uiState = uiState,
+        snackbarHostState = snackbarHostState,
+        onUrlChanged = viewModel::onUrlChanged,
+        onDisplayNameChanged = viewModel::onDisplayNameChanged,
+        onToggleAdvancedOptions = viewModel::toggleAdvancedOptions,
+        onAllowPrivateCleartextChanged = viewModel::onAllowPrivateCleartextChanged,
+        onCheckHost = viewModel::probeHost,
+        onSelectProvider = viewModel::startInteractivePkce,
+        onCancelPkce = viewModel::cancelActivePkce,
+        onOpenSessionTokenSheet = viewModel::openSessionTokenSheet,
+        onDismissSessionTokenSheet = viewModel::dismissSessionTokenSheet,
+        onSessionTokenChanged = viewModel::onSessionTokenChanged,
+        onToggleSessionTokenVisibility = viewModel::toggleSessionTokenVisibility,
+        onVerifySessionToken = viewModel::verifyAndSaveSessionToken,
+        modifier = modifier,
+        onNavigateBack = onNavigateBack,
+    )
+}
+
+@Composable
+internal fun OnboardingContent(
+    uiState: OnboardingUiState,
+    snackbarHostState: SnackbarHostState,
+    onUrlChanged: (String) -> Unit,
+    onDisplayNameChanged: (String) -> Unit,
+    onToggleAdvancedOptions: () -> Unit,
+    onAllowPrivateCleartextChanged: (Boolean) -> Unit,
+    onCheckHost: () -> Unit,
+    onSelectProvider: (AuthProviderDescriptor) -> Unit,
+    onCancelPkce: () -> Unit,
+    onOpenSessionTokenSheet: () -> Unit,
+    onDismissSessionTokenSheet: () -> Unit,
+    onSessionTokenChanged: (String) -> Unit,
+    onToggleSessionTokenVisibility: () -> Unit,
+    onVerifySessionToken: () -> Unit,
+    modifier: Modifier = Modifier,
+    onNavigateBack: (() -> Unit)? = null,
+) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    Scaffold(
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = {
+                    Text(
+                        text = if (uiState.reauthMachineId != null) "Reconnect gateway" else "Hylo",
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                    )
+                },
+                subtitle = {
+                    Text(
+                        text = "Atelier Switchboard • hermes-gateway-v1",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                navigationIcon = {
+                    if (onNavigateBack != null) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Studio Deck",
+                            )
+                        }
+                    }
+                },
+                windowInsets = WindowInsets.statusBars,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState)
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            OnboardingHeroCard(
+                isLoading = uiState.isProbing || uiState.isAuthenticating,
+                isProbed = uiState.probedHost != null,
+            )
+
+            GatewayEndpointFormCard(
+                uiState = uiState,
+                onUrlChanged = onUrlChanged,
+                onDisplayNameChanged = onDisplayNameChanged,
+                onToggleAdvancedOptions = onToggleAdvancedOptions,
+                onAllowPrivateCleartextChanged = onAllowPrivateCleartextChanged,
+                onCheckHost = onCheckHost,
+            )
+
+            if (uiState.probeError != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(OnboardingTestTags.PROBE_ERROR_CARD),
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Text(
+                        text = uiState.probeError,
+                        modifier = Modifier.padding(14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            val probedHost = uiState.probedHost
+            if (probedHost != null) {
+                ProbedAuthSection(
+                    probedHost = probedHost,
+                    isAuthenticating = uiState.isAuthenticating,
+                    activeProvider = uiState.activeAuthProvider,
+                    onSelectProvider = onSelectProvider,
+                    onCancelPkce = onCancelPkce,
+                    onOpenSessionTokenSheet = onOpenSessionTokenSheet,
+                )
+            }
+        }
+    }
+
+    if (uiState.isSessionTokenSheetOpen) {
+        SessionTokenSecureSheet(
+            tokenInput = uiState.sessionTokenInput,
+            tokenVisible = uiState.sessionTokenVisible,
+            tokenError = uiState.sessionTokenError,
+            isVerifying = uiState.isAuthenticating,
+            normalizedBaseUrl = uiState.probedHost?.normalizedBaseUrl.orEmpty(),
+            onTokenChanged = onSessionTokenChanged,
+            onToggleVisibility = onToggleSessionTokenVisibility,
+            onVerify = onVerifySessionToken,
+            onDismiss = onDismissSessionTokenSheet,
+        )
+    }
+}
+
+@Composable
+private fun OnboardingHeroCard(
+    isLoading: Boolean,
+    isProbed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(OnboardingTestTags.HERO_CARD),
+        shape = MaterialTheme.shapes.extraLargeIncreased,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isLoading) {
+                HyloContainedLoadingIndicator(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .testTag(OnboardingTestTags.HERO_LOADER),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.onPrimary,
+                    contentDescription = "Probing gateway host",
+                )
+            } else {
+                AgentPolygonAvatar(
+                    shapeId = AgentShapeId.COOKIE_9,
+                    contentDescription = "Hylo gateway emblem",
+                    monogram = "H",
+                    active = isProbed,
+                    visualSize = 64.dp,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+
+            Text(
+                text = "Link your gateway",
+                style = MaterialTheme.typography.headlineLargeEmphasized,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+
+            Text(
+                text = "Connect Hylo to a Hermes Gateway Webapp host on your LAN, Tailscale, or HTTPS tunnel.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GatewayEndpointFormCard(
+    uiState: OnboardingUiState,
+    onUrlChanged: (String) -> Unit,
+    onDisplayNameChanged: (String) -> Unit,
+    onToggleAdvancedOptions: () -> Unit,
+    onAllowPrivateCleartextChanged: (Boolean) -> Unit,
+    onCheckHost: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val urlError = uiState.urlError
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.largeIncreased,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = uiState.urlInput,
+                onValueChange = onUrlChanged,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .semantics {
+                        if (urlError != null) {
+                            error(urlError)
+                        }
+                    }
+                    .testTag(OnboardingTestTags.URL_INPUT),
+                enabled = !uiState.isProbing && !uiState.isAuthenticating,
+                label = { Text("Gateway URL") },
+                placeholder = {
+                    Text(
+                        text = "https://hermes.example.com",
+                        fontFamily = HyloMonoFontFamily,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                singleLine = true,
+                isError = urlError != null,
+                supportingText = urlError?.let { errText ->
+                    {
+                        Text(
+                            text = errText,
+                            modifier = Modifier.testTag(OnboardingTestTags.URL_ERROR_TEXT),
+                        )
+                    }
+                },
+                shape = MaterialTheme.shapes.small,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { onCheckHost() },
+                ),
+            )
+
+            TextButton(
+                onClick = onToggleAdvancedOptions,
+                modifier = Modifier
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    )
+                    .testTag(OnboardingTestTags.ADVANCED_NETWORK_TOGGLE),
+            ) {
+                Icon(
+                    imageVector = if (uiState.advancedOptionsExpanded) {
+                        Icons.Default.ExpandLess
+                    } else {
+                        Icons.Default.ExpandMore
+                    },
+                    contentDescription = null,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Advanced network options",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
+            }
+
+            if (uiState.advancedOptionsExpanded) {
+                OutlinedTextField(
+                    value = uiState.displayNameInput,
+                    onValueChange = onDisplayNameChanged,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(OnboardingTestTags.DISPLAY_NAME_INPUT),
+                    enabled = !uiState.isProbing && !uiState.isAuthenticating,
+                    label = { Text("Machine label (optional)") },
+                    placeholder = { Text("Studio workstation") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                )
+
+                SegmentedListItem(
+                    checked = uiState.allowPrivateCleartext,
+                    onCheckedChange = onAllowPrivateCleartextChanged,
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.ALLOW_CLEARTEXT_SWITCH),
+                    enabled = !uiState.isProbing && !uiState.isAuthenticating,
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    supportingContent = {
+                        Text(
+                            text = "Permits cleartext http:// only on loopback, RFC1918, ULA, or 100.64.0.0/10.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = uiState.allowPrivateCleartext,
+                            onCheckedChange = null,
+                            enabled = !uiState.isProbing && !uiState.isAuthenticating,
+                        )
+                    },
+                    content = {
+                        Text(
+                            text = "Allow private LAN or Tailscale HTTP",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                        )
+                    },
+                )
+            }
+
+            Button(
+                onClick = onCheckHost,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    )
+                    .testTag(OnboardingTestTags.CHECK_HOST_BUTTON),
+                enabled = !uiState.isProbing && !uiState.isAuthenticating,
+                shape = MaterialTheme.shapes.large,
+            ) {
+                if (uiState.isProbing) {
+                    HyloLoadingIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        contentDescription = "Checking host",
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Checking...",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                } else {
+                    Text(
+                        text = "Check host",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProbedAuthSection(
+    probedHost: GatewayHostProbe,
+    isAuthenticating: Boolean,
+    activeProvider: AuthProviderDescriptor?,
+    onSelectProvider: (AuthProviderDescriptor) -> Unit,
+    onCancelPkce: () -> Unit,
+    onOpenSessionTokenSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (probedHost.providers.isNotEmpty()) {
+                    "Sign-in methods"
+                } else {
+                    "Deployment Session Token"
+                },
+                style = MaterialTheme.typography.titleMediumEmphasized,
+            )
+
+            Surface(
+                shape = MaterialTheme.shapes.extraSmall,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                val versionLabel = probedHost.status.version.takeIf { it.isNotBlank() }?.let { "v$it" }
+                    ?: probedHost.status.gatewayState.ifBlank { "ready" }
+                Text(
+                    text = versionLabel,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (probedHost.providers.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                probedHost.providers.forEachIndexed { index, provider ->
+                    val presentation = provider.toOnboardingPresentation()
+                    val isThisProviderActive = isAuthenticating && activeProvider?.name == provider.name
+
+                    SegmentedListItem(
+                        onClick = { onSelectProvider(provider) },
+                        shapes = ListItemDefaults.segmentedShapes(
+                            index = index,
+                            count = probedHost.providers.size,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = 64.dp,
+                            )
+                            .testTag("${OnboardingTestTags.PROVIDER_CARD_PREFIX}${provider.name}"),
+                        enabled = !isAuthenticating,
+                        colors = ListItemDefaults.segmentedColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (provider.supportsPassword || provider.name.equals("basic", ignoreCase = true)) {
+                                    Icons.Default.Password
+                                } else {
+                                    Icons.Default.Lock
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                text = presentation.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        trailingContent = {
+                            if (isThisProviderActive) {
+                                HyloLoadingIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    contentDescription = "Awaiting browser callback",
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                )
+                            }
+                        },
+                        content = {
+                            Text(
+                                text = presentation.title,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                            )
+                        },
+                    )
+                }
+            }
+
+            if (isAuthenticating) {
+                OutlinedButton(
+                    onClick = onCancelPkce,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.CANCEL_PKCE_BUTTON),
+                ) {
+                    Text(
+                        text = "Cancel sign-in",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+        } else {
+            SegmentedListItem(
+                onClick = onOpenSessionTokenSheet,
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = 64.dp,
+                    )
+                    .testTag(OnboardingTestTags.OPEN_SESSION_TOKEN_SHEET_BUTTON),
+                enabled = !isAuthenticating,
+                colors = ListItemDefaults.segmentedColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                leadingContent = {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "Paste HERMES_DASHBOARD_SESSION_TOKEN inside a screenshot-protected sheet.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                trailingContent = {
+                    FilledTonalButton(
+                        onClick = onOpenSessionTokenSheet,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
+                    ) {
+                        Text(
+                            text = "Enter token",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                        )
+                    }
+                },
+                content = {
+                    Text(
+                        text = "Verify & connect with token",
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionTokenSecureSheet(
+    tokenInput: String,
+    tokenVisible: Boolean,
+    tokenError: String?,
+    isVerifying: Boolean,
+    normalizedBaseUrl: String,
+    onTokenChanged: (String) -> Unit,
+    onToggleVisibility: () -> Unit,
+    onVerify: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val activityWindow = LocalContext.current.findActivity()?.window
+    DisposableEffect(activityWindow) {
+        val window = activityWindow
+        val wasAlreadySecure = window != null &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (window != null && !wasAlreadySecure) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    val secureFieldState = remember { TextFieldState(initialText = tokenInput) }
+    LaunchedEffect(tokenInput) {
+        if (secureFieldState.text.toString() != tokenInput) {
+            secureFieldState.setTextAndPlaceCursorAtEnd(tokenInput)
+        }
+    }
+    LaunchedEffect(secureFieldState) {
+        snapshotFlow { secureFieldState.text.toString() }.collect { latest ->
+            onTokenChanged(latest)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        properties = ModalBottomSheetProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "Deployment Session Token",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+            )
+
+            if (normalizedBaseUrl.isNotBlank()) {
+                Text(
+                    text = normalizedBaseUrl,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedSecureTextField(
+                state = secureFieldState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .semantics {
+                        if (tokenError != null) {
+                            error(tokenError)
+                        }
+                    }
+                    .testTag(OnboardingTestTags.SESSION_TOKEN_INPUT),
+                enabled = !isVerifying,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                label = { Text("Session token") },
+                placeholder = {
+                    Text(
+                        text = "HERMES_DASHBOARD_SESSION_TOKEN",
+                        fontFamily = HyloMonoFontFamily,
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = onToggleVisibility,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = if (tokenVisible) {
+                                Icons.Default.VisibilityOff
+                            } else {
+                                Icons.Default.Visibility
+                            },
+                            contentDescription = if (tokenVisible) "Hide token" else "Show token",
+                        )
+                    }
+                },
+                supportingText = tokenError?.let { msg ->
+                    { Text(text = msg) }
+                },
+                isError = tokenError != null,
+                textObfuscationMode = if (tokenVisible) {
+                    TextObfuscationMode.Visible
+                } else {
+                    TextObfuscationMode.Hidden
+                },
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                onKeyboardAction = KeyboardActionHandler {
+                    onVerify()
+                },
+                shape = MaterialTheme.shapes.small,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isVerifying,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.DISMISS_SESSION_TOKEN_SHEET_BUTTON),
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+
+                Button(
+                    onClick = onVerify,
+                    enabled = !isVerifying,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.VERIFY_SESSION_TOKEN_BUTTON),
+                ) {
+                    if (isVerifying) {
+                        HyloLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            contentDescription = "Verifying token",
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = "Verify & connect",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
