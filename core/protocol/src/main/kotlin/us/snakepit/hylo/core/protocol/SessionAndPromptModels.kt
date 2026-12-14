@@ -637,3 +637,52 @@ data class ImageDetachResult(
     val detached: Boolean = false,
     val count: Int = 0,
 )
+
+@Serializable
+data class ModelOptionsParams(
+    val profile: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("explicit_only") val explicitOnly: Boolean? = null,
+    @SerialName("include_unconfigured") val includeUnconfigured: Boolean? = null,
+    val refresh: Boolean? = null,
+)
+
+@Serializable
+data class ModelOptionProvider(
+    val slug: String = "",
+    val name: String = "",
+    val models: List<String> = emptyList(),
+    @SerialName("total_models") val totalModels: Int? = null,
+    @SerialName("is_current") val isCurrent: Boolean? = null,
+    val authenticated: Boolean? = null,
+    @SerialName("featured_models") val featuredModels: List<String>? = null,
+    val warning: String? = null,
+)
+
+@Serializable
+data class ModelOptionsResult(
+    val providers: List<ModelOptionProvider> = emptyList(),
+    val model: String = "",
+    val provider: String = "",
+)
+
+@Serializable
+data class ConfigSetParams(
+    val key: String,
+    val value: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    val profile: String? = null,
+    val scope: String? = null,
+    @SerialName("confirm_expensive_model") val confirmExpensiveModel: Boolean? = null,
+)
+
+@Serializable
+data class ConfigSetResult(
+    val key: String = "",
+    val value: JsonElement? = null,
+    val warning: String? = null,
+    @SerialName("confirm_required") val confirmRequired: Boolean? = null,
+    @SerialName("confirm_message") val confirmMessage: String? = null,
+    val scope: String? = null,
+    val deferred: Boolean? = null,
+)

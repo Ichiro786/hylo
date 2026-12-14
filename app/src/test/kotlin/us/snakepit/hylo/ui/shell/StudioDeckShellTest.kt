@@ -325,6 +325,12 @@ class StudioDeckShellTest {
             "Expected center hub title (${titleBounds.right}) not to overlap agent avatar (${avatarBounds.left})",
             titleBounds.right <= avatarBounds.left + 0.5f,
         )
+        val topBarCenter = (pillBounds.left + avatarBounds.right) / 2f
+        val titleCenter = titleBounds.center.x
+        assertTrue(
+            "Expected hub title centered symmetrically on 360dp (topBarCenter=$topBarCenter, titleCenter=$titleCenter)",
+            kotlin.math.abs(topBarCenter - titleCenter) <= 1.5f,
+        )
     }
 
     @Test

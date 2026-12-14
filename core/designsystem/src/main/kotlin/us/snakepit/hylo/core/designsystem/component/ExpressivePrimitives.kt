@@ -485,11 +485,17 @@ fun HyloFabMenu(
                     animationSpec = HyloMotion.effectsFast(),
                     label = "hylo_fab_menu_icon",
                 ) { isOpen ->
-                    Icon(
-                        imageVector = if (isOpen) expandedIcon else collapsedIcon,
-                        contentDescription = null,
-                        tint = onPrimaryContainer,
-                    )
+                    Box(
+                        modifier = Modifier.size(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isOpen) expandedIcon else collapsedIcon,
+                            contentDescription = null,
+                            tint = onPrimaryContainer,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
             }
         },

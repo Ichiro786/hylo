@@ -52,6 +52,9 @@ import kotlin.math.roundToLong
 
 private data class LocalRosterTransientState(
     val searchQuery: String = "",
+    val showCronSessions: Boolean = false,
+    val showBotSessions: Boolean = false,
+    val showOtherProfiles: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val nextCursor: String? = null,
@@ -88,25 +91,25 @@ class ChatsHubViewModel @Inject constructor(
             }
         }
 
-    private val activeRosterFlow = primaryMachineFlow
-        .map { machine ->
-            if (machine == null) {
-                null
-            } else {
-                machine.machineId to machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
-            }
+    private val activeRosterFlow = combine(
+        primaryMachineFlow.map { machine ->
+            machine?.let { it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } }
+        }.distinctUntilChanged(),
+        transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
+    ) { target, showOtherProfiles ->
+        target to showOtherProfiles
+    }.flatMapLatest { (target, showOtherProfiles) ->
+        if (target == null) {
+            flowOf(emptyList())
+        } else if (showOtherProfiles) {
+            sessionSummaryDao.observeActiveRosterAllProfiles(machineId = target.first)
+        } else {
+            sessionSummaryDao.observeActiveRoster(
+                machineId = target.first,
+                profileName = target.second,
+            )
         }
-        .distinctUntilChanged()
-        .flatMapLatest { target ->
-            if (target == null) {
-                flowOf(emptyList())
-            } else {
-                sessionSummaryDao.observeActiveRoster(
-                    machineId = target.first,
-                    profileName = target.second,
-                )
-            }
-        }
+    }
 
     val uiState: StateFlow<ChatsHubUiState> = combine(
         primaryMachineFlow,
@@ -126,15 +129,22 @@ class ChatsHubViewModel @Inject constructor(
         )
 
         val queryTrimmed = transient.searchQuery.trim()
+        val categoryFiltered = allActiveSessions.filter { row ->
+            val profileMatches = transient.showOtherProfiles || row.profileName == profileName
+            val cronAllowed = transient.showCronSessions || !SessionCategoryClassifier.isCron(row)
+            val botAllowed = transient.showBotSessions || !SessionCategoryClassifier.isBot(row)
+            profileMatches && cronAllowed && botAllowed
+        }
         val filtered = if (queryTrimmed.isEmpty()) {
-            allActiveSessions
+            categoryFiltered
         } else {
-            allActiveSessions.filter { row ->
+            categoryFiltered.filter { row ->
                 row.title.contains(queryTrimmed, ignoreCase = true) ||
                     row.preview.contains(queryTrimmed, ignoreCase = true) ||
                     row.lastReply.contains(queryTrimmed, ignoreCase = true) ||
                     row.gitBranch?.contains(queryTrimmed, ignoreCase = true) == true ||
                     row.cwd?.contains(queryTrimmed, ignoreCase = true) == true ||
+                    row.profileName.contains(queryTrimmed, ignoreCase = true) ||
                     row.sessionId.contains(queryTrimmed, ignoreCase = true)
             }
         }
@@ -147,6 +157,9 @@ class ChatsHubViewModel @Inject constructor(
             activeAgentShapeId = shapeId,
             profiles = profiles,
             searchQuery = transient.searchQuery,
+            showCronSessions = transient.showCronSessions,
+            showBotSessions = transient.showBotSessions,
+            showOtherProfiles = transient.showOtherProfiles,
             pinnedSessions = filtered.filter { it.isPinned },
             sessions = filtered,
             isLoading = transient.isLoading,
@@ -173,14 +186,28 @@ class ChatsHubViewModel @Inject constructor(
                     .map { it.searchQuery.trim() }
                     .distinctUntilChanged()
                     .debounce { query -> if (query.isEmpty()) 0L else 180L },
-            ) { target, isConnected, query ->
-                Triple(target, isConnected, query)
-            }.collect { (target, isConnected, query) ->
-                if (target != null && isConnected) {
+                transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
+                profilesFlow.map { list -> list.map { it.profileName } }.distinctUntilChanged(),
+            ) { target, isConnected, query, showOtherProfiles, profileNames ->
+                RosterFetchRequest(
+                    target = target,
+                    isConnected = isConnected,
+                    query = query,
+                    showOtherProfiles = showOtherProfiles,
+                    profileNames = profileNames,
+                )
+            }.collect { req ->
+                if (req.target != null && req.isConnected) {
+                    val siblingProfiles = if (req.showOtherProfiles) {
+                        req.profileNames.filterNot { it == req.target.second }
+                    } else {
+                        emptyList()
+                    }
                     fetchAndMergeRoster(
-                        machineId = target.first,
-                        profileName = target.second,
-                        query = query.takeIf { it.isNotBlank() },
+                        machineId = req.target.first,
+                        profileName = req.target.second,
+                        query = req.query.takeIf { it.isNotBlank() },
+                        siblingProfiles = siblingProfiles,
                     )
                 }
             }
@@ -258,6 +285,18 @@ class ChatsHubViewModel @Inject constructor(
 
     fun clearSearchQuery() {
         transientState.update { it.copy(searchQuery = "") }
+    }
+
+    fun toggleShowCronSessions() {
+        transientState.update { it.copy(showCronSessions = !it.showCronSessions) }
+    }
+
+    fun toggleShowBotSessions() {
+        transientState.update { it.copy(showBotSessions = !it.showBotSessions) }
+    }
+
+    fun toggleShowOtherProfiles() {
+        transientState.update { it.copy(showOtherProfiles = !it.showOtherProfiles) }
     }
 
     fun dismissStatusNotice() {
@@ -517,6 +556,8 @@ class ChatsHubViewModel @Inject constructor(
                     preview = "",
                     lastReply = "",
                     model = snapshot.info.model.orEmpty(),
+                    source = snapshot.info.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                        ?: CanonicalCreateParams.DEFAULT_DRAWING_SOURCE,
                     gitBranch = snapshot.info.branch?.takeIf { it.isNotBlank() },
                     cwd = snapshot.info.cwd?.takeIf { it.isNotBlank() },
                     messageCount = snapshot.messageCount,
@@ -546,11 +587,98 @@ class ChatsHubViewModel @Inject constructor(
         machineId: String,
         profileName: String,
         query: String?,
+        siblingProfiles: List<String> = emptyList(),
     ) {
         transientState.update { it.copy(isLoading = true) }
         try {
-            val (storedResult, liveResult) = coroutineScope {
-                val storedDeferred = async {
+            val primaryNextCursor = fetchAndMergeSingleProfile(
+                machineId = machineId,
+                profileName = profileName,
+                query = query,
+                autoBackfillInteractive = query.isNullOrBlank(),
+            )
+            if (siblingProfiles.isNotEmpty()) {
+                coroutineScope {
+                    siblingProfiles.distinct().map { sibling ->
+                        async {
+                            runCatching {
+                                fetchAndMergeSingleProfile(
+                                    machineId = machineId,
+                                    profileName = sibling,
+                                    query = query,
+                                    autoBackfillInteractive = false,
+                                )
+                            }
+                        }
+                    }.forEach { it.await() }
+                }
+            }
+            transientState.update {
+                it.copy(
+                    isLoading = false,
+                    nextCursor = primaryNextCursor,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            transientState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    private suspend fun fetchAndMergeSingleProfile(
+        machineId: String,
+        profileName: String,
+        query: String?,
+        autoBackfillInteractive: Boolean,
+    ): String? {
+        val (firstStoredResult, liveResult) = coroutineScope {
+            val storedDeferred = async {
+                gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_LIST,
+                    params = CanonicalListParams(
+                        profile = profileName,
+                        scope = "stored",
+                        picker = true,
+                        limit = DEFAULT_PAGE_LIMIT,
+                        query = query,
+                    ),
+                )
+            }
+            val liveDeferred = async {
+                runCatching {
+                    gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.SESSION_LIST,
+                        params = CanonicalListParams(
+                            profile = profileName,
+                            scope = "live",
+                            picker = true,
+                            query = query,
+                        ),
+                    )
+                }.getOrDefault(CanonicalListResult(sessions = emptyList(), scope = "live"))
+            }
+            storedDeferred.await() to liveDeferred.await()
+        }
+
+        val allStoredRows = ArrayList<CanonicalSessionListRow>(firstStoredResult.sessions)
+        var cursor = firstStoredResult.nextCursor?.takeIf { it.isNotBlank() }
+
+        // Hosts with busy cron schedules can fill the newest rows with cron runs; page forward a
+        // few batches automatically so interactive chats stay visible by default.
+        if (autoBackfillInteractive) {
+            var extraPages = 0
+            while (
+                cursor != null &&
+                extraPages < MAX_AUTO_BACKFILL_PAGES &&
+                allStoredRows.count { row ->
+                    !SessionCategoryClassifier.isCron(row.source, row.effectiveSessionId) &&
+                        !SessionCategoryClassifier.isBot(row.source, row.title)
+                } < TARGET_INITIAL_INTERACTIVE_COUNT
+            ) {
+                val nextPage = runCatching {
                     gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
                         machineId = machineId,
                         method = GatewayMethods.SESSION_LIST,
@@ -560,68 +688,52 @@ class ChatsHubViewModel @Inject constructor(
                             picker = true,
                             limit = DEFAULT_PAGE_LIMIT,
                             query = query,
+                            cursor = cursor,
                         ),
                     )
+                }.getOrNull() ?: break
+                if (nextPage.sessions.isEmpty()) {
+                    cursor = null
+                    break
                 }
-                val liveDeferred = async {
-                    runCatching {
-                        gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
-                            machineId = machineId,
-                            method = GatewayMethods.SESSION_LIST,
-                            params = CanonicalListParams(
-                                profile = profileName,
-                                scope = "live",
-                                picker = true,
-                                query = query,
-                            ),
-                        )
-                    }.getOrDefault(CanonicalListResult(sessions = emptyList(), scope = "live"))
-                }
-                storedDeferred.await() to liveDeferred.await()
+                allStoredRows += nextPage.sessions
+                cursor = nextPage.nextCursor?.takeIf { it.isNotBlank() }
+                extraPages++
             }
-
-            val now = System.currentTimeMillis()
-            val existingById = sessionSummaryDao
-                .listForProfile(machineId, profileName, includeArchived = true)
-                .associateBy { it.sessionId }
-
-            val storedById = storedResult.sessions
-                .filter { it.effectiveSessionId.isNotBlank() }
-                .associateBy { it.effectiveSessionId }
-            val liveById = liveResult.sessions
-                .filter { it.effectiveSessionId.isNotBlank() }
-                .associateBy { it.effectiveSessionId }
-
-            val orderedIds = LinkedHashSet<String>().apply {
-                addAll(liveById.keys)
-                addAll(storedById.keys)
-            }
-
-            val mergedEntities = orderedIds.map { sid ->
-                mergeRowWithExisting(
-                    machineId = machineId,
-                    profileName = profileName,
-                    storedRow = storedById[sid],
-                    liveRow = liveById[sid],
-                    existing = existingById[sid],
-                    nowEpochMs = now,
-                )
-            }
-
-            if (mergedEntities.isNotEmpty()) {
-                sessionSummaryDao.upsertAll(mergedEntities)
-            }
-            transientState.update {
-                it.copy(
-                    isLoading = false,
-                    nextCursor = storedResult.nextCursor?.takeIf { c -> c.isNotBlank() },
-                )
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            transientState.update { it.copy(isLoading = false) }
         }
+
+        val now = System.currentTimeMillis()
+        val existingById = sessionSummaryDao
+            .listForProfile(machineId, profileName, includeArchived = true)
+            .associateBy { it.sessionId }
+
+        val storedById = allStoredRows
+            .filter { it.effectiveSessionId.isNotBlank() }
+            .associateBy { it.effectiveSessionId }
+        val liveById = liveResult.sessions
+            .filter { it.effectiveSessionId.isNotBlank() }
+            .associateBy { it.effectiveSessionId }
+
+        val orderedIds = LinkedHashSet<String>().apply {
+            addAll(liveById.keys)
+            addAll(storedById.keys)
+        }
+
+        val mergedEntities = orderedIds.map { sid ->
+            mergeRowWithExisting(
+                machineId = machineId,
+                profileName = profileName,
+                storedRow = storedById[sid],
+                liveRow = liveById[sid],
+                existing = existingById[sid],
+                nowEpochMs = now,
+            )
+        }
+
+        if (mergedEntities.isNotEmpty()) {
+            sessionSummaryDao.upsertAll(mergedEntities)
+        }
+        return cursor
     }
 
     private fun mergeRowWithExisting(
@@ -646,6 +758,9 @@ class ChatsHubViewModel @Inject constructor(
         val resolvedModel = primary.model?.takeIf { it.isNotBlank() }
             ?: fallback.model?.takeIf { it.isNotBlank() }
             ?: existing?.model.orEmpty()
+        val resolvedSource = primary.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: fallback.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: existing?.source
         val resolvedBranch = primary.gitBranch?.takeIf { it.isNotBlank() }
             ?: fallback.gitBranch?.takeIf { it.isNotBlank() }
             ?: existing?.gitBranch
@@ -681,6 +796,7 @@ class ChatsHubViewModel @Inject constructor(
             preview = resolvedPreview,
             lastReply = resolvedLastReply,
             model = resolvedModel,
+            source = resolvedSource,
             gitBranch = resolvedBranch,
             cwd = resolvedCwd,
             messageCount = resolvedMsgCount,
@@ -693,6 +809,16 @@ class ChatsHubViewModel @Inject constructor(
     }
 
     companion object {
-        const val DEFAULT_PAGE_LIMIT: Int = 50
+        const val DEFAULT_PAGE_LIMIT: Int = 200
+        private const val TARGET_INITIAL_INTERACTIVE_COUNT: Int = 15
+        private const val MAX_AUTO_BACKFILL_PAGES: Int = 3
     }
 }
+
+private data class RosterFetchRequest(
+    val target: Pair<String, String>?,
+    val isConnected: Boolean,
+    val query: String,
+    val showOtherProfiles: Boolean,
+    val profileNames: List<String>,
+)

@@ -10,11 +10,15 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.protocol.CanonicalAttachment
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
+import us.snakepit.hylo.core.protocol.ModelOptionProvider
 
 object ChatTestTags {
     const val CHATS_ROSTER_PANE = "chats_roster_pane"
     const val CHATS_SEARCH_INPUT = "chats_search_input"
     const val CHATS_SEARCH_CLEAR = "chats_search_clear"
+    const val CHATS_FILTER_CRON = "chats_filter_cron"
+    const val CHATS_FILTER_BOTS = "chats_filter_bots"
+    const val CHATS_FILTER_OTHER_PROFILES = "chats_filter_other_profiles"
     const val CHATS_PINNED_STRIP = "chats_pinned_strip"
     const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
     const val CHATS_SESSION_ROW_PREFIX = "chats_session_row_"
@@ -31,6 +35,10 @@ object ChatTestTags {
     const val CHAT_THREAD_PANE = "chat_thread_pane"
     const val CHAT_BACK_BUTTON = "chat_back_button"
     const val CHAT_TITLE_BUTTON = "chat_title_button"
+    const val CHAT_MODEL_PICKER_BUTTON = "chat_model_picker_button"
+    const val CHAT_MODEL_PICKER_SHEET = "chat_model_picker_sheet"
+    const val CHAT_MODEL_PICKER_SEARCH = "chat_model_picker_search"
+    const val CHAT_MODEL_OPTION_PREFIX = "chat_model_option_"
     const val CHAT_USAGE_CHIP = "chat_usage_chip"
     const val CHAT_AGENT_OVERFLOW_AVATAR = "chat_agent_overflow_avatar"
 
@@ -96,6 +104,9 @@ data class ChatsHubUiState(
     val activeAgentShapeId: AgentShapeId = AgentShapeId.DEFAULT,
     val profiles: List<AgentProfileEntity> = emptyList(),
     val searchQuery: String = "",
+    val showCronSessions: Boolean = false,
+    val showBotSessions: Boolean = false,
+    val showOtherProfiles: Boolean = false,
     val pinnedSessions: List<SessionSummaryEntity> = emptyList(),
     val sessions: List<SessionSummaryEntity> = emptyList(),
     val isLoading: Boolean = false,
@@ -285,6 +296,11 @@ data class ChatThreadUiState(
     val activeSecretRequest: PendingServerRequest? = null,
     val statusCaption: String? = null,
     val statusNotice: String? = null,
+    val modelProviders: List<ModelOptionProvider> = emptyList(),
+    val activeProviderSlug: String = "",
+    val isLoadingModels: Boolean = false,
+    val isSwitchingModel: Boolean = false,
+    val pendingExpensiveModelConfirmation: PendingModelSwitchConfirmation? = null,
 ) {
     val hasActiveSession: Boolean
         get() = !activeSessionId.isNullOrBlank()
@@ -300,4 +316,79 @@ data class ChatThreadUiState(
 
     val modelShortLabel: String
         get() = modelLabel.substringAfterLast('/').ifBlank { "default" }
+}
+
+@Immutable
+data class PendingModelSwitchConfirmation(
+    val modelId: String,
+    val providerSlug: String?,
+    val message: String,
+)
+
+/**
+ * Classifies cached [SessionSummaryEntity] rows so the Chats hub defaults strictly to interactive
+ * user chats on the active profile while exposing explicit filter chips for cron runs and
+ * bot/messaging/automated sessions.
+ */
+object SessionCategoryClassifier {
+    private val BOT_AND_AUTOMATED_SOURCES: Set<String> = setOf(
+        "bot",
+        "bot_room",
+        "kanban",
+        "oneshot",
+        "subagent",
+        "tool",
+        "curator",
+        "a2a",
+        "telegram",
+        "discord",
+        "slack",
+        "teams",
+        "mattermost",
+        "matrix",
+        "signal",
+        "whatsapp",
+        "whatsapp_cloud",
+        "bluebubbles",
+        "photon",
+        "homeassistant",
+        "email",
+        "sms",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "webhook",
+        "api_server",
+        "googlechat",
+        "google_chat",
+        "weixin",
+        "wecom",
+        "qqbot",
+        "yuanbao",
+        "dingtalk",
+        "feishu",
+    )
+
+    fun isCron(session: SessionSummaryEntity): Boolean =
+        isCron(source = session.source, sessionId = session.sessionId)
+
+    fun isCron(source: String?, sessionId: String): Boolean {
+        val normalizedSource = source?.trim()?.lowercase().orEmpty()
+        return normalizedSource == "cron" || sessionId.startsWith("cron_", ignoreCase = true)
+    }
+
+    fun isBot(session: SessionSummaryEntity): Boolean =
+        isBot(source = session.source, title = session.title)
+
+    fun isBot(source: String?, title: String): Boolean {
+        val normalizedSource = source?.trim()?.lowercase().orEmpty()
+        if (normalizedSource in BOT_AND_AUTOMATED_SOURCES) return true
+        val trimmedTitle = title.trim()
+        return trimmedTitle.equals("Bot Chat", ignoreCase = true) ||
+            trimmedTitle.startsWith("Bot Chat (", ignoreCase = true) ||
+            trimmedTitle.startsWith("Group:", ignoreCase = true)
+    }
 }

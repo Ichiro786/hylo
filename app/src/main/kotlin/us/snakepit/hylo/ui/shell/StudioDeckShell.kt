@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -373,6 +374,10 @@ fun StudioDeckShell(
                     compactThreadVm.closeActiveSession()
                 },
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
+                onLoadModelOptions = compactThreadVm::loadAvailableModels,
+                onSelectSessionModel = compactThreadVm::selectSessionModel,
+                onConfirmExpensiveModelSwitch = compactThreadVm::confirmPendingExpensiveModelSwitch,
+                onDismissExpensiveModelSwitch = compactThreadVm::dismissPendingExpensiveModelSwitch,
                 onRespondApproval = compactThreadVm::respondApproval,
                 onRespondClarify = compactThreadVm::respondClarify,
                 onRespondSecret = compactThreadVm::respondSecretValue,
@@ -666,6 +671,9 @@ private fun StudioChatsHubWorkspace(
                         isTwoPaneBench = true,
                         onSearchQueryChanged = { chatsHubViewModel?.onSearchQueryChanged(it) },
                         onClearSearchQuery = { chatsHubViewModel?.clearSearchQuery() },
+                        onToggleShowCronSessions = { chatsHubViewModel?.toggleShowCronSessions() },
+                        onToggleShowBotSessions = { chatsHubViewModel?.toggleShowBotSessions() },
+                        onToggleShowOtherProfiles = { chatsHubViewModel?.toggleShowOtherProfiles() },
                         onOpenSession = onOpenSession,
                         onTogglePin = { chatsHubViewModel?.togglePin(it) },
                         onArchiveSession = onArchiveFromRoster,
@@ -736,6 +744,10 @@ private fun StudioChatsHubWorkspace(
                                     chatThreadViewModel.closeActiveSession()
                                 },
                                 onOpenAgentSwitcher = onOpenAgentSwitcher,
+                                onLoadModelOptions = chatThreadViewModel::loadAvailableModels,
+                                onSelectSessionModel = chatThreadViewModel::selectSessionModel,
+                                onConfirmExpensiveModelSwitch = chatThreadViewModel::confirmPendingExpensiveModelSwitch,
+                                onDismissExpensiveModelSwitch = chatThreadViewModel::dismissPendingExpensiveModelSwitch,
                                 onRespondApproval = chatThreadViewModel::respondApproval,
                                 onRespondClarify = chatThreadViewModel::respondClarify,
                                 onRespondSecret = chatThreadViewModel::respondSecretValue,
@@ -760,6 +772,9 @@ private fun StudioChatsHubWorkspace(
             isTwoPaneBench = false,
             onSearchQueryChanged = { chatsHubViewModel?.onSearchQueryChanged(it) },
             onClearSearchQuery = { chatsHubViewModel?.clearSearchQuery() },
+            onToggleShowCronSessions = { chatsHubViewModel?.toggleShowCronSessions() },
+            onToggleShowBotSessions = { chatsHubViewModel?.toggleShowBotSessions() },
+            onToggleShowOtherProfiles = { chatsHubViewModel?.toggleShowOtherProfiles() },
             onOpenSession = onOpenSession,
             onTogglePin = { chatsHubViewModel?.togglePin(it) },
             onArchiveSession = onArchiveFromRoster,
@@ -785,99 +800,49 @@ private fun DetachedStudioTopBar(
     onAgentAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (centerTitleSymmetrically) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                MachineConnectionPill(
-                    machineName = machineName,
-                    connectionStatus = connectionStatus,
-                    onClick = onMachinePillClick,
-                    modifier = Modifier
-                        .widthIn(min = HyloMotion.MinimumTouchTarget, max = 160.dp)
-                        .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
-                )
-            }
+    @Suppress("UNUSED_VARIABLE")
+    val unusedSymmetricFlag = centerTitleSymmetrically
 
-            Text(
-                text = hubTitle,
-                modifier = Modifier.testTag(StudioDeckTestTags.HUB_TITLE),
-                style = MaterialTheme.typography.titleLargeEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp),
+    ) {
+        MachineConnectionPill(
+            machineName = machineName,
+            connectionStatus = connectionStatus,
+            onClick = onMachinePillClick,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
+        )
 
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                AgentPolygonAvatar(
-                    shapeId = activeAgentShapeId,
-                    contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
-                    modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
-                    monogram = activeAgentDisplayName.take(1).uppercase(),
-                    active = false,
-                    visualSize = 40.dp,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = onAgentAvatarClick,
-                )
-            }
-        }
-    } else {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            MachineConnectionPill(
-                machineName = machineName,
-                connectionStatus = connectionStatus,
-                onClick = onMachinePillClick,
-                modifier = Modifier
-                    .widthIn(min = HyloMotion.MinimumTouchTarget, max = 116.dp)
-                    .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
-            )
+        Text(
+            text = hubTitle,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 56.dp)
+                .testTag(StudioDeckTestTags.HUB_TITLE),
+            style = MaterialTheme.typography.titleLargeEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
 
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = hubTitle,
-                    modifier = Modifier.testTag(StudioDeckTestTags.HUB_TITLE),
-                    style = MaterialTheme.typography.titleLargeEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            AgentPolygonAvatar(
-                shapeId = activeAgentShapeId,
-                contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
-                modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
-                monogram = activeAgentDisplayName.take(1).uppercase(),
-                active = false,
-                visualSize = 40.dp,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                onClick = onAgentAvatarClick,
-            )
-        }
+        AgentPolygonAvatar(
+            shapeId = activeAgentShapeId,
+            contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
+            monogram = activeAgentDisplayName.take(1).uppercase(),
+            active = false,
+            visualSize = 40.dp,
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            onClick = onAgentAvatarClick,
+        )
     }
 }
 
@@ -923,18 +888,31 @@ private fun MachineConnectionPill(
             .semantics(mergeDescendants = true) {
                 contentDescription = "Gateway host $machineName, $statusWord"
             },
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            modifier = Modifier.height(36.dp),
-            shape = MaterialTheme.shapes.full,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box(modifier = Modifier.size(40.dp)) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Dns,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
@@ -945,12 +923,6 @@ private fun MachineConnectionPill(
                         }
                         .clip(CircleShape)
                         .background(dotColor),
-                )
-                Text(
-                    text = machineName,
-                    style = MaterialTheme.typography.labelLargeEmphasized,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

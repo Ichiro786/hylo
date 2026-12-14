@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 
 package us.snakepit.hylo.ui.chat
 
@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -64,21 +65,29 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,9 +108,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -129,6 +140,7 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.protocol.ApprovalResult
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
 import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.ModelOptionProvider
 import us.snakepit.hylo.core.protocol.ValueResult
 import java.util.Locale
 
@@ -168,6 +180,10 @@ fun ChatThreadScreen(
     onArchiveSession: () -> Unit,
     onDeleteSession: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
+    onLoadModelOptions: () -> Unit = {},
+    onSelectSessionModel: (modelId: String, providerSlug: String?) -> Unit = { _, _ -> },
+    onConfirmExpensiveModelSwitch: () -> Unit = {},
+    onDismissExpensiveModelSwitch: () -> Unit = {},
     onRespondApproval: (String, ApprovalResult) -> Unit,
     onRespondClarify: (String, ClarifyResult) -> Unit,
     onRespondSecret: (String, ValueResult) -> Unit,
@@ -181,6 +197,7 @@ fun ChatThreadScreen(
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showUsageDialog by rememberSaveable { mutableStateOf(false) }
+    var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -247,6 +264,10 @@ fun ChatThreadScreen(
                     isExpandedWidth = isExpandedWidth,
                     onBack = onNavigateBack,
                     onOpenRename = { showRenameDialog = true },
+                    onOpenModelPicker = {
+                        showModelPickerSheet = true
+                        onLoadModelOptions()
+                    },
                     onOpenUsageDetails = { showUsageDialog = true },
                     onOpenAgentSwitcher = onOpenAgentSwitcher,
                     onUndoLastTurn = onUndoLastTurn,
@@ -510,6 +531,59 @@ fun ChatThreadScreen(
         )
     }
 
+    if (showModelPickerSheet) {
+        SessionModelPickerSheet(
+            profileName = uiState.profileName,
+            currentModel = uiState.modelLabel,
+            activeProviderSlug = uiState.activeProviderSlug,
+            providers = uiState.modelProviders,
+            isLoading = uiState.isLoadingModels,
+            isSwitching = uiState.isSwitchingModel,
+            onRefresh = onLoadModelOptions,
+            onSelectModel = { modelId, providerSlug ->
+                showModelPickerSheet = false
+                onSelectSessionModel(modelId, providerSlug)
+            },
+            onDismiss = { showModelPickerSheet = false },
+        )
+    }
+
+    val pendingExpensiveConfirm = uiState.pendingExpensiveModelConfirmation
+    if (pendingExpensiveConfirm != null) {
+        AlertDialog(
+            onDismissRequest = onDismissExpensiveModelSwitch,
+            title = {
+                Text(
+                    text = "Confirm model switch",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = pendingExpensiveConfirm.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmExpensiveModelSwitch,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Switch for this chat")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissExpensiveModelSwitch,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     val editingQueued = editingQueuedAdmission
     if (editingQueued != null) {
         EditQueuedAdmissionDialog(
@@ -530,6 +604,7 @@ private fun ActiveChatTopBar(
     isExpandedWidth: Boolean,
     onBack: () -> Unit,
     onOpenRename: () -> Unit,
+    onOpenModelPicker: () -> Unit,
     onOpenUsageDetails: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
     onUndoLastTurn: () -> Unit,
@@ -537,8 +612,12 @@ private fun ActiveChatTopBar(
     onRequestDelete: () -> Unit,
 ) {
     var actionsMenuOpen by remember { mutableStateOf(false) }
+    val usageLabel = uiState.usageSummary.badgeLabel
+    val trailingInset = if (usageLabel != null) 108.dp else 56.dp
+    val leadingInset = if (showBackButton) 56.dp else 8.dp
+    val symmetricCenterPadding = maxOf(leadingInset, trailingInset)
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
@@ -546,13 +625,12 @@ private fun ActiveChatTopBar(
                 horizontal = if (isExpandedWidth) 16.dp else 8.dp,
                 vertical = if (isExpandedWidth) 8.dp else 4.dp,
             ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (showBackButton) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
+                    .align(Alignment.CenterStart)
                     .defaultMinSize(
                         minWidth = HyloMotion.MinimumTouchTarget,
                         minHeight = HyloMotion.MinimumTouchTarget,
@@ -568,13 +646,15 @@ private fun ActiveChatTopBar(
 
         Column(
             modifier = Modifier
-                .weight(1f)
+                .align(Alignment.Center)
+                .padding(horizontal = symmetricCenterPadding)
                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                 .clip(HyloShapeTokens.Small)
-                .clickable(role = Role.Button, onClick = onOpenRename)
-                .padding(horizontal = 6.dp, vertical = 4.dp)
-                .testTag(ChatTestTags.CHAT_TITLE_BUTTON),
+                .clickable(role = Role.Button, onClick = onOpenModelPicker)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .testTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON),
             verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
                 text = uiState.sessionTitle.ifBlank { "New chat" },
@@ -582,89 +662,116 @@ private fun ActiveChatTopBar(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag(ChatTestTags.CHAT_TITLE_BUTTON),
             )
-            Text(
-                text = "@${uiState.profileName} · ${uiState.modelShortLabel}",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = HyloMonoFontFamily,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        val usageLabel = uiState.usageSummary.badgeLabel
-        if (usageLabel != null) {
-            ContextUsageMeterChip(
-                usage = uiState.usageSummary,
-                label = usageLabel,
-                onClick = onOpenUsageDetails,
-            )
-        }
-
-        Box {
-            AgentPolygonAvatar(
-                shapeId = uiState.agentShapeId,
-                contentDescription = "Session actions for ${uiState.agentDisplayName}",
-                monogram = uiState.agentDisplayName.take(1).uppercase(),
-                active = uiState.isRunning,
-                visualSize = 36.dp,
-                onClick = { actionsMenuOpen = true },
-                modifier = Modifier.testTag(ChatTestTags.CHAT_AGENT_OVERFLOW_AVATAR),
-            )
-
-            DropdownMenu(
-                expanded = actionsMenuOpen,
-                onDismissRequest = { actionsMenuOpen = false },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                DropdownMenuItem(
-                    text = { Text("Switch agent") },
-                    leadingIcon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
-                    onClick = {
-                        actionsMenuOpen = false
-                        onOpenAgentSwitcher()
-                    },
+                Text(
+                    text = "@${uiState.profileName} · ${uiState.modelShortLabel}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = HyloMonoFontFamily,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
-                DropdownMenuItem(
-                    text = { Text("Rename thread") },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    onClick = {
-                        actionsMenuOpen = false
-                        onOpenRename()
-                    },
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = "Change model for this chat",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
                 )
-                DropdownMenuItem(
-                    text = { Text("Undo last turn") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
-                    enabled = !uiState.isRunning && uiState.timeline.isNotEmpty(),
-                    onClick = {
-                        actionsMenuOpen = false
-                        onUndoLastTurn()
-                    },
+            }
+        }
+
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (usageLabel != null) {
+                ContextUsageMeterChip(
+                    usage = uiState.usageSummary,
+                    label = usageLabel,
+                    onClick = onOpenUsageDetails,
                 )
-                DropdownMenuItem(
-                    text = { Text("Archive") },
-                    leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
-                    onClick = {
-                        actionsMenuOpen = false
-                        onArchiveSession()
-                    },
+            }
+
+            Box {
+                AgentPolygonAvatar(
+                    shapeId = uiState.agentShapeId,
+                    contentDescription = "Session actions for ${uiState.agentDisplayName}",
+                    monogram = uiState.agentDisplayName.take(1).uppercase(),
+                    active = uiState.isRunning,
+                    visualSize = 36.dp,
+                    onClick = { actionsMenuOpen = true },
+                    modifier = Modifier.testTag(ChatTestTags.CHAT_AGENT_OVERFLOW_AVATAR),
                 )
-                DropdownMenuItem(
-                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    onClick = {
-                        actionsMenuOpen = false
-                        onRequestDelete()
-                    },
-                )
+
+                DropdownMenu(
+                    expanded = actionsMenuOpen,
+                    onDismissRequest = { actionsMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Change model") },
+                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenModelPicker()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Switch agent") },
+                        leadingIcon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenAgentSwitcher()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename thread") },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Undo last turn") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
+                        enabled = !uiState.isRunning && uiState.timeline.isNotEmpty(),
+                        onClick = {
+                            actionsMenuOpen = false
+                            onUndoLastTurn()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Archive") },
+                        leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onArchiveSession()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onRequestDelete()
+                        },
+                    )
+                }
             }
         }
     }
@@ -1879,4 +1986,236 @@ private fun EditQueuedAdmissionDialog(
             }
         },
     )
+}
+
+@Composable
+private fun SessionModelPickerSheet(
+    profileName: String,
+    currentModel: String,
+    activeProviderSlug: String,
+    providers: List<ModelOptionProvider>,
+    isLoading: Boolean,
+    isSwitching: Boolean,
+    onRefresh: () -> Unit,
+    onSelectModel: (modelId: String, providerSlug: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val query = searchQuery.trim()
+    val normalizedCurrentModel = currentModel.trim()
+
+    val filteredProviders = remember(providers, query) {
+        providers.mapNotNull { provider ->
+            val orderedModels = buildList {
+                provider.featuredModels.orEmpty().forEach { m ->
+                    if (m.isNotBlank() && m !in this) add(m)
+                }
+                provider.models.forEach { m ->
+                    if (m.isNotBlank() && m !in this) add(m)
+                }
+            }
+            val matches = if (query.isEmpty()) {
+                orderedModels.take(40)
+            } else {
+                orderedModels.filter { modelId ->
+                    modelId.contains(query, ignoreCase = true) ||
+                        provider.name.contains(query, ignoreCase = true) ||
+                        provider.slug.contains(query, ignoreCase = true)
+                }
+            }
+            if (matches.isEmpty()) null else provider to matches
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag(ChatTestTags.CHAT_MODEL_PICKER_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Model for this chat",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = "Applies to this chat only. New chats start with @$profileName's default model.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search models or providers") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear model search")
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                shape = HyloShapeTokens.Full,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(ChatTestTags.CHAT_MODEL_PICKER_SEARCH),
+            )
+
+            if (isLoading && filteredProviders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HyloLoadingIndicator(
+                        modifier = Modifier.size(32.dp),
+                        contentDescription = "Loading available models",
+                    )
+                }
+            } else if (filteredProviders.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (query.isNotEmpty()) {
+                            "No models matching \"$query\"."
+                        } else {
+                            "No models available from gateway."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    OutlinedButton(
+                        onClick = onRefresh,
+                        shape = HyloShapeTokens.Full,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
+                        Text("Refresh models")
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    for ((provider, models) in filteredProviders) {
+                        item(key = "provider_hdr_${provider.slug}") {
+                            Text(
+                                text = provider.name.ifBlank { provider.slug }.uppercase(Locale.US),
+                                style = MaterialTheme.typography.labelSmallEmphasized,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                        item(key = "provider_group_${provider.slug}") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                models.forEachIndexed { index, modelId ->
+                                    val matchesModel = normalizedCurrentModel.equals(modelId, ignoreCase = true) ||
+                                        normalizedCurrentModel.equals("${provider.slug}/$modelId", ignoreCase = true)
+                                    val isSelected = matchesModel && (
+                                        activeProviderSlug.isBlank() ||
+                                            activeProviderSlug.equals(provider.slug, ignoreCase = true)
+                                        )
+                                    SegmentedListItem(
+                                        selected = isSelected,
+                                        enabled = !isSwitching,
+                                        onClick = {
+                                            onSelectModel(
+                                                modelId,
+                                                provider.slug.takeIf { it.isNotBlank() },
+                                            )
+                                        },
+                                        shapes = ListItemDefaults.segmentedShapes(
+                                            index = index,
+                                            count = models.size,
+                                        ),
+                                        colors = ListItemDefaults.segmentedColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedTrailingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                        trailingContent = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected model",
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                            .testTag("${ChatTestTags.CHAT_MODEL_OPTION_PREFIX}${provider.slug}_$modelId"),
+                                        content = {
+                                            Text(
+                                                text = modelId,
+                                                style = if (isSelected) {
+                                                    MaterialTheme.typography.labelLargeEmphasized
+                                                } else {
+                                                    MaterialTheme.typography.bodyMedium
+                                                }.copy(fontFamily = HyloMonoFontFamily),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

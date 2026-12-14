@@ -296,13 +296,24 @@ class Wave2ChatAndCardsTest {
                     }
                     GatewayMethods.SESSION_LIST -> {
                         val scope = frame["params"]?.jsonObject?.get("scope")?.jsonPrimitive?.content
-                        if (scope == "live") {
+                        val requestedProfile = frame["params"]?.jsonObject?.get("profile")?.jsonPrimitive?.content ?: "coder"
+                        if (requestedProfile == "researcher") {
+                            if (scope == "live") {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"scope":"live","sessions":[]}}""",
+                                )
+                            } else {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"scope":"stored","sessions":[{"session_id":"sess-researcher-1","id":"sess-researcher-1","title":"Researcher Literature Review","source":"gui","preview":"Synthesized papers","message_count":4,"running":false,"last_active_at":1797281500.0}]}}""",
+                                )
+                            }
+                        } else if (scope == "live") {
                             webSocket.send(
-                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"live","sessions":[{"session_id":"sess-live-1","id":"sess-live-1","title":"Active Build Loop","preview":"Running gradle checks","message_count":9,"running":true,"git_branch":"feat/wave2","last_active_at":1797283900.0}]}}""",
+                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"live","sessions":[{"session_id":"sess-live-1","id":"sess-live-1","title":"Active Build Loop","source":"gui","preview":"Running gradle checks","message_count":9,"running":true,"git_branch":"feat/wave2","last_active_at":1797283900.0}]}}""",
                             )
                         } else {
                             webSocket.send(
-                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"stored","sessions":[{"session_id":"sess-pinned-1","id":"sess-pinned-1","title":"Pinned Architecture","preview":"Approved W2-D1..W2-D10","message_count":14,"running":false,"pinned":true,"git_branch":"main","last_active_at":1797282000.0},{"session_id":"sess-stored-2","id":"sess-stored-2","title":"Database Migration v2","preview":"Exported 2.json schema","message_count":6,"running":false,"git_branch":"feat/room-v2","last_active_at":1797281000.0}]}}""",
+                                """{"jsonrpc":"2.0","id":"$id","result":{"scope":"stored","sessions":[{"session_id":"sess-pinned-1","id":"sess-pinned-1","title":"Pinned Architecture","source":"local","preview":"Approved W2-D1..W2-D10","message_count":14,"running":false,"pinned":true,"git_branch":"main","last_active_at":1797282000.0},{"session_id":"sess-stored-2","id":"sess-stored-2","title":"Database Migration v2","source":"desktop","preview":"Exported 2.json schema","message_count":6,"running":false,"git_branch":"feat/room-v2","last_active_at":1797281000.0},{"session_id":"local-cron-99","id":"local-cron-99","title":"Mastodon Welcome Bot · Dec 14","source":"cron","preview":"Checked new signups","message_count":2,"running":false,"last_active_at":1797283800.0},{"session_id":"sess-discord-bot-1","id":"sess-discord-bot-1","title":"Discord Support Thread","source":"discord","preview":"Answered bot mention","message_count":3,"running":false,"last_active_at":1797283700.0}]}}""",
                             )
                         }
                     }
@@ -339,6 +350,18 @@ class Wave2ChatAndCardsTest {
                         val filename = frame["params"]?.jsonObject?.get("filename")?.jsonPrimitive?.content ?: "photo.jpg"
                         webSocket.send(
                             """{"jsonrpc":"2.0","id":"$id","result":{"attached":true,"path":"uploads/$filename","name":"$filename","mime":"image/jpeg"}}""",
+                        )
+                    }
+                    GatewayMethods.MODEL_OPTIONS -> {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"model":"claude-opus-4-6","provider":"anthropic","providers":[{"slug":"anthropic","name":"Anthropic","is_current":true,"authenticated":true,"featured_models":["claude-opus-4-6","claude-sonnet-4-6"],"models":["claude-opus-4-6","claude-sonnet-4-6"]},{"slug":"openrouter","name":"OpenRouter","is_current":false,"authenticated":true,"models":["google/gemini-3-pro"]}]}}""",
+                        )
+                    }
+                    GatewayMethods.CONFIG_SET -> {
+                        val rawValue = frame["params"]?.jsonObject?.get("value")?.jsonPrimitive?.content.orEmpty()
+                        val modelToken = rawValue.substringBefore(" --").trim()
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"key":"model","value":"$modelToken","scope":"session","deferred":false}}""",
                         )
                     }
                 }
@@ -583,17 +606,18 @@ class Wave2ChatAndCardsTest {
             chatsHubVm.uiState.value.sessions.size == 3
         }
 
-        // Expand HyloFabMenu and tap "New chat" -> MUST pass source="gui" + client=webapp/hylo (W2-D2)
+        // Two dedicated FABs: secondary small FAB opens agent picker; primary FAB starts new chat
+        // directly passing source="gui" + client=webapp/hylo (W2-D2)
         composeTestRule
-            .onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE)
-            .assertWidthIsAtLeast(56.dp)
-            .assertHeightIsAtLeast(56.dp)
-            .performClick()
-        composeTestRule.waitForIdle()
+            .onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT)
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsDisplayed()
 
         composeTestRule
             .onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT)
-            .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(56.dp)
+            .assertHeightIsAtLeast(56.dp)
             .performClick()
 
         awaitCondition("new GUI session created and opened in Active Chat") {
@@ -731,8 +755,6 @@ class Wave2ChatAndCardsTest {
         }
 
         // Open new GUI session directly
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("active session sess-new-gui-1 open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -850,8 +872,6 @@ class Wave2ChatAndCardsTest {
         awaitCondition("connected before creating session") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected
         }
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("session sess-new-gui-1 open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -968,8 +988,6 @@ class Wave2ChatAndCardsTest {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
                 trackedServerSockets.isNotEmpty()
         }
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("session open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -1063,8 +1081,6 @@ class Wave2ChatAndCardsTest {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
                 trackedServerSockets.isNotEmpty()
         }
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("session open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -1139,8 +1155,6 @@ class Wave2ChatAndCardsTest {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
                 trackedServerSockets.isNotEmpty()
         }
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("session open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -1327,8 +1341,6 @@ class Wave2ChatAndCardsTest {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
                 trackedServerSockets.isNotEmpty()
         }
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
         awaitCondition("session open") {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
@@ -1366,5 +1378,108 @@ class Wave2ChatAndCardsTest {
             chatThreadVm.uiState.value.statusNotice?.contains("at most 4 images") == true
         }
         assertEquals(ChatThreadViewModel.MAX_DRAFT_ATTACHMENTS, chatThreadVm.uiState.value.draftAttachments.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun chatsHub_hidesCronBotAndOtherProfileSessionsByDefaultAndRevealsViaFilterChips() {
+        runBlocking { seedPairedMachine() }
+        val (_, chatsHubVm, _) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("default roster shows only interactive active-profile sessions") {
+            chatsHubVm.uiState.value.sessions.size == 3
+        }
+        assertTrue(chatsHubVm.uiState.value.sessions.none { it.sessionId == "local-cron-99" })
+        assertTrue(chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-discord-bot-1" })
+        assertTrue(chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-researcher-1" })
+        composeTestRule.onNodeWithText("Mastodon Welcome Bot · Dec 14").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Discord Support Thread").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Researcher Literature Review").assertDoesNotExist()
+
+        // Enable Cron filter -> cron run appears while bot & other-profile rows stay hidden
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_CRON).performClick()
+        awaitCondition("cron session visible after enabling Cron filter") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "local-cron-99" }
+        }
+        assertTrue(chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-discord-bot-1" })
+
+        // Enable Bots filter -> discord bot thread appears
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_BOTS).performClick()
+        awaitCondition("bot session visible after enabling Bots filter") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-discord-bot-1" }
+        }
+
+        // Enable Other profiles filter -> sibling researcher session fetched and displayed
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_OTHER_PROFILES).performClick()
+        awaitCondition("other-profile session visible after enabling Other profiles filter") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-researcher-1" }
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun activeChat_switchesSessionModelWithSessionFlagWithoutAlteringNewChatProfileDefault() {
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("new chat opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        // Open per-chat model picker from centered ActiveChatTopBar header
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("model options loaded into picker sheet") {
+            chatThreadVm.uiState.value.modelProviders.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_MODEL_PICKER_SHEET).assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHAT_MODEL_OPTION_PREFIX}openrouter_google/gemini-3-pro")
+            .performScrollTo()
+            .performClick()
+
+        awaitCondition("active chat switched to selected model") {
+            chatThreadVm.uiState.value.modelLabel == "google/gemini-3-pro"
+        }
+
+        val configSetRpc = receivedRpcFrames.lastOrNull {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.CONFIG_SET
+        }
+        assertNotNull("Expected config.set JSON-RPC call", configSetRpc)
+        val configParams = configSetRpc!!["params"]!!.jsonObject
+        assertEquals("model", configParams["key"]?.jsonPrimitive?.content)
+        assertEquals("sess-new-gui-1", configParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals("coder", configParams["profile"]?.jsonPrimitive?.content)
+        assertEquals(
+            "google/gemini-3-pro --provider openrouter --session",
+            configParams["value"]?.jsonPrimitive?.content,
+        )
+
+        // Starting another new chat MUST NOT pass any model/provider override -> inherits profile default
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON).performClick()
+        awaitCondition("back on roster") { !chatThreadVm.uiState.value.hasActiveSession }
+        val createsBefore = receivedRpcFrames.count {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_CREATE
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("second new chat created") {
+            receivedRpcFrames.count { it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_CREATE } == createsBefore + 1
+        }
+        val latestCreateParams = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_CREATE
+        }["params"]!!.jsonObject
+        assertEquals("coder", latestCreateParams["profile"]?.jsonPrimitive?.content)
+        assertTrue(
+            "New chats must inherit the profile default model without sending a model override",
+            latestCreateParams["model"] == null && latestCreateParams["provider"] == null,
+        )
     }
 }

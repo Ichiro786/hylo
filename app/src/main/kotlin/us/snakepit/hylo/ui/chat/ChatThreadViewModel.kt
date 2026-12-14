@@ -54,6 +54,8 @@ import us.snakepit.hylo.core.protocol.CanonicalSessionRef
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.CanonicalSubmitParams
 import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.ConfigSetParams
+import us.snakepit.hylo.core.protocol.ConfigSetResult
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
 import us.snakepit.hylo.core.protocol.GatewayMethods
@@ -62,6 +64,9 @@ import us.snakepit.hylo.core.protocol.ImageAttachBytesParams
 import us.snakepit.hylo.core.protocol.ImageDetachParams
 import us.snakepit.hylo.core.protocol.ImageDetachResult
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
+import us.snakepit.hylo.core.protocol.ModelOptionProvider
+import us.snakepit.hylo.core.protocol.ModelOptionsParams
+import us.snakepit.hylo.core.protocol.ModelOptionsResult
 import us.snakepit.hylo.core.protocol.PromptReplaceQueuedParams
 import us.snakepit.hylo.core.protocol.PromptResumeQueueParams
 import us.snakepit.hylo.core.protocol.PromptSteerQueuedParams
@@ -112,6 +117,11 @@ private data class ActiveThreadWorkingState(
     val dismissedRequestIds: Set<String> = emptySet(),
     val statusCaption: String? = null,
     val statusNotice: String? = null,
+    val modelProviders: List<ModelOptionProvider> = emptyList(),
+    val activeProviderSlug: String = "",
+    val isLoadingModels: Boolean = false,
+    val isSwitchingModel: Boolean = false,
+    val pendingExpensiveModelConfirmation: PendingModelSwitchConfirmation? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -272,6 +282,11 @@ class ChatThreadViewModel internal constructor(
             activeSecretRequest = firstSecretRequest,
             statusCaption = work.statusCaption,
             statusNotice = work.statusNotice,
+            modelProviders = work.modelProviders,
+            activeProviderSlug = work.activeProviderSlug,
+            isLoadingModels = work.isLoadingModels,
+            isSwitchingModel = work.isSwitchingModel,
+            pendingExpensiveModelConfirmation = work.pendingExpensiveModelConfirmation,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1700,9 +1715,187 @@ class ChatThreadViewModel internal constructor(
         }
     }
 
+    fun loadAvailableModels(refresh: Boolean = false) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        val profileName = cur.profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isLoadingModels = true) }
+            try {
+                val res = gatewaySessionEngine.sendRpc<ModelOptionsParams, ModelOptionsResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.MODEL_OPTIONS,
+                    params = ModelOptionsParams(
+                        profile = profileName,
+                        sessionId = sid,
+                        refresh = if (refresh) true else null,
+                    ),
+                )
+                val sortedProviders = res.providers
+                    .filter { it.models.isNotEmpty() || !it.featuredModels.isNullOrEmpty() }
+                    .sortedWith(
+                        compareByDescending<ModelOptionProvider> { it.isCurrent == true }
+                            .thenByDescending { it.authenticated == true }
+                            .thenBy { it.name.lowercase() },
+                    )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        modelProviders = sortedProviders,
+                        activeProviderSlug = res.provider.ifBlank { state.activeProviderSlug },
+                        modelLabel = res.model.ifBlank { state.modelLabel },
+                        isLoadingModels = false,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        isLoadingModels = false,
+                        statusNotice = err.message ?: "Unable to load models",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Switches the model for the **current chat session only** via `config.set(key = "model",
+     * value = "... --session")`, leaving the owning profile's default model untouched so every
+     * future new chat under that profile still starts with its default model.
+     */
+    fun selectSessionModel(
+        modelId: String,
+        providerSlug: String? = null,
+        confirmExpensive: Boolean = false,
+    ) {
+        val trimmedModel = modelId.trim()
+        if (trimmedModel.isEmpty()) return
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        val profileName = cur.profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        val commandValue = buildSessionModelSwitchValue(
+            modelId = trimmedModel,
+            providerSlug = providerSlug,
+        )
+
+        viewModelScope.launch {
+            workingState.update {
+                it.copy(
+                    isSwitchingModel = true,
+                    pendingExpensiveModelConfirmation = null,
+                )
+            }
+            try {
+                val res = gatewaySessionEngine.sendRpc<ConfigSetParams, ConfigSetResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.CONFIG_SET,
+                    params = ConfigSetParams(
+                        key = "model",
+                        value = commandValue,
+                        sessionId = sid,
+                        profile = profileName,
+                        confirmExpensiveModel = if (confirmExpensive) true else null,
+                    ),
+                )
+                if (res.confirmRequired == true) {
+                    val promptMsg = res.confirmMessage?.takeIf { it.isNotBlank() }
+                        ?: res.warning?.takeIf { it.isNotBlank() }
+                        ?: "Switch this chat to $trimmedModel?"
+                    workingState.update { state ->
+                        if (state.activeSessionId != sid) return@update state
+                        state.copy(
+                            isSwitchingModel = false,
+                            pendingExpensiveModelConfirmation = PendingModelSwitchConfirmation(
+                                modelId = trimmedModel,
+                                providerSlug = providerSlug,
+                                message = promptMsg,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                val resolvedModel = (res.value as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: trimmedModel
+                val notice = when {
+                    !res.warning.isNullOrBlank() -> res.warning
+                    res.deferred == true -> "Model set to $resolvedModel for the next turn."
+                    else -> null
+                }
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        modelLabel = resolvedModel,
+                        activeProviderSlug = providerSlug?.takeIf { it.isNotBlank() } ?: state.activeProviderSlug,
+                        usageSummary = state.usageSummary.copy(model = resolvedModel),
+                        isSwitchingModel = false,
+                        statusNotice = notice ?: state.statusNotice,
+                    )
+                }
+                val storedSid = cur.storedSessionId?.takeIf { it.isNotBlank() } ?: sid
+                sessionSummaryDao.updateModel(
+                    machineId = machineId,
+                    profileName = profileName,
+                    sessionId = storedSid,
+                    model = resolvedModel,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        isSwitchingModel = false,
+                        statusNotice = err.message ?: "Unable to switch model",
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPendingExpensiveModelSwitch() {
+        val pending = workingState.value.pendingExpensiveModelConfirmation ?: return
+        selectSessionModel(
+            modelId = pending.modelId,
+            providerSlug = pending.providerSlug,
+            confirmExpensive = true,
+        )
+    }
+
+    fun dismissPendingExpensiveModelSwitch() {
+        workingState.update { it.copy(pendingExpensiveModelConfirmation = null) }
+    }
+
     companion object {
         const val DEFAULT_TRANSCRIPT_LIMIT: Int = 100
         const val MAX_DRAFT_ATTACHMENTS: Int = 4
+
+        /**
+         * Formats the `config.set(key = "model")` value with `--session` so Hermes scopes the
+         * switch strictly to the active chat without overwriting the profile's default model.
+         */
+        fun buildSessionModelSwitchValue(
+            modelId: String,
+            providerSlug: String? = null,
+        ): String {
+            val cleanModel = modelId.trim()
+            val cleanProvider = providerSlug?.trim().orEmpty()
+            return buildString {
+                append(cleanModel)
+                if (cleanProvider.isNotEmpty()) {
+                    append(" --provider ")
+                    append(cleanProvider)
+                }
+                append(" --session")
+            }
+        }
 
         /** Rebuilds composer entries for attachments that were already uploaded. */
         fun restoredDraftAttachments(attachments: List<CanonicalAttachment>): List<DraftImageAttachment> =

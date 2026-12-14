@@ -61,6 +61,9 @@ object GatewayMethods {
     const val CLARIFY_RESPOND: String = "clarify.respond"
     const val CLARIFY_LOCK: String = "clarify.lock"
     const val REQUEST_ANSWER: String = "request.answer"
+
+    const val MODEL_OPTIONS: String = "model.options"
+    const val CONFIG_SET: String = "config.set"
 }
 
 @Serializable

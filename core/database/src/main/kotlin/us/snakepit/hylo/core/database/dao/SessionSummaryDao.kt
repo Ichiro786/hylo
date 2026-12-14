@@ -21,6 +21,15 @@ interface SessionSummaryDao {
 
     @Query(
         "SELECT * FROM session_summaries " +
+            "WHERE machineId = :machineId AND isArchived = 0 " +
+            "ORDER BY isPinned DESC, isRunning DESC, lastActiveAtEpochMs DESC, sessionId ASC",
+    )
+    fun observeActiveRosterAllProfiles(
+        machineId: String,
+    ): Flow<List<SessionSummaryEntity>>
+
+    @Query(
+        "SELECT * FROM session_summaries " +
             "WHERE machineId = :machineId AND profileName = :profileName AND isArchived = 1 " +
             "ORDER BY lastActiveAtEpochMs DESC, sessionId ASC",
     )
@@ -107,6 +116,19 @@ interface SessionSummaryDao {
         profileName: String,
         sessionId: String,
         title: String,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE session_summaries " +
+            "SET model = :model, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId",
+    )
+    suspend fun updateModel(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        model: String,
         updatedAtEpochMs: Long = System.currentTimeMillis(),
     )
 

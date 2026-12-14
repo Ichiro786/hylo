@@ -153,6 +153,7 @@ class HyloDatabaseTest {
                 "preview",
                 "lastReply",
                 "model",
+                "source",
                 "gitBranch",
                 "cwd",
                 "messageCount",
@@ -280,6 +281,53 @@ class HyloDatabaseTest {
             migratedDb.machineDao().deleteById("machine-aurora")
             assertTrue(migratedDb.sessionSummaryDao().listForProfile("machine-aurora", "coder").isEmpty())
             assertTrue(migratedDb.pendingSubmissionDao().listPendingForMachine("machine-aurora").isEmpty())
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun migration2To3_addsSourceColumnPreservingExistingSummaries() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = File(tempFolder.newFolder("room-migration-v2"), "hylo-v2-upgrade.db")
+        val driver = HyloDatabase.defaultDriver()
+
+        driver.open(dbFile.absolutePath).use { conn ->
+            conn.execSQL("PRAGMA foreign_keys = ON")
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `machines` (`machineId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `baseUrl` TEXT NOT NULL, `authKind` TEXT NOT NULL, `authProviderName` TEXT NOT NULL, `allowPrivateCleartext` INTEGER NOT NULL, `activeProfileName` TEXT NOT NULL, `isPrimary` INTEGER NOT NULL, `lastConnectedAtEpochMs` INTEGER, `createdAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`))",
+            )
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `agent_profiles` (`machineId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `displayName` TEXT NOT NULL, `description` TEXT NOT NULL, `modelName` TEXT NOT NULL, `providerName` TEXT NOT NULL, `seedColorArgb` INTEGER NOT NULL, `shapeId` TEXT NOT NULL, `isActiveOnHost` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`, `profileName`), FOREIGN KEY(`machineId`) REFERENCES `machines`(`machineId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            conn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_agent_profiles_machineId` ON `agent_profiles` (`machineId`)",
+            )
+            HyloDatabase.MIGRATION_1_2.migrate(conn)
+            conn.execSQL(
+                "INSERT INTO `machines` VALUES ('machine-v2', 'Aurora Bench', 'https://aurora.snakepit.us', 'NATIVE_PKCE', 'nous', 0, 'default', 1, 1797200000000, 1797100000000)",
+            )
+            conn.execSQL(
+                "INSERT INTO `session_summaries` (`machineId`, `profileName`, `sessionId`, `title`, `preview`, `lastReply`, `model`, `gitBranch`, `cwd`, `messageCount`, `isRunning`, `isPinned`, `isArchived`, `lastActiveAtEpochMs`, `updatedAtEpochMs`) " +
+                    "VALUES ('machine-v2', 'default', 'sess-v2-row', 'Existing V2 Chat', 'Hello', 'World', 'claude-opus-4-6', 'main', '/tmp', 2, 0, 1, 0, 1797250000000, 1797250000000)",
+            )
+            conn.execSQL("PRAGMA user_version = 2")
+        }
+
+        val migratedDb = HyloDatabase.build(
+            context = context,
+            databaseName = dbFile.absolutePath,
+            driver = driver,
+        )
+        try {
+            val row = migratedDb.sessionSummaryDao().getSession("machine-v2", "default", "sess-v2-row")
+            assertNotNull("Existing v2 session summary must survive 2 -> 3 migration", row)
+            assertEquals("Existing V2 Chat", row?.title)
+            assertNull(row?.source)
+
+            migratedDb.sessionSummaryDao().upsert(row!!.copy(source = "cron"))
+            val updated = migratedDb.sessionSummaryDao().getSession("machine-v2", "default", "sess-v2-row")
+            assertEquals("cron", updated?.source)
         } finally {
             migratedDb.close()
         }

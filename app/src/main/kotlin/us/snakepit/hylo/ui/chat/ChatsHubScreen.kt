@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,10 +39,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
@@ -51,6 +55,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +67,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -99,8 +106,6 @@ import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
-import us.snakepit.hylo.core.designsystem.component.HyloFabMenu
-import us.snakepit.hylo.core.designsystem.component.HyloFabMenuAction
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
@@ -125,6 +130,9 @@ fun ChatsHubScreen(
     isTwoPaneBench: Boolean,
     onSearchQueryChanged: (String) -> Unit,
     onClearSearchQuery: () -> Unit,
+    onToggleShowCronSessions: () -> Unit = {},
+    onToggleShowBotSessions: () -> Unit = {},
+    onToggleShowOtherProfiles: () -> Unit = {},
     onOpenSession: (SessionSummaryEntity) -> Unit,
     onTogglePin: (SessionSummaryEntity) -> Unit,
     onArchiveSession: (SessionSummaryEntity) -> Unit,
@@ -141,7 +149,6 @@ fun ChatsHubScreen(
         MaterialTheme.colorScheme.surface
     }
 
-    var fabExpanded by rememberSaveable { mutableStateOf(false) }
     var agentPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPendingRename by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
@@ -161,7 +168,17 @@ fun ChatsHubScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchQueryChanged,
                     onClear = onClearSearchQuery,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                )
+
+                ChatsFilterChipRow(
+                    showCronSessions = uiState.showCronSessions,
+                    showBotSessions = uiState.showBotSessions,
+                    showOtherProfiles = uiState.showOtherProfiles,
+                    onToggleCron = onToggleShowCronSessions,
+                    onToggleBots = onToggleShowBotSessions,
+                    onToggleOtherProfiles = onToggleShowOtherProfiles,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
 
                 if (uiState.sessions.isEmpty() && !uiState.isLoading) {
@@ -178,7 +195,7 @@ fun ChatsHubScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 92.dp),
+                        contentPadding = PaddingValues(bottom = 140.dp),
                     ) {
                         if (uiState.pinnedSessions.isNotEmpty()) {
                             item(key = "pinned_header") {
@@ -268,41 +285,48 @@ fun ChatsHubScreen(
                 }
             }
 
-            // Expandable M3E HyloFabMenu anchored bottom-end (`DIRECTION-wave2-chat.md` §1.D)
-            val fabItems = remember(uiState.activeProfileName) {
-                listOf(
-                    HyloFabMenuAction(
-                        label = "New chat with agent...",
-                        icon = Icons.Rounded.SmartToy,
-                        isSecondary = true,
-                        testTag = ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT,
-                        onClick = {
-                            fabExpanded = false
-                            agentPickerOpen = true
-                        },
-                    ),
-                    HyloFabMenuAction(
-                        label = "New chat",
-                        icon = Icons.Rounded.AddComment,
-                        isSecondary = false,
-                        testTag = ChatTestTags.CHATS_FAB_NEW_CHAT,
-                        onClick = {
-                            fabExpanded = false
-                            onCreateNewChat(null)
-                        },
-                    ),
-                )
-            }
-
-            HyloFabMenu(
-                expanded = fabExpanded,
-                onExpandedChange = { fabExpanded = it },
-                items = fabItems,
-                toggleTestTag = ChatTestTags.CHATS_FAB_TOGGLE,
+            // Two dedicated FABs: secondary small FAB picks another agent; primary FAB starts a
+            // new chat immediately with the active profile.
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp),
-            )
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SmallFloatingActionButton(
+                    onClick = { agentPickerOpen = true },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartToy,
+                        contentDescription = "New chat with agent",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                FloatingActionButton(
+                    onClick = { onCreateNewChat(null) },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                        .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddComment,
+                        contentDescription = "New chat",
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
         }
     }
 
@@ -480,6 +504,87 @@ private fun ChatsSearchPill(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatsFilterChipRow(
+    showCronSessions: Boolean,
+    showBotSessions: Boolean,
+    showOtherProfiles: Boolean,
+    onToggleCron: () -> Unit,
+    onToggleBots: () -> Unit,
+    onToggleOtherProfiles: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = showCronSessions,
+            onClick = onToggleCron,
+            label = {
+                Text(
+                    text = "Cron",
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (showCronSessions) Icons.Rounded.Check else Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            modifier = Modifier
+                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                .testTag(ChatTestTags.CHATS_FILTER_CRON),
+        )
+        FilterChip(
+            selected = showBotSessions,
+            onClick = onToggleBots,
+            label = {
+                Text(
+                    text = "Bots",
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (showBotSessions) Icons.Rounded.Check else Icons.Rounded.SmartToy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            modifier = Modifier
+                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                .testTag(ChatTestTags.CHATS_FILTER_BOTS),
+        )
+        FilterChip(
+            selected = showOtherProfiles,
+            onClick = onToggleOtherProfiles,
+            label = {
+                Text(
+                    text = "Other profiles",
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (showOtherProfiles) Icons.Rounded.Check else Icons.Rounded.Group,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            modifier = Modifier
+                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                .testTag(ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
+        )
     }
 }
 
