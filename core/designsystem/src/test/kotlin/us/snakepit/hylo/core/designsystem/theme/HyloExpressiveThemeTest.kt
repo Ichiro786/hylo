@@ -11,7 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
@@ -21,10 +23,14 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,21 +87,30 @@ class HyloExpressiveThemeTest {
 
     @Test
     fun paletteSourceAndAmoledSwitch_updatesMaterialThemeColorSchemeAndInstallsShapesAndType() {
+        var darkTheme by mutableStateOf(false)
         var paletteSource by mutableStateOf<PaletteSource>(
             PaletteSource.AgentSeed(HyloColorTokens.IrisRelay.toArgb()),
         )
         var amoledBlack by mutableStateOf(false)
         var observedPrimary: Color = Color.Unspecified
         var observedSurface: Color = Color.Unspecified
+        var observedError: Color = Color.Unspecified
+        var observedOnError: Color = Color.Unspecified
+        var observedErrorContainer: Color = Color.Unspecified
+        var observedOnErrorContainer: Color = Color.Unspecified
 
         composeTestRule.setContent {
             HyloExpressiveTheme(
-                darkTheme = true,
+                darkTheme = darkTheme,
                 paletteSource = paletteSource,
                 amoledBlack = amoledBlack,
             ) {
                 observedPrimary = MaterialTheme.colorScheme.primary
                 observedSurface = MaterialTheme.colorScheme.surface
+                observedError = MaterialTheme.colorScheme.error
+                observedOnError = MaterialTheme.colorScheme.onError
+                observedErrorContainer = MaterialTheme.colorScheme.errorContainer
+                observedOnErrorContainer = MaterialTheme.colorScheme.onErrorContainer
                 assertEquals(HyloShapes.extraLargeIncreased, MaterialTheme.shapes.extraLargeIncreased)
                 Text(
                     text = "Studio Deck",
@@ -105,13 +120,33 @@ class HyloExpressiveThemeTest {
         }
 
         composeTestRule.waitForIdle()
-        val expectedIrisPrimary = HyloPaletteEngine.buildColorScheme(
+        val expectedLightIris = HyloPaletteEngine.buildColorScheme(
+            seed = HyloColorTokens.IrisRelay,
+            darkTheme = false,
+            amoledBlack = false,
+        )
+        assertEquals(expectedLightIris.primary, observedPrimary)
+        assertEquals(expectedLightIris.error, observedError)
+        assertEquals(expectedLightIris.onError, observedOnError)
+        assertEquals(expectedLightIris.errorContainer, observedErrorContainer)
+        assertEquals(expectedLightIris.onErrorContainer, observedOnErrorContainer)
+
+        composeTestRule.runOnIdle {
+            darkTheme = true
+        }
+        composeTestRule.waitForIdle()
+        val expectedDarkIris = HyloPaletteEngine.buildColorScheme(
             seed = HyloColorTokens.IrisRelay,
             darkTheme = true,
             amoledBlack = false,
-        ).primary
-        assertEquals(expectedIrisPrimary, observedPrimary)
+        )
+        assertEquals(expectedDarkIris.primary, observedPrimary)
         assertNotEquals(Color.Black, observedSurface)
+        assertEquals(expectedDarkIris.error, observedError)
+        assertEquals(expectedDarkIris.onError, observedOnError)
+        assertEquals(expectedDarkIris.errorContainer, observedErrorContainer)
+        assertEquals(expectedDarkIris.onErrorContainer, observedOnErrorContainer)
+        assertNotEquals(expectedLightIris.errorContainer, observedErrorContainer)
 
         composeTestRule.runOnIdle {
             paletteSource = PaletteSource.AgentSeed(HyloColorTokens.JadeCanopy.toArgb())
@@ -132,6 +167,18 @@ class HyloExpressiveThemeTest {
     @Test
     fun agentPolygonAvatar_enforces48dpMinimumTouchBoundsSemanticsAndMorphAcrossAll12Shapes() {
         assertEquals(12, AgentShapeId.entries.size)
+        val density = Density(1f)
+        val sampleSize = Size(100f, 100f)
+        for (shapeId in AgentShapeId.entries) {
+            assertFalse(
+                "Active morph for $shapeId must preserve polygonal identity (never Circle or Square)",
+                shapeId.isCollapsedToCircleOrSquareOnActive(),
+            )
+            val restOutline = shapeId.createMorphShape(0f).createOutline(sampleSize, LayoutDirection.Ltr, density)
+            val activeOutline = shapeId.createMorphShape(1f).createOutline(sampleSize, LayoutDirection.Ltr, density)
+            assertTrue(restOutline is Outline.Generic && !restOutline.path.isEmpty)
+            assertTrue(activeOutline is Outline.Generic && !activeOutline.path.isEmpty)
+        }
         var activeShape by mutableStateOf(AgentShapeId.COOKIE_9)
         var clickedCount = 0
 

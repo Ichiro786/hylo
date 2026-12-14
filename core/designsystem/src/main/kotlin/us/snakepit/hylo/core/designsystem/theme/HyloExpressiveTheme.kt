@@ -89,6 +89,10 @@ private fun animateHyloColorScheme(
     val surfaceContainerHighest by animateColorAsState(target.surfaceContainerHighest, effectsSpec, label = "hylo_surfaceHighest")
     val outline by animateColorAsState(target.outline, effectsSpec, label = "hylo_outline")
     val outlineVariant by animateColorAsState(target.outlineVariant, effectsSpec, label = "hylo_outlineVariant")
+    val error by animateColorAsState(target.error, effectsSpec, label = "hylo_error")
+    val onError by animateColorAsState(target.onError, effectsSpec, label = "hylo_onError")
+    val errorContainer by animateColorAsState(target.errorContainer, effectsSpec, label = "hylo_errorContainer")
+    val onErrorContainer by animateColorAsState(target.onErrorContainer, effectsSpec, label = "hylo_onErrorContainer")
 
     return target.copy(
         primary = primary,
@@ -116,5 +120,9 @@ private fun animateHyloColorScheme(
         surfaceContainerHighest = surfaceContainerHighest,
         outline = outline,
         outlineVariant = outlineVariant,
+        error = error,
+        onError = onError,
+        errorContainer = errorContainer,
+        onErrorContainer = onErrorContainer,
     )
 }

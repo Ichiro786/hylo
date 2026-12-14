@@ -13,6 +13,8 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -169,8 +171,10 @@ class OnboardingScreenTest {
 
         composeTestRule.waitForIdle()
 
-        // Hero microcopy and default hidden/off state for private-LAN cleartext opt-in
+        // Hero microcopy, zero double-header or codename leak, and default hidden/off state for private-LAN opt-in
         composeTestRule.onNodeWithText("Link your gateway").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Atelier Switchboard", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Back to Studio Deck").assertDoesNotExist()
         assertFalse(viewModel.uiState.value.allowPrivateCleartext)
         composeTestRule.onNodeWithTag(OnboardingTestTags.ALLOW_CLEARTEXT_SWITCH).assertDoesNotExist()
 
@@ -339,13 +343,22 @@ class OnboardingScreenTest {
             composeTestRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE,
         )
 
-        // Re-open the sheet from the fallback card
-        composeTestRule
+        // Re-open the sheet from the fallback card (must expose a single click target with zero nested buttons)
+        val fallbackRow = composeTestRule
             .onNodeWithTag(OnboardingTestTags.OPEN_SESSION_TOKEN_SHEET_BUTTON)
             .performScrollTo()
+            .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
-            .performClick()
+        val nestedClickableChildren = fallbackRow.onChildren().fetchSemanticsNodes().count { child ->
+            child.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        assertEquals(
+            "Session token fallback row must have zero nested clickable descendants",
+            0,
+            nestedClickableChildren,
+        )
+        fallbackRow.performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(
@@ -694,5 +707,51 @@ class OnboardingScreenTest {
         }
         composeTestRule.onNodeWithText("Sign-in declined: access_denied").assertIsDisplayed()
         composeTestRule.onNodeWithText(OnboardingViewModel.SIGN_IN_CANCELLED_COPY).assertDoesNotExist()
+    }
+
+    @Test
+    fun overlayOnboardingWithBackCallback_rendersCompactAddMachineOrReconnectTopBarWithoutCodenameLeak() {
+        val viewModel = buildViewModel()
+        var backClicks = 0
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                OnboardingScreen(
+                    viewModel = viewModel,
+                    onOnboardingComplete = {},
+                    onNavigateBack = { backClicks++ },
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Add machine").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Atelier Switchboard", substring = true).assertDoesNotExist()
+        composeTestRule
+            .onNodeWithContentDescription("Back to Studio Deck")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        assertEquals(1, backClicks)
+
+        val existing = us.snakepit.hylo.core.database.entity.MachineEntity(
+            machineId = "machine-reauth-1",
+            displayName = "Aurora",
+            baseUrl = "https://hermes.snakepit.us",
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = false,
+            activeProfileName = "default",
+            isPrimary = true,
+            createdAtEpochMs = 1_000L,
+        )
+        composeTestRule.runOnIdle {
+            viewModel.configureForMachine(existing)
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Reconnect gateway").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Atelier Switchboard", substring = true).assertDoesNotExist()
     }
 }

@@ -78,7 +78,7 @@ enum class AgentShapeId {
     }
 
     internal fun activeMorphPolygon(): RoundedPolygon = when (this) {
-        COOKIE_9 -> MaterialShapes.Circle
+        COOKIE_9 -> MaterialShapes.Cookie12Sided
         SUNNY -> MaterialShapes.VerySunny
         SOFT_BURST -> MaterialShapes.Cookie12Sided
         CLOVER_4 -> MaterialShapes.Cookie4Sided
@@ -86,11 +86,21 @@ enum class AgentShapeId {
         PENTAGON -> MaterialShapes.Cookie6Sided
         GEM -> MaterialShapes.Diamond
         ARCH -> MaterialShapes.Bun
-        OVAL -> MaterialShapes.Circle
-        SLANTED -> MaterialShapes.Square
+        OVAL -> MaterialShapes.Pill
+        SLANTED -> MaterialShapes.Diamond
         FLOWER -> MaterialShapes.Clover8Leaf
         HEART -> MaterialShapes.Puffy
     }
+
+    internal fun isCollapsedToCircleOrSquareOnActive(): Boolean {
+        val active = activeMorphPolygon()
+        return active === MaterialShapes.Circle || active === MaterialShapes.Square
+    }
+
+    internal fun createMorphShape(progress: Float): Shape = MorphPolygonShape(
+        morph = Morph(start = basePolygon(), end = activeMorphPolygon()),
+        progress = progress,
+    )
 
     companion object {
         val DEFAULT: AgentShapeId = COOKIE_9

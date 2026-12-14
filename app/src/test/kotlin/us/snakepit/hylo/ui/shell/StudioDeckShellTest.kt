@@ -388,6 +388,36 @@ class StudioDeckShellTest {
             .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+
+        // Verify symmetric hub title centering across balanced outer slots on >= 600dp
+        val pillBounds = composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL)
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val titleBounds = composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.HUB_TITLE)
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val avatarBounds = composeTestRule
+            .onNodeWithContentDescription("Active agent: Default. Switch agent")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val topBarCenter = (pillBounds.left + avatarBounds.right) / 2f
+        val titleCenter = titleBounds.center.x
+        assertTrue(
+            "Expected hub title centered symmetrically on 840dp (topBarCenter=$topBarCenter, titleCenter=$titleCenter)",
+            kotlin.math.abs(topBarCenter - titleCenter) <= 1.5f,
+        )
+
+        // Verify singular pluralization ("1 profile synced") when host has a single profile
+        runBlocking {
+            database.agentProfileDao().deleteProfilesNotIn(machine.machineId, listOf("default"))
+        }
+        awaitMainLooper { viewModel.uiState.value.profiles.size == 1 }
+        composeTestRule.onNodeWithTag("${StudioDeckTestTags.NAV_ITEM_PREFIX}${TopLevelDestination.AGENTS.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1 profile synced").assertIsDisplayed()
     }
 
     @Test

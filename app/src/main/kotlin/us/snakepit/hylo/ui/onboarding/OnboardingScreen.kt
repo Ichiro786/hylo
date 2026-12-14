@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -44,10 +45,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -66,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -76,7 +76,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.error
@@ -84,7 +83,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
@@ -92,6 +93,7 @@ import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.GatewayHostProbe
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
@@ -204,30 +206,23 @@ internal fun OnboardingContent(
     modifier: Modifier = Modifier,
     onNavigateBack: (() -> Unit)? = null,
 ) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-
     Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            LargeFlexibleTopAppBar(
-                title = {
-                    Text(
-                        text = if (uiState.reauthMachineId != null) "Reconnect gateway" else "Hylo",
-                        style = MaterialTheme.typography.titleLargeEmphasized,
-                    )
-                },
-                subtitle = {
-                    Text(
-                        text = "Atelier Switchboard • hermes-gateway-v1",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                navigationIcon = {
-                    if (onNavigateBack != null) {
+            if (onNavigateBack != null) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = if (uiState.reauthMachineId != null) {
+                                "Reconnect gateway"
+                            } else {
+                                "Add machine"
+                            },
+                            style = MaterialTheme.typography.titleLargeEmphasized,
+                        )
+                    },
+                    navigationIcon = {
                         IconButton(
                             onClick = onNavigateBack,
                             modifier = Modifier.defaultMinSize(
@@ -240,15 +235,13 @@ internal fun OnboardingContent(
                                 contentDescription = "Back to Studio Deck",
                             )
                         }
-                    }
-                },
-                windowInsets = WindowInsets.statusBars,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-                scrollBehavior = scrollBehavior,
-            )
+                    },
+                    windowInsets = WindowInsets.statusBars,
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            }
         },
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState)
@@ -266,7 +259,6 @@ internal fun OnboardingContent(
         ) {
             OnboardingHeroCard(
                 isLoading = uiState.isProbing || uiState.isAuthenticating,
-                isProbed = uiState.probedHost != null,
             )
 
             GatewayEndpointFormCard(
@@ -327,7 +319,6 @@ internal fun OnboardingContent(
 @Composable
 private fun OnboardingHeroCard(
     isLoading: Boolean,
-    isProbed: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -356,7 +347,7 @@ private fun OnboardingHeroCard(
                     shapeId = AgentShapeId.COOKIE_9,
                     contentDescription = "Hylo gateway emblem",
                     monogram = "H",
-                    active = isProbed,
+                    active = false,
                     visualSize = 64.dp,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -367,6 +358,13 @@ private fun OnboardingHeroCard(
                 text = "Link your gateway",
                 style = MaterialTheme.typography.headlineLargeEmphasized,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = 24.sp,
+                    maxFontSize = 32.sp,
+                    stepSize = 2.sp,
+                ),
             )
 
             Text(
@@ -528,7 +526,7 @@ private fun GatewayEndpointFormCard(
                     )
                     .testTag(OnboardingTestTags.CHECK_HOST_BUTTON),
                 enabled = !uiState.isProbing && !uiState.isAuthenticating,
-                shape = MaterialTheme.shapes.large,
+                shape = MaterialTheme.shapes.full,
             ) {
                 if (uiState.isProbing) {
                     HyloLoadingIndicator(
@@ -707,15 +705,14 @@ private fun ProbedAuthSection(
                     )
                 },
                 trailingContent = {
-                    FilledTonalButton(
-                        onClick = onOpenSessionTokenSheet,
-                        modifier = Modifier.defaultMinSize(
-                            minWidth = HyloMotion.MinimumTouchTarget,
-                            minHeight = HyloMotion.MinimumTouchTarget,
-                        ),
+                    Surface(
+                        shape = MaterialTheme.shapes.full,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     ) {
                         Text(
                             text = "Enter token",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelLargeEmphasized,
                         )
                     }

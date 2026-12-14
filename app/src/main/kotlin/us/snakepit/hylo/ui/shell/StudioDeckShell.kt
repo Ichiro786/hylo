@@ -233,6 +233,7 @@ fun StudioDeckShell(
                 StudioMainWorkspace(
                     uiState = uiState,
                     outerHorizontalPadding = 24.dp,
+                    centerHubTitleSymmetrically = true,
                     onOpenMachineSheet = onOpenMachineSheet,
                     onOpenAgentSwitcher = onOpenAgentSwitcher,
                     onOpenAppearanceSheet = onOpenAppearanceSheet,
@@ -290,6 +291,7 @@ fun StudioDeckShell(
             StudioMainWorkspace(
                 uiState = uiState,
                 outerHorizontalPadding = 16.dp,
+                centerHubTitleSymmetrically = false,
                 onOpenMachineSheet = onOpenMachineSheet,
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
                 onOpenAppearanceSheet = onOpenAppearanceSheet,
@@ -347,6 +349,7 @@ fun StudioDeckShell(
 private fun StudioMainWorkspace(
     uiState: StudioDeckUiState,
     outerHorizontalPadding: Dp,
+    centerHubTitleSymmetrically: Boolean,
     onOpenMachineSheet: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
     onOpenAppearanceSheet: () -> Unit,
@@ -366,6 +369,7 @@ private fun StudioMainWorkspace(
             hubTitle = uiState.currentDestination.label,
             activeAgentDisplayName = uiState.activeAgentDisplayName,
             activeAgentShapeId = uiState.activeAgentShapeId,
+            centerTitleSymmetrically = centerHubTitleSymmetrically,
             onMachinePillClick = onOpenMachineSheet,
             onAgentAvatarClick = onOpenAgentSwitcher,
             modifier = Modifier.padding(horizontal = outerHorizontalPadding, vertical = 8.dp),
@@ -413,30 +417,33 @@ private fun DetachedStudioTopBar(
     hubTitle: String,
     activeAgentDisplayName: String,
     activeAgentShapeId: us.snakepit.hylo.core.designsystem.component.AgentShapeId,
+    centerTitleSymmetrically: Boolean,
     onMachinePillClick: () -> Unit,
     onAgentAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MachineConnectionPill(
-            machineName = machineName,
-            connectionStatus = connectionStatus,
-            onClick = onMachinePillClick,
-            modifier = Modifier
-                .widthIn(min = HyloMotion.MinimumTouchTarget, max = 116.dp)
-                .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
-        )
-
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.Center,
+    if (centerTitleSymmetrically) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                MachineConnectionPill(
+                    machineName = machineName,
+                    connectionStatus = connectionStatus,
+                    onClick = onMachinePillClick,
+                    modifier = Modifier
+                        .widthIn(min = HyloMotion.MinimumTouchTarget, max = 160.dp)
+                        .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
+                )
+            }
+
             Text(
                 text = hubTitle,
                 modifier = Modifier.testTag(StudioDeckTestTags.HUB_TITLE),
@@ -446,19 +453,68 @@ private fun DetachedStudioTopBar(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
-        }
 
-        AgentPolygonAvatar(
-            shapeId = activeAgentShapeId,
-            contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
-            modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
-            monogram = activeAgentDisplayName.take(1).uppercase(),
-            active = true,
-            visualSize = 40.dp,
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            onClick = onAgentAvatarClick,
-        )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                AgentPolygonAvatar(
+                    shapeId = activeAgentShapeId,
+                    contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
+                    modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
+                    monogram = activeAgentDisplayName.take(1).uppercase(),
+                    active = false,
+                    visualSize = 40.dp,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onAgentAvatarClick,
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MachineConnectionPill(
+                machineName = machineName,
+                connectionStatus = connectionStatus,
+                onClick = onMachinePillClick,
+                modifier = Modifier
+                    .widthIn(min = HyloMotion.MinimumTouchTarget, max = 116.dp)
+                    .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
+            )
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = hubTitle,
+                    modifier = Modifier.testTag(StudioDeckTestTags.HUB_TITLE),
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            AgentPolygonAvatar(
+                shapeId = activeAgentShapeId,
+                contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
+                modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
+                monogram = activeAgentDisplayName.take(1).uppercase(),
+                active = false,
+                visualSize = 40.dp,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                onClick = onAgentAvatarClick,
+            )
+        }
     }
 }
 
@@ -722,7 +778,7 @@ private fun StudioHubEmptyStage(
             TopLevelDestination.AGENTS -> {
                 val syncedCount = uiState.profiles.size
                 Text(
-                    text = "$syncedCount profiles synced",
+                    text = if (syncedCount == 1) "1 profile synced" else "$syncedCount profiles synced",
                     style = MaterialTheme.typography.headlineSmallEmphasized,
                     textAlign = TextAlign.Center,
                 )
@@ -747,7 +803,7 @@ private fun StudioHubEmptyStage(
                             shapeId = uiState.activeAgentShapeId,
                             contentDescription = null,
                             monogram = uiState.activeAgentDisplayName.take(1).uppercase(),
-                            active = true,
+                            active = false,
                             visualSize = 44.dp,
                         )
                     },
