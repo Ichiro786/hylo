@@ -4,8 +4,15 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/**
+ * CompositionLocal propagating Hylo's `Calmer Motion` accessibility preference down the tree (`D5`, `W2-D10`).
+ */
+val LocalHyloCalmerMotion: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { false }
 
 /**
  * M3 Expressive motion physics helpers (`D5`, `docs/creative/DIRECTION-wave1-m3e.md`).

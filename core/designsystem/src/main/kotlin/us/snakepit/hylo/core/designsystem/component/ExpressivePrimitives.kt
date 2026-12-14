@@ -2,26 +2,59 @@
 
 package us.snakepit.hylo.core.designsystem.component
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingActionButtonMenu
+import androidx.compose.material3.FloatingActionButtonMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LoadingIndicatorDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.material3.ToggleFloatingActionButtonDefaults
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
@@ -29,7 +62,15 @@ import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
@@ -40,6 +81,8 @@ import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 
 /**
  * 12 curated Material 3 Expressive polygon identities for Hylo Agents (`D6`,
@@ -283,6 +326,365 @@ fun HyloContainedLoadingIndicator(
         indicatorColor = indicatorColor,
         containerShape = containerShape,
     )
+}
+
+/**
+ * Semantics property exposing the resolved wave amplitude (`1f` expressive, `0f` calmer motion)
+ * of [HyloWavyProgressBar] for TalkBack / accessibility verification (`W2-D10`).
+ */
+val HyloWavyAmplitudeKey: SemanticsPropertyKey<Float> =
+    SemanticsPropertyKey("HyloWavyAmplitude")
+
+var SemanticsPropertyReceiver.hyloWavyAmplitude: Float by HyloWavyAmplitudeKey
+
+/**
+ * Wave 2 M3E wavy linear progress bar for active tool-call telemetry (`W2-D10`,
+ * `docs/creative/DIRECTION-wave2-chat.md` §0.1 & §2.E).
+ *
+ * Flattens wave amplitude to `0f` automatically when `Calmer Motion` is active.
+ */
+@Composable
+fun HyloWavyProgressBar(
+    modifier: Modifier = Modifier,
+    calmerMotion: Boolean = LocalHyloCalmerMotion.current,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    strokeWidth: Dp = 3.dp,
+    wavelength: Dp = 24.dp,
+    contentDescription: String? = "Tools running",
+) {
+    val density = LocalDensity.current
+    val strokePx = with(density) { strokeWidth.toPx() }
+    val stroke = remember(strokePx) {
+        Stroke(width = strokePx, cap = StrokeCap.Round)
+    }
+    val resolvedAmplitude = if (calmerMotion) 0f else 1f
+
+    LinearWavyProgressIndicator(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                if (contentDescription != null) {
+                    this.contentDescription = contentDescription
+                }
+                this.hyloWavyAmplitude = resolvedAmplitude
+            },
+        color = color,
+        trackColor = trackColor,
+        stroke = stroke,
+        trackStroke = stroke,
+        gapSize = WavyProgressIndicatorDefaults.LinearIndicatorTrackGapSize,
+        amplitude = resolvedAmplitude,
+        wavelength = wavelength,
+    )
+}
+
+/**
+ * Determinate overload of [HyloWavyProgressBar] (`W2-D10`).
+ */
+@Composable
+fun HyloWavyProgressBar(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    calmerMotion: Boolean = LocalHyloCalmerMotion.current,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    strokeWidth: Dp = 3.dp,
+    wavelength: Dp = 24.dp,
+    contentDescription: String? = "Tools running",
+) {
+    val density = LocalDensity.current
+    val strokePx = with(density) { strokeWidth.toPx() }
+    val stroke = remember(strokePx) {
+        Stroke(width = strokePx, cap = StrokeCap.Round)
+    }
+    val resolvedAmplitude = if (calmerMotion) 0f else 1f
+
+    LinearWavyProgressIndicator(
+        progress = progress,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                if (contentDescription != null) {
+                    this.contentDescription = contentDescription
+                }
+                this.hyloWavyAmplitude = resolvedAmplitude
+            },
+        color = color,
+        trackColor = trackColor,
+        stroke = stroke,
+        trackStroke = stroke,
+        gapSize = WavyProgressIndicatorDefaults.LinearIndicatorTrackGapSize,
+        amplitude = { resolvedAmplitude },
+        wavelength = wavelength,
+    )
+}
+
+/**
+ * Menu item specification for [HyloFabMenu] (`W2-D9`, `docs/creative/DIRECTION-wave2-chat.md` §0.2 & §1.D).
+ */
+@Immutable
+data class HyloFabMenuAction(
+    val label: String,
+    val icon: ImageVector,
+    val isSecondary: Boolean = false,
+    val testTag: String? = null,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Wave 2 M3E expandable Floating Action Button menu (`FloatingActionButtonMenu` +
+ * `ToggleFloatingActionButton` + `FloatingActionButtonMenuItem`, `W2-D9`, `W2-D10`).
+ *
+ * Enforces `56.dp` toggle bounds, spatial-fast icon crossfade (`AddComment` -> `Close`), and
+ * `>= 48.dp` full-pill menu items.
+ */
+@Composable
+fun HyloFabMenu(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    items: List<HyloFabMenuAction>,
+    modifier: Modifier = Modifier,
+    collapsedIcon: ImageVector = Icons.Rounded.AddComment,
+    expandedIcon: ImageVector = Icons.Rounded.Close,
+    collapsedContentDescription: String = "New chat",
+    expandedContentDescription: String = "Close new chat menu",
+    toggleTestTag: String? = null,
+) {
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
+
+    FloatingActionButtonMenu(
+        expanded = expanded,
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        button = {
+            val tagModifier = if (toggleTestTag != null) Modifier.testTag(toggleTestTag) else Modifier
+            ToggleFloatingActionButton(
+                checked = expanded,
+                onCheckedChange = onExpandedChange,
+                modifier = tagModifier
+                    .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                    .semantics {
+                        this.contentDescription =
+                            if (expanded) expandedContentDescription else collapsedContentDescription
+                    },
+                containerColor = ToggleFloatingActionButtonDefaults.containerColor(
+                    initialColor = primaryContainer,
+                    finalColor = primaryContainer,
+                ),
+                containerSize = ToggleFloatingActionButtonDefaults.containerSize(
+                    initialSize = 56.dp,
+                    finalSize = 56.dp,
+                ),
+            ) {
+                Crossfade(
+                    targetState = expanded,
+                    animationSpec = HyloMotion.effectsFast(),
+                    label = "hylo_fab_menu_icon",
+                ) { isOpen ->
+                    Icon(
+                        imageVector = if (isOpen) expandedIcon else collapsedIcon,
+                        contentDescription = null,
+                        tint = onPrimaryContainer,
+                    )
+                }
+            }
+        },
+    ) {
+        for (item in items) {
+            val itemContainer = if (item.isSecondary) secondaryContainer else primaryContainer
+            val itemContent = if (item.isSecondary) onSecondaryContainer else onPrimaryContainer
+            val itemTagModifier = if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
+            FloatingActionButtonMenuItem(
+                onClick = item.onClick,
+                modifier = itemTagModifier
+                    .heightIn(min = HyloMotion.MinimumTouchTarget)
+                    .clip(HyloShapeTokens.Full),
+                containerColor = itemContainer,
+                contentColor = itemContent,
+                icon = {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                    )
+                },
+                text = {
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Wave 2 M3E Floating Composer Dock capsule (`W2-D9`, `W2-D10`,
+ * `docs/creative/DIRECTION-wave2-chat.md` §0.3 & §3.3).
+ *
+ * Uses `HyloShapeTokens.ExtraLarge` (`28.dp`), `surfaceContainerHigh`, subtle `1.dp` `outlineVariant`
+ * border in dark / AMOLED mode, `tonalElevation = 3.dp`, and `shadowElevation = 6.dp`, while supporting
+ * multiline (`maxLines = 5`) text expansion and an optional top attachment thumbnail strip without clipping.
+ */
+@Composable
+fun HyloFloatingComposerBar(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    shape: Shape = HyloShapeTokens.ExtraLarge,
+    tonalElevation: Dp = 3.dp,
+    shadowElevation: Dp = 6.dp,
+    showBorder: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+    topContent: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val border = if (showBorder) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else {
+        null
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = tonalElevation,
+        shadowElevation = shadowElevation,
+        border = border,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (topContent != null) {
+                topContent()
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp)
+                    .padding(contentPadding),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Primary action mode of [HyloSplitSendButton] (`W2-D6`, `docs/creative/DIRECTION-wave2-chat.md` §0.4 & §3.3).
+ */
+enum class HyloSplitSendMode {
+    SEND,
+    STEER,
+    STOP,
+}
+
+/**
+ * Wave 2 M3E `SplitButtonLayout` send / steer / stop control (`W2-D9`, `W2-D10`,
+ * `docs/creative/DIRECTION-wave2-chat.md` §0.4 & §3.3).
+ *
+ * Enforces a `48.dp` accessible touch envelope on both leading and trailing halves with `2.dp`
+ * inner split spacing and an anchored dropdown menu slot for `Queue`, `Steer`, `Undo last turn`,
+ * and `Stop turn`.
+ */
+@Composable
+fun HyloSplitSendButton(
+    mode: HyloSplitSendMode,
+    enabled: Boolean,
+    expanded: Boolean,
+    onLeadClick: () -> Unit,
+    onExpandToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    trailingEnabled: Boolean = true,
+    leadContentDescription: String = when (mode) {
+        HyloSplitSendMode.SEND -> "Send message"
+        HyloSplitSendMode.STEER -> "Steer turn"
+        HyloSplitSendMode.STOP -> "Stop turn"
+    },
+    trailContentDescription: String = "More send actions",
+    dropdownContent: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val (activeContainer, activeContent) = when (mode) {
+        HyloSplitSendMode.SEND -> colorScheme.primary to colorScheme.onPrimary
+        HyloSplitSendMode.STEER -> colorScheme.primaryContainer to colorScheme.onPrimaryContainer
+        HyloSplitSendMode.STOP -> colorScheme.errorContainer to colorScheme.onErrorContainer
+    }
+    val buttonColors = ButtonDefaults.buttonColors(
+        containerColor = activeContainer,
+        contentColor = activeContent,
+        disabledContainerColor = colorScheme.surfaceContainerHighest,
+        disabledContentColor = colorScheme.onSurfaceVariant,
+    )
+    val leadIcon = when (mode) {
+        HyloSplitSendMode.SEND -> Icons.AutoMirrored.Rounded.Send
+        HyloSplitSendMode.STEER -> Icons.Rounded.Bolt
+        HyloSplitSendMode.STOP -> Icons.Rounded.Stop
+    }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = HyloMotion.spatialFast(),
+        label = "hylo_split_send_arrow",
+    )
+
+    Box(modifier = modifier) {
+        SplitButtonLayout(
+            spacing = 2.dp,
+            leadingButton = {
+                SplitButtonDefaults.LeadingButton(
+                    onClick = onLeadClick,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .widthIn(min = HyloMotion.MinimumTouchTarget)
+                        .heightIn(min = HyloMotion.MinimumTouchTarget)
+                        .semantics { this.contentDescription = leadContentDescription },
+                    shapes = SplitButtonDefaults.leadingButtonShapesFor(44.dp),
+                    colors = buttonColors,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = leadIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            },
+            trailingButton = {
+                SplitButtonDefaults.TrailingButton(
+                    checked = expanded,
+                    onCheckedChange = onExpandToggle,
+                    enabled = trailingEnabled,
+                    modifier = Modifier
+                        .widthIn(min = HyloMotion.MinimumTouchTarget)
+                        .heightIn(min = HyloMotion.MinimumTouchTarget)
+                        .semantics { this.contentDescription = trailContentDescription },
+                    shapes = SplitButtonDefaults.trailingButtonShapesFor(44.dp),
+                    colors = buttonColors,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(arrowRotation),
+                    )
+                }
+            },
+        )
+
+        if (dropdownContent != null) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { onExpandToggle(false) },
+                content = dropdownContent,
+            )
+        }
+    }
 }
 
 private class MorphPolygonShape(

@@ -8,11 +8,13 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
 import us.snakepit.hylo.core.designsystem.shape.HyloShapes
 import us.snakepit.hylo.core.designsystem.type.HyloTypography
 
@@ -50,13 +52,15 @@ fun HyloExpressiveTheme(
     }
     val resolvedTypography = typography ?: HyloTypography.rememberTypography()
 
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        motionScheme = motionScheme,
-        shapes = shapes,
-        typography = resolvedTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalHyloCalmerMotion provides calmerMotion) {
+        MaterialExpressiveTheme(
+            colorScheme = colorScheme,
+            motionScheme = motionScheme,
+            shapes = shapes,
+            typography = resolvedTypography,
+            content = content,
+        )
+    }
 }
 
 @Composable
