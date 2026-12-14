@@ -2,6 +2,7 @@
 
 package us.snakepit.hylo.ui.shell
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -56,6 +59,7 @@ import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
 import androidx.compose.material3.WideNavigationRailItem
@@ -82,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.MachineEntity
@@ -93,6 +98,13 @@ import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.ui.chat.ChatThreadScreen
+import us.snakepit.hylo.ui.chat.ChatThreadUiState
+import us.snakepit.hylo.ui.chat.ChatThreadViewModel
+import us.snakepit.hylo.ui.chat.ChatsHubScreen
+import us.snakepit.hylo.ui.chat.ChatsHubUiState
+import us.snakepit.hylo.ui.chat.ChatsHubViewModel
+import us.snakepit.hylo.ui.chat.TwoPaneEmptyChatStage
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 
 /**
@@ -124,11 +136,55 @@ fun StudioDeckShell(
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
     modifier: Modifier = Modifier,
+    chatsHubViewModel: ChatsHubViewModel? = null,
+    chatThreadViewModel: ChatThreadViewModel? = null,
 ) {
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val useWideRail = adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
         WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
     )
+    val isExpandedWindow = adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
+        WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
+    )
+
+    val chatsHubState = if (chatsHubViewModel != null) {
+        val observed by chatsHubViewModel.uiState.collectAsStateWithLifecycle()
+        observed
+    } else {
+        remember(
+            uiState.primaryMachine,
+            uiState.activeProfileName,
+            uiState.activeAgentDisplayName,
+            uiState.activeAgentShapeId,
+            uiState.profiles,
+        ) {
+            ChatsHubUiState(
+                machineId = uiState.primaryMachine?.machineId.orEmpty(),
+                machineDisplayName = uiState.primaryMachine?.displayName ?: "Hermes host",
+                activeProfileName = uiState.activeProfileName,
+                activeAgentDisplayName = uiState.activeAgentDisplayName,
+                activeAgentShapeId = uiState.activeAgentShapeId,
+                profiles = uiState.profiles,
+            )
+        }
+    }
+
+    val chatThreadState = if (chatThreadViewModel != null) {
+        val observed by chatThreadViewModel.uiState.collectAsStateWithLifecycle()
+        observed
+    } else {
+        ChatThreadUiState()
+    }
+
+    val activeThreadVm = chatThreadViewModel
+    if (
+        !useWideRail &&
+        uiState.currentDestination == TopLevelDestination.CHATS &&
+        chatThreadState.hasActiveSession &&
+        activeThreadVm != null
+    ) {
+        BackHandler(onBack = { activeThreadVm.closeActiveSession() })
+    }
 
     if (useWideRail) {
         val railState = rememberWideNavigationRailState()
@@ -232,6 +288,12 @@ fun StudioDeckShell(
 
                 StudioMainWorkspace(
                     uiState = uiState,
+                    useWideRail = true,
+                    isExpandedWindow = isExpandedWindow,
+                    chatsHubState = chatsHubState,
+                    chatThreadState = chatThreadState,
+                    chatsHubViewModel = chatsHubViewModel,
+                    chatThreadViewModel = chatThreadViewModel,
                     outerHorizontalPadding = 24.dp,
                     centerHubTitleSymmetrically = true,
                     onOpenMachineSheet = onOpenMachineSheet,
@@ -245,6 +307,96 @@ fun StudioDeckShell(
                         .fillMaxHeight(),
                 )
             }
+        }
+    } else if (
+        !useWideRail &&
+        uiState.currentDestination == TopLevelDestination.CHATS &&
+        chatThreadState.hasActiveSession &&
+        activeThreadVm != null
+    ) {
+        val compactThreadVm = activeThreadVm
+        // W2-D9: Compact (< 600dp) Active Chat hides ShortNavigationBar so 100% of viewport serves
+        // prose + Floating M3E Composer Dock, returning to Roster on Back.
+        var lastBannerStatus by remember {
+            mutableStateOf<ConnectionStatus>(ConnectionStatus.Disconnected)
+        }
+        if (uiState.connectionStatus !is ConnectionStatus.Connected) {
+            lastBannerStatus = uiState.connectionStatus
+        }
+
+        Surface(
+            modifier = modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            ChatThreadScreen(
+                uiState = chatThreadState,
+                genUiRepository = compactThreadVm.genUiBoardRepository,
+                genUiLivingRegistry = compactThreadVm.genUiLivingBoardRegistry,
+                isExpandedWidth = false,
+                showBackButton = true,
+                onNavigateBack = compactThreadVm::closeActiveSession,
+                onDraftChanged = compactThreadVm::onDraftChanged,
+                onSendPrompt = compactThreadVm::sendPrompt,
+                onRetryOutbox = compactThreadVm::retryPendingOutbox,
+                onStopTurn = compactThreadVm::stopTurn,
+                onSteerTurn = { compactThreadVm.steerTurn() },
+                onUndoLastTurn = compactThreadVm::undoLastTurn,
+                onLoadOlderTranscript = compactThreadVm::loadOlderTranscript,
+                onSteerQueuedAdmission = compactThreadVm::steerQueuedAdmission,
+                onReplaceQueuedAdmission = compactThreadVm::replaceQueuedAdmission,
+                onResumeHeldQueue = compactThreadVm::resumeHeldQueue,
+                onAttachPhotos = compactThreadVm::attachPhotos,
+                onRemoveAttachment = compactThreadVm::removeDraftAttachment,
+                onRenameSession = { newTitle ->
+                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                    if (!sid.isNullOrBlank()) {
+                        chatsHubViewModel?.renameSession(sid, chatThreadState.profileName, newTitle)
+                        compactThreadVm.updateLocalTitle(newTitle)
+                    }
+                },
+                onArchiveSession = {
+                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                    if (!sid.isNullOrBlank()) {
+                        chatsHubViewModel?.archiveSessionById(
+                            sessionId = sid,
+                            profileName = chatThreadState.profileName,
+                            machineId = chatThreadState.machineId,
+                        )
+                    }
+                    compactThreadVm.closeActiveSession()
+                },
+                onDeleteSession = {
+                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                    if (!sid.isNullOrBlank()) {
+                        chatsHubViewModel?.deleteSession(sid, chatThreadState.profileName)
+                    }
+                    compactThreadVm.closeActiveSession()
+                },
+                onOpenAgentSwitcher = onOpenAgentSwitcher,
+                onRespondApproval = compactThreadVm::respondApproval,
+                onRespondClarify = compactThreadVm::respondClarify,
+                onRespondSecret = compactThreadVm::respondSecretValue,
+                onRejectSecret = compactThreadVm::rejectSecretRequest,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars),
+                connectionBannerContent = {
+                    AnimatedVisibility(
+                        visible = uiState.connectionStatus !is ConnectionStatus.Connected,
+                        enter = expandVertically(animationSpec = HyloMotion.spatialDefault()) +
+                            fadeIn(animationSpec = HyloMotion.effectsFast()),
+                        exit = shrinkVertically(animationSpec = HyloMotion.spatialDefault()) +
+                            fadeOut(animationSpec = HyloMotion.effectsFast()),
+                    ) {
+                        InlineConnectionStatusBanner(
+                            status = lastBannerStatus,
+                            onReconnect = onReconnect,
+                            onSignInAgain = { onRequestReauth(uiState.primaryMachine) },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                },
+            )
         }
     } else {
         Scaffold(
@@ -290,6 +442,12 @@ fun StudioDeckShell(
         ) { innerPadding ->
             StudioMainWorkspace(
                 uiState = uiState,
+                useWideRail = false,
+                isExpandedWindow = false,
+                chatsHubState = chatsHubState,
+                chatThreadState = chatThreadState,
+                chatsHubViewModel = chatsHubViewModel,
+                chatThreadViewModel = chatThreadViewModel,
                 outerHorizontalPadding = 16.dp,
                 centerHubTitleSymmetrically = false,
                 onOpenMachineSheet = onOpenMachineSheet,
@@ -348,6 +506,12 @@ fun StudioDeckShell(
 @Composable
 private fun StudioMainWorkspace(
     uiState: StudioDeckUiState,
+    useWideRail: Boolean,
+    isExpandedWindow: Boolean,
+    chatsHubState: ChatsHubUiState,
+    chatThreadState: ChatThreadUiState,
+    chatsHubViewModel: ChatsHubViewModel?,
+    chatThreadViewModel: ChatThreadViewModel?,
     outerHorizontalPadding: Dp,
     centerHubTitleSymmetrically: Boolean,
     onOpenMachineSheet: () -> Unit,
@@ -397,15 +561,214 @@ private fun StudioMainWorkspace(
             )
         }
 
-        StudioHubEmptyStage(
-            uiState = uiState,
+        if (uiState.currentDestination == TopLevelDestination.CHATS) {
+            StudioChatsHubWorkspace(
+                useWideRail = useWideRail,
+                isExpandedWindow = isExpandedWindow,
+                chatsHubState = chatsHubState,
+                chatThreadState = chatThreadState,
+                chatsHubViewModel = chatsHubViewModel,
+                chatThreadViewModel = chatThreadViewModel,
+                onOpenAgentSwitcher = onOpenAgentSwitcher,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        } else {
+            StudioHubEmptyStage(
+                uiState = uiState,
+                onOpenAgentSwitcher = onOpenAgentSwitcher,
+                onOpenAppearanceSheet = onOpenAppearanceSheet,
+                onRequestAddMachine = onRequestAddMachine,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = outerHorizontalPadding),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioChatsHubWorkspace(
+    useWideRail: Boolean,
+    isExpandedWindow: Boolean,
+    chatsHubState: ChatsHubUiState,
+    chatThreadState: ChatThreadUiState,
+    chatsHubViewModel: ChatsHubViewModel?,
+    chatThreadViewModel: ChatThreadViewModel?,
+    onOpenAgentSwitcher: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val onOpenSession: (us.snakepit.hylo.core.database.entity.SessionSummaryEntity) -> Unit = { session ->
+        chatThreadViewModel?.openExistingSession(
+            machineId = session.machineId,
+            profileName = session.profileName,
+            sessionId = session.sessionId,
+            fallbackTitle = session.title,
+            fallbackModel = session.model,
+        )
+    }
+    val onCreateNewChat: (String?) -> Unit = { profileOverride ->
+        chatsHubViewModel?.createNewChat(profileOverride = profileOverride) { machineId, profileName, snapshot ->
+            chatThreadViewModel?.openCreatedSession(
+                machineId = machineId,
+                profileName = profileName,
+                snapshot = snapshot,
+            )
+        }
+    }
+    val onArchiveFromRoster: (us.snakepit.hylo.core.database.entity.SessionSummaryEntity) -> Unit = { session ->
+        chatsHubViewModel?.archiveSession(session) { archivedId ->
+            if (chatThreadState.activeSessionId == archivedId || chatThreadState.storedSessionId == archivedId) {
+                chatThreadViewModel?.closeActiveSession()
+            }
+        }
+    }
+    val onRenameFromRoster: (String, String, String) -> Unit = { sessionId, profileName, newTitle ->
+        chatsHubViewModel?.renameSession(sessionId, profileName, newTitle)
+        if (chatThreadState.activeSessionId == sessionId || chatThreadState.storedSessionId == sessionId) {
+            chatThreadViewModel?.updateLocalTitle(newTitle)
+        }
+    }
+    val onDeleteFromRoster: (String, String) -> Unit = { sessionId, profileName ->
+        chatsHubViewModel?.deleteSession(sessionId, profileName) { deletedId ->
+            if (chatThreadState.activeSessionId == deletedId || chatThreadState.storedSessionId == deletedId) {
+                chatThreadViewModel?.closeActiveSession()
+            }
+        }
+    }
+
+    if (useWideRail) {
+        // W2-D9 & DIRECTION-wave2-chat.md §1.A: Two-pane split inside WideNavigationRail workspace
+        // (320.dp Roster bench on 600..839.dp, 360.dp on >= 840.dp + 1.dp outlineVariant seam + Active Chat canvas).
+        Column(modifier = modifier.fillMaxSize()) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                val targetRosterWidth = if (isExpandedWindow) 360.dp else 320.dp
+                val rosterPaneWidth = if (maxWidth >= targetRosterWidth + 160.dp) {
+                    targetRosterWidth
+                } else {
+                    (maxWidth * 0.45f).coerceAtLeast(220.dp)
+                }
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    ChatsHubScreen(
+                        uiState = chatsHubState,
+                        selectedSessionId = chatThreadState.activeSessionId,
+                        isTwoPaneBench = true,
+                        onSearchQueryChanged = { chatsHubViewModel?.onSearchQueryChanged(it) },
+                        onClearSearchQuery = { chatsHubViewModel?.clearSearchQuery() },
+                        onOpenSession = onOpenSession,
+                        onTogglePin = { chatsHubViewModel?.togglePin(it) },
+                        onArchiveSession = onArchiveFromRoster,
+                        onRenameSession = onRenameFromRoster,
+                        onDeleteSession = onDeleteFromRoster,
+                        onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
+                        onCreateNewChat = onCreateNewChat,
+                        onOpenAgentSwitcher = onOpenAgentSwitcher,
+                        modifier = Modifier
+                            .width(rosterPaneWidth)
+                            .fillMaxHeight(),
+                    )
+
+                    VerticalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.fillMaxHeight(),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        if (chatThreadState.hasActiveSession && chatThreadViewModel != null) {
+                            ChatThreadScreen(
+                                uiState = chatThreadState,
+                                genUiRepository = chatThreadViewModel.genUiBoardRepository,
+                                genUiLivingRegistry = chatThreadViewModel.genUiLivingBoardRegistry,
+                                isExpandedWidth = true,
+                                showBackButton = false,
+                                onNavigateBack = chatThreadViewModel::closeActiveSession,
+                                onDraftChanged = chatThreadViewModel::onDraftChanged,
+                                onSendPrompt = chatThreadViewModel::sendPrompt,
+                                onRetryOutbox = chatThreadViewModel::retryPendingOutbox,
+                                onStopTurn = chatThreadViewModel::stopTurn,
+                                onSteerTurn = { chatThreadViewModel.steerTurn() },
+                                onUndoLastTurn = chatThreadViewModel::undoLastTurn,
+                                onLoadOlderTranscript = chatThreadViewModel::loadOlderTranscript,
+                                onSteerQueuedAdmission = chatThreadViewModel::steerQueuedAdmission,
+                                onReplaceQueuedAdmission = chatThreadViewModel::replaceQueuedAdmission,
+                                onResumeHeldQueue = chatThreadViewModel::resumeHeldQueue,
+                                onAttachPhotos = chatThreadViewModel::attachPhotos,
+                                onRemoveAttachment = chatThreadViewModel::removeDraftAttachment,
+                                onRenameSession = { newTitle ->
+                                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                                    if (!sid.isNullOrBlank()) {
+                                        chatsHubViewModel?.renameSession(sid, chatThreadState.profileName, newTitle)
+                                        chatThreadViewModel.updateLocalTitle(newTitle)
+                                    }
+                                },
+                                onArchiveSession = {
+                                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                                    if (!sid.isNullOrBlank()) {
+                                        chatsHubViewModel?.archiveSessionById(
+                                            sessionId = sid,
+                                            profileName = chatThreadState.profileName,
+                                            machineId = chatThreadState.machineId,
+                                        )
+                                    }
+                                    chatThreadViewModel.closeActiveSession()
+                                },
+                                onDeleteSession = {
+                                    val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
+                                    if (!sid.isNullOrBlank()) {
+                                        chatsHubViewModel?.deleteSession(sid, chatThreadState.profileName)
+                                    }
+                                    chatThreadViewModel.closeActiveSession()
+                                },
+                                onOpenAgentSwitcher = onOpenAgentSwitcher,
+                                onRespondApproval = chatThreadViewModel::respondApproval,
+                                onRespondClarify = chatThreadViewModel::respondClarify,
+                                onRespondSecret = chatThreadViewModel::respondSecretValue,
+                                onRejectSecret = chatThreadViewModel::rejectSecretRequest,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            TwoPaneEmptyChatStage(
+                                activeAgentDisplayName = chatsHubState.activeAgentDisplayName,
+                                activeAgentShapeId = chatsHubState.activeAgentShapeId,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        ChatsHubScreen(
+            uiState = chatsHubState,
+            selectedSessionId = null,
+            isTwoPaneBench = false,
+            onSearchQueryChanged = { chatsHubViewModel?.onSearchQueryChanged(it) },
+            onClearSearchQuery = { chatsHubViewModel?.clearSearchQuery() },
+            onOpenSession = onOpenSession,
+            onTogglePin = { chatsHubViewModel?.togglePin(it) },
+            onArchiveSession = onArchiveFromRoster,
+            onRenameSession = onRenameFromRoster,
+            onDeleteSession = onDeleteFromRoster,
+            onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
+            onCreateNewChat = onCreateNewChat,
             onOpenAgentSwitcher = onOpenAgentSwitcher,
-            onOpenAppearanceSheet = onOpenAppearanceSheet,
-            onRequestAddMachine = onRequestAddMachine,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = outerHorizontalPadding),
+            modifier = modifier.fillMaxSize(),
         )
     }
 }
@@ -748,32 +1111,7 @@ private fun StudioHubEmptyStage(
         )
 
         when (destination) {
-            TopLevelDestination.CHATS -> {
-                Text(
-                    text = "Ready when you are",
-                    style = MaterialTheme.typography.headlineSmallEmphasized,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "Connected as @${uiState.activeProfileName} on $machineName. Live transcripts arrive in Wave 2.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                FilledTonalButton(
-                    onClick = onOpenAgentSwitcher,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = HyloMotion.MinimumTouchTarget,
-                        minHeight = HyloMotion.MinimumTouchTarget,
-                    ),
-                    shape = MaterialTheme.shapes.full,
-                ) {
-                    Text(
-                        text = "Switch agent",
-                        style = MaterialTheme.typography.labelLargeEmphasized,
-                    )
-                }
-            }
+            TopLevelDestination.CHATS -> Unit
 
             TopLevelDestination.AGENTS -> {
                 val syncedCount = uiState.profiles.size

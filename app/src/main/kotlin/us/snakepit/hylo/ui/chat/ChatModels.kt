@@ -1,0 +1,303 @@
+package us.snakepit.hylo.ui.chat
+
+import androidx.compose.runtime.Immutable
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
+import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.PendingServerRequest
+import us.snakepit.hylo.core.protocol.CanonicalAttachment
+import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
+
+object ChatTestTags {
+    const val CHATS_ROSTER_PANE = "chats_roster_pane"
+    const val CHATS_SEARCH_INPUT = "chats_search_input"
+    const val CHATS_SEARCH_CLEAR = "chats_search_clear"
+    const val CHATS_PINNED_STRIP = "chats_pinned_strip"
+    const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
+    const val CHATS_SESSION_ROW_PREFIX = "chats_session_row_"
+    const val CHATS_LOAD_OLDER_BUTTON = "chats_load_older_button"
+    const val CHATS_FAB_TOGGLE = "chats_fab_toggle"
+    const val CHATS_FAB_NEW_CHAT = "chats_fab_new_chat"
+    const val CHATS_FAB_NEW_CHAT_AGENT = "chats_fab_new_chat_agent"
+    const val CHATS_AGENT_PICKER_ROW_PREFIX = "chats_agent_picker_row_"
+    const val CHATS_DELETE_CONFIRM_BUTTON = "chats_delete_confirm_button"
+    const val CHATS_RENAME_INPUT = "chats_rename_input"
+    const val CHATS_RENAME_CONFIRM_BUTTON = "chats_rename_confirm_button"
+    const val CHATS_TWO_PANE_EMPTY_STAGE = "chats_two_pane_empty_stage"
+
+    const val CHAT_THREAD_PANE = "chat_thread_pane"
+    const val CHAT_BACK_BUTTON = "chat_back_button"
+    const val CHAT_TITLE_BUTTON = "chat_title_button"
+    const val CHAT_USAGE_CHIP = "chat_usage_chip"
+    const val CHAT_AGENT_OVERFLOW_AVATAR = "chat_agent_overflow_avatar"
+
+    const val CHAT_TIMELINE_LIST = "chat_timeline_list"
+    const val CHAT_LOAD_OLDER_TRANSCRIPT_BUTTON = "chat_load_older_transcript_button"
+    const val CHAT_USER_CAPSULE_PREFIX = "chat_user_capsule_"
+    const val CHAT_PENDING_CAPSULE_PREFIX = "chat_pending_capsule_"
+    const val CHAT_ASSISTANT_TURN_PREFIX = "chat_assistant_turn_"
+    const val CHAT_STREAMING_RAIL_PREFIX = "chat_streaming_rail_"
+    const val CHAT_REASONING_TOGGLE_PREFIX = "chat_reasoning_toggle_"
+    const val CHAT_TOOL_GROUP_PREFIX = "chat_tool_group_"
+    const val CHAT_TOOL_WAVY_BAR_PREFIX = "chat_tool_wavy_bar_"
+    const val CHAT_COMPACTION_DIVIDER_PREFIX = "chat_compaction_divider_"
+    const val CHAT_CODE_COPY_PREFIX = "chat_code_copy_"
+
+    const val CHAT_COMPOSER_BAR = "chat_composer_bar"
+    const val CHAT_ATTACH_PHOTO_BUTTON = "chat_attach_photo_button"
+    const val CHAT_ATTACHMENT_PILL_PREFIX = "chat_attachment_pill_"
+    const val CHAT_ATTACHMENT_REMOVE_PREFIX = "chat_attachment_remove_"
+    const val CHAT_COMPOSER_INPUT = "chat_composer_input"
+    const val CHAT_DEDICATED_STOP_BUTTON = "chat_dedicated_stop_button"
+    const val CHAT_SPLIT_SEND_BUTTON = "chat_split_send_button"
+    const val CHAT_MENU_QUEUE = "chat_menu_queue"
+    const val CHAT_MENU_STEER = "chat_menu_steer"
+    const val CHAT_MENU_UNDO = "chat_menu_undo"
+    const val CHAT_MENU_STOP = "chat_menu_stop"
+    const val CHAT_MENU_RESUME_QUEUE = "chat_menu_resume_queue"
+
+    const val CHAT_QUEUED_STRIP = "chat_queued_strip"
+    const val CHAT_QUEUED_STEER_NOW = "chat_queued_steer_now"
+    const val CHAT_QUEUED_EDIT = "chat_queued_edit"
+    const val CHAT_QUEUED_RESUME = "chat_queued_resume"
+    const val CHAT_QUEUED_EDIT_INPUT = "chat_queued_edit_input"
+    const val CHAT_QUEUED_EDIT_SAVE = "chat_queued_edit_save"
+
+    const val SERVER_REQ_APPROVAL_CARD = "server_req_approval_card"
+    const val APPROVAL_BTN_ONCE = "approval_btn_once"
+    const val APPROVAL_BTN_SESSION = "approval_btn_session"
+    const val APPROVAL_BTN_ALWAYS = "approval_btn_always"
+    const val APPROVAL_BTN_DENY = "approval_btn_deny"
+    const val APPROVAL_DENY_REASON_INPUT = "approval_deny_reason_input"
+
+    const val SERVER_REQ_CLARIFY_CARD = "server_req_clarify_card"
+    const val CLARIFY_CHIP_PREFIX = "clarify_chip_"
+    const val CLARIFY_OTHER_INPUT = "clarify_other_input"
+    const val CLARIFY_NEXT_SUBMIT_BUTTON = "clarify_next_submit_button"
+    const val CLARIFY_BACK_BUTTON = "clarify_back_button"
+    const val CLARIFY_CANCEL_BUTTON = "clarify_cancel_button"
+
+    const val SECRET_VAULT_SHEET = "secret_vault_sheet"
+    const val SECRET_VAULT_PRIMARY_INPUT = "secret_vault_primary_input"
+    const val SECRET_VAULT_SECONDARY_INPUT = "secret_vault_secondary_input"
+    const val SECRET_VAULT_SUBMIT_BUTTON = "secret_vault_submit_button"
+    const val SECRET_VAULT_CANCEL_BUTTON = "secret_vault_cancel_button"
+}
+
+@Immutable
+data class ChatsHubUiState(
+    val machineId: String = "",
+    val machineDisplayName: String = "Hermes host",
+    val activeProfileName: String = "default",
+    val activeAgentDisplayName: String = "Default",
+    val activeAgentShapeId: AgentShapeId = AgentShapeId.DEFAULT,
+    val profiles: List<AgentProfileEntity> = emptyList(),
+    val searchQuery: String = "",
+    val pinnedSessions: List<SessionSummaryEntity> = emptyList(),
+    val sessions: List<SessionSummaryEntity> = emptyList(),
+    val isLoading: Boolean = false,
+    val isLoadingOlder: Boolean = false,
+    val nextCursor: String? = null,
+    val isCreatingSession: Boolean = false,
+    val statusNotice: String? = null,
+) {
+    val hasMoreStoredSessions: Boolean
+        get() = !nextCursor.isNullOrBlank()
+}
+
+@Immutable
+data class DraftImageAttachment(
+    val localId: String,
+    val displayName: String,
+    val mime: String,
+    val previewUriString: String? = null,
+    val isUploading: Boolean = false,
+    val remoteAttachment: CanonicalAttachment? = null,
+    val error: String? = null,
+) {
+    override fun toString(): String =
+        "DraftImageAttachment(localId=$localId, displayName=$displayName, mime=$mime, " +
+            "previewUriString=[REDACTED], isUploading=$isUploading, remotePath=${remoteAttachment?.path})"
+}
+
+enum class ToolExecutionStatus {
+    GENERATING,
+    RUNNING,
+    COMPLETED,
+    FAILED,
+}
+
+@Immutable
+data class ToolCallItem(
+    val id: String,
+    val name: String,
+    val argSummary: String = "",
+    val status: ToolExecutionStatus = ToolExecutionStatus.RUNNING,
+    val durationSeconds: Double? = null,
+    val progressPercent: Int? = null,
+    val outputPreview: String? = null,
+) {
+    val isRunning: Boolean
+        get() = status == ToolExecutionStatus.GENERATING || status == ToolExecutionStatus.RUNNING
+}
+
+@Immutable
+sealed interface AssistantTurnPart {
+    val partId: String
+
+    @Immutable
+    data class ProseSegment(
+        override val partId: String,
+        val segmentIndex: Int,
+        val rawText: String,
+        val isSealed: Boolean = false,
+    ) : AssistantTurnPart
+
+    @Immutable
+    data class ToolGroup(
+        override val partId: String,
+        val tools: List<ToolCallItem>,
+    ) : AssistantTurnPart {
+        val runningCount: Int
+            get() = tools.count { it.isRunning }
+
+        val completedCount: Int
+            get() = tools.size - runningCount
+
+        val hasFailed: Boolean
+            get() = tools.any { it.status == ToolExecutionStatus.FAILED }
+
+        val totalDurationSeconds: Double?
+            get() {
+                val durations = tools.mapNotNull { it.durationSeconds }
+                return if (durations.isEmpty()) null else durations.sum()
+            }
+
+        val activeToolName: String
+            get() = tools.lastOrNull { it.isRunning }?.name
+                ?: tools.lastOrNull()?.name.orEmpty()
+    }
+
+    @Immutable
+    data class PluginBoard(
+        override val partId: String,
+        val blockId: String,
+    ) : AssistantTurnPart
+}
+
+@Immutable
+sealed interface TimelineItem {
+    val itemKey: String
+
+    @Immutable
+    data class CompactionDivider(
+        override val itemKey: String,
+        val compactedMessages: Int? = null,
+    ) : TimelineItem
+
+    @Immutable
+    data class UserMessage(
+        override val itemKey: String,
+        val text: String,
+        val attachments: List<CanonicalAttachment> = emptyList(),
+        val rowId: Long? = null,
+        val isSteer: Boolean = false,
+    ) : TimelineItem
+
+    @Immutable
+    data class AssistantTurn(
+        override val itemKey: String,
+        val turnId: String,
+        val reasoning: String = "",
+        val isReasoningStreaming: Boolean = false,
+        val isTurnStreaming: Boolean = false,
+        val parts: List<AssistantTurnPart> = emptyList(),
+        val turnError: String? = null,
+    ) : TimelineItem
+}
+
+@Immutable
+data class ContextUsageSummary(
+    val contextPercent: Int? = null,
+    val contextUsedTokens: Long? = null,
+    val contextMaxTokens: Long? = null,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val model: String = "",
+) {
+    val resolvedPercent: Int?
+        get() {
+            if (contextPercent != null) return contextPercent.coerceIn(0, 100)
+            val used = contextUsedTokens
+            val max = contextMaxTokens
+            if (used != null && max != null && max > 0L) {
+                return ((used * 100L) / max).toInt().coerceIn(0, 100)
+            }
+            return null
+        }
+
+    val badgeLabel: String?
+        get() {
+            val pct = resolvedPercent
+            if (pct != null) return "$pct%"
+            val used = contextUsedTokens?.takeIf { it > 0L } ?: (promptTokens + completionTokens).takeIf { it > 0L }
+            return used?.let(::formatCompactTokens)
+        }
+
+    companion object {
+        fun formatCompactTokens(tokens: Long): String = when {
+            tokens >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", tokens / 1_000_000.0)
+            tokens >= 1_000L -> "${(tokens + 500L) / 1_000L}k"
+            else -> tokens.toString()
+        }
+    }
+}
+
+@Immutable
+data class ChatThreadUiState(
+    val machineId: String = "",
+    val profileName: String = "default",
+    val activeSessionId: String? = null,
+    val storedSessionId: String? = null,
+    val sessionTitle: String = "",
+    val modelLabel: String = "",
+    val agentDisplayName: String = "Default",
+    val agentShapeId: AgentShapeId = AgentShapeId.DEFAULT,
+    val genUiTarget: GenUiGatewayTarget? = null,
+    val connectionStatus: ConnectionStatus = ConnectionStatus.Disconnected,
+    val isLoadingTranscript: Boolean = false,
+    val isLoadingOlderTranscript: Boolean = false,
+    val nextTranscriptCursor: String? = null,
+    val isRunning: Boolean = false,
+    val authorityEpoch: Long = 0L,
+    val executionGeneration: Long = 0L,
+    val queueHeld: Boolean? = null,
+    val pendingAdmissions: List<CanonicalPendingAdmission> = emptyList(),
+    val timeline: List<TimelineItem> = emptyList(),
+    val pendingOutbox: List<PendingSubmissionEntity> = emptyList(),
+    val draftText: String = "",
+    val draftAttachments: List<DraftImageAttachment> = emptyList(),
+    val usageSummary: ContextUsageSummary = ContextUsageSummary(),
+    val inlineServerRequests: List<PendingServerRequest> = emptyList(),
+    val activeSecretRequest: PendingServerRequest? = null,
+    val statusCaption: String? = null,
+    val statusNotice: String? = null,
+) {
+    val hasActiveSession: Boolean
+        get() = !activeSessionId.isNullOrBlank()
+
+    val canLoadOlderTranscript: Boolean
+        get() = !nextTranscriptCursor.isNullOrBlank()
+
+    val readyAttachments: List<CanonicalAttachment>
+        get() = draftAttachments.mapNotNull { it.remoteAttachment }
+
+    val hasUploadingAttachment: Boolean
+        get() = draftAttachments.any { it.isUploading }
+
+    val modelShortLabel: String
+        get() = modelLabel.substringAfterLast('/').ifBlank { "default" }
+}

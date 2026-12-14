@@ -1,0 +1,2083 @@
+package us.snakepit.hylo.ui.chat
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import us.snakepit.hylo.core.database.dao.AgentProfileDao
+import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
+import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
+import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.genui.parser.GenUiDirectiveParser
+import us.snakepit.hylo.core.genui.parser.MessageSegment
+import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
+import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
+import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.PendingServerRequest
+import us.snakepit.hylo.core.network.sendRpc
+import us.snakepit.hylo.core.protocol.ApprovalResult
+import us.snakepit.hylo.core.protocol.AttachedImageResult
+import us.snakepit.hylo.core.protocol.CanonicalAttachment
+import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
+import us.snakepit.hylo.core.protocol.CanonicalResumeParams
+import us.snakepit.hylo.core.protocol.CanonicalSessionRef
+import us.snakepit.hylo.core.protocol.CanonicalSnapshot
+import us.snakepit.hylo.core.protocol.CanonicalSubmitParams
+import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.HyloJson
+import us.snakepit.hylo.core.protocol.ImageAttachBytesParams
+import us.snakepit.hylo.core.protocol.ImageDetachParams
+import us.snakepit.hylo.core.protocol.ImageDetachResult
+import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
+import us.snakepit.hylo.core.protocol.PromptReplaceQueuedParams
+import us.snakepit.hylo.core.protocol.PromptResumeQueueParams
+import us.snakepit.hylo.core.protocol.PromptSteerQueuedParams
+import us.snakepit.hylo.core.protocol.PromptSubmitResult
+import us.snakepit.hylo.core.protocol.ServerRequestPayload
+import us.snakepit.hylo.core.protocol.SessionInterruptParams
+import us.snakepit.hylo.core.protocol.SessionSteerParams
+import us.snakepit.hylo.core.protocol.SessionSteerResult
+import us.snakepit.hylo.core.protocol.SessionUndoParams
+import us.snakepit.hylo.core.protocol.SessionUndoResult
+import us.snakepit.hylo.core.protocol.StoredTranscriptParams
+import us.snakepit.hylo.core.protocol.StoredTranscriptResult
+import us.snakepit.hylo.core.protocol.StoredTranscriptRow
+import us.snakepit.hylo.core.protocol.TranscriptMessage
+import us.snakepit.hylo.core.protocol.Usage
+import us.snakepit.hylo.core.protocol.ValueResult
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+
+private data class SessionDraftKey(
+    val machineId: String,
+    val profileName: String,
+    val sessionId: String,
+)
+
+private data class ActiveThreadWorkingState(
+    val machineId: String = "",
+    val profileName: String = "default",
+    val activeSessionId: String? = null,
+    val storedSessionId: String? = null,
+    val sessionTitle: String = "",
+    val modelLabel: String = "",
+    val isLoadingTranscript: Boolean = false,
+    val isLoadingOlderTranscript: Boolean = false,
+    val nextTranscriptCursor: String? = null,
+    val isRunning: Boolean = false,
+    val authorityEpoch: Long = 0L,
+    val executionGeneration: Long = 0L,
+    val queueHeld: Boolean? = null,
+    val pendingAdmissions: List<CanonicalPendingAdmission> = emptyList(),
+    val timeline: List<TimelineItem> = emptyList(),
+    val draftText: String = "",
+    val draftAttachments: List<DraftImageAttachment> = emptyList(),
+    val usageSummary: ContextUsageSummary = ContextUsageSummary(),
+    val dismissedRequestIds: Set<String> = emptySet(),
+    val statusCaption: String? = null,
+    val statusNotice: String? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class ChatThreadViewModel internal constructor(
+    private val machineDao: MachineDao,
+    private val agentProfileDao: AgentProfileDao,
+    private val sessionSummaryDao: SessionSummaryDao,
+    private val pendingSubmissionDao: PendingSubmissionDao,
+    private val gatewaySessionEngine: GatewaySessionEngine,
+    val genUiBoardRepository: GenUiBoardRepository,
+    val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+    private val photoAttachmentEncoder: PhotoAttachmentEncoder,
+    private val submissionIdProvider: () -> String = { UUID.randomUUID().toString() },
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        sessionSummaryDao: SessionSummaryDao,
+        pendingSubmissionDao: PendingSubmissionDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        genUiBoardRepository: GenUiBoardRepository,
+        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        sessionSummaryDao = sessionSummaryDao,
+        pendingSubmissionDao = pendingSubmissionDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        genUiBoardRepository = genUiBoardRepository,
+        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
+        photoAttachmentEncoder = AndroidPhotoAttachmentEncoder(context),
+    )
+
+    private val workingState = MutableStateFlow(ActiveThreadWorkingState())
+    private val draftsBySession = ConcurrentHashMap<SessionDraftKey, String>()
+    private val attachmentsBySession = ConcurrentHashMap<SessionDraftKey, List<DraftImageAttachment>>()
+    private val inFlightSubmissionIds: MutableSet<String> =
+        Collections.synchronizedSet(LinkedHashSet())
+    private val syntheticIdCounter = AtomicLong(0L)
+    private var attachJob: Job? = null
+
+    private val primaryMachineFlow = machineDao.observePrimaryMachine()
+
+    private val profilesFlow = primaryMachineFlow
+        .map { it?.machineId }
+        .distinctUntilChanged()
+        .flatMapLatest { machineId ->
+            if (machineId.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else {
+                agentProfileDao.observeProfilesForMachine(machineId)
+            }
+        }
+
+    private val outboxForActiveSessionFlow = workingState
+        .map { state ->
+            val sid = state.activeSessionId
+            if (state.machineId.isBlank() || sid.isNullOrBlank()) {
+                null
+            } else {
+                Triple(state.machineId, state.profileName, sid)
+            }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { coords ->
+            if (coords == null) {
+                flowOf(emptyList())
+            } else {
+                pendingSubmissionDao.observeForSession(
+                    machineId = coords.first,
+                    profileName = coords.second,
+                    sessionId = coords.third,
+                )
+            }
+        }
+
+    val uiState: StateFlow<ChatThreadUiState> = combine(
+        combine(primaryMachineFlow, profilesFlow) { machine, profiles -> machine to profiles },
+        workingState,
+        outboxForActiveSessionFlow,
+        gatewaySessionEngine.connectionState,
+        gatewaySessionEngine.pendingServerRequests,
+    ) { (primaryMachine, profiles), work, outboxRows, connectionStatus, serverRequests ->
+        val resolvedMachineId = work.machineId.ifBlank { primaryMachine?.machineId.orEmpty() }
+        val resolvedProfileName = work.profileName.ifBlank {
+            primaryMachine?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                ?: MachineEntity.DEFAULT_PROFILE_NAME
+        }
+        val matchingProfile = profiles.firstOrNull { it.profileName == resolvedProfileName }
+            ?: profiles.firstOrNull()
+        val agentDisplayName = matchingProfile?.displayName?.takeIf { it.isNotBlank() }
+            ?: resolvedProfileName.replaceFirstChar { it.uppercase() }
+        val agentShapeId = AgentShapeId.fromIdOrDefault(
+            matchingProfile?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(resolvedProfileName),
+        )
+        val effectiveModel = work.modelLabel.ifBlank {
+            matchingProfile?.modelName.orEmpty()
+        }
+
+        val genUiTarget = primaryMachine
+            ?.takeIf { it.machineId == resolvedMachineId }
+            ?.toGenUiGatewayTarget(profileOverride = resolvedProfileName)
+
+        val activeSid = work.activeSessionId
+        val storedSid = work.storedSessionId
+        val matchingRequests = if (activeSid.isNullOrBlank()) {
+            emptyList()
+        } else {
+            serverRequests.filter { req ->
+                req.id !in work.dismissedRequestIds &&
+                    req.machineId == resolvedMachineId &&
+                    (req.sessionId.isBlank() || req.sessionId == activeSid || req.sessionId == storedSid)
+            }
+        }
+
+        val inlineRequests = matchingRequests.filter { req ->
+            req.payload is ServerRequestPayload.Approval || req.payload is ServerRequestPayload.Clarify
+        }
+        val firstSecretRequest = matchingRequests.firstOrNull { req ->
+            req.payload is ServerRequestPayload.Sudo ||
+                req.payload is ServerRequestPayload.Secret ||
+                req.payload is ServerRequestPayload.VaultCode ||
+                req.payload is ServerRequestPayload.VaultUnlock ||
+                req.payload is ServerRequestPayload.VaultSaveLogin
+        }
+
+        ChatThreadUiState(
+            machineId = resolvedMachineId,
+            profileName = resolvedProfileName,
+            activeSessionId = activeSid,
+            storedSessionId = storedSid,
+            sessionTitle = work.sessionTitle.ifBlank { "New chat" },
+            modelLabel = effectiveModel,
+            agentDisplayName = agentDisplayName,
+            agentShapeId = agentShapeId,
+            genUiTarget = genUiTarget,
+            connectionStatus = connectionStatus,
+            isLoadingTranscript = work.isLoadingTranscript,
+            isLoadingOlderTranscript = work.isLoadingOlderTranscript,
+            nextTranscriptCursor = work.nextTranscriptCursor,
+            isRunning = work.isRunning,
+            authorityEpoch = work.authorityEpoch,
+            executionGeneration = work.executionGeneration,
+            queueHeld = work.queueHeld,
+            pendingAdmissions = work.pendingAdmissions,
+            timeline = work.timeline,
+            pendingOutbox = outboxRows.filter { it.status == PendingSubmissionStatus.PENDING },
+            draftText = work.draftText,
+            draftAttachments = work.draftAttachments,
+            usageSummary = work.usageSummary.copy(
+                model = work.usageSummary.model.ifBlank { effectiveModel },
+            ),
+            inlineServerRequests = inlineRequests,
+            activeSecretRequest = firstSecretRequest,
+            statusCaption = work.statusCaption,
+            statusNotice = work.statusNotice,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = ChatThreadUiState(),
+    )
+
+    init {
+        // Apply live streaming events for the currently open session.
+        viewModelScope.launch {
+            gatewaySessionEngine.events.collect { envelope ->
+                handleIncomingEventEnvelope(envelope)
+            }
+        }
+
+        // Reload full transcript if client.hello or session.events.since flags snapshot_required / replay_epoch change.
+        viewModelScope.launch {
+            gatewaySessionEngine.snapshotReloadRequired.collect { reloadSignal ->
+                val cur = workingState.value
+                if (
+                    reloadSignal.machineId == cur.machineId &&
+                    (reloadSignal.sessionId == cur.activeSessionId || reloadSignal.sessionId == cur.storedSessionId)
+                ) {
+                    val sid = cur.activeSessionId ?: return@collect
+                    reloadSessionSnapshotAndTranscript(
+                        machineId = cur.machineId,
+                        profileName = cur.profileName,
+                        sessionId = sid,
+                    )
+                }
+            }
+        }
+
+        // Automatically flush crash-durable Room outbox (`PendingSubmissionEntity`) with exact `submissionId` on connect!
+        viewModelScope.launch {
+            gatewaySessionEngine.connectionState.collect { status ->
+                if (status is ConnectionStatus.Connected) {
+                    val cur = workingState.value
+                    val activeSid = cur.activeSessionId
+                    if (cur.machineId == status.machineId && !activeSid.isNullOrBlank()) {
+                        // Re-bind socket subscription seamlessly on reconnect
+                        launch {
+                            runCatching {
+                                val resumed = gatewaySessionEngine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+                                    machineId = status.machineId,
+                                    method = GatewayMethods.SESSION_RESUME,
+                                    params = CanonicalResumeParams(
+                                        sessionId = activeSid,
+                                        profile = cur.profileName,
+                                        omitMessages = true,
+                                    ),
+                                )
+                                applySnapshotMetadata(resumed)
+                            }
+                        }
+                    }
+                    flushPendingOutboxForMachine(status.machineId)
+                }
+            }
+        }
+
+        // Clear active thread if primary machine or active agent profile switches away from open session.
+        viewModelScope.launch {
+            primaryMachineFlow
+                .map { m ->
+                    m?.let {
+                        it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                    }
+                }
+                .distinctUntilChanged()
+                .collect { target ->
+                    val cur = workingState.value
+                    if (
+                        target != null &&
+                        cur.machineId.isNotBlank() &&
+                        !cur.activeSessionId.isNullOrBlank() &&
+                        (target.first != cur.machineId || target.second != cur.profileName)
+                    ) {
+                        closeActiveSession()
+                    }
+                }
+        }
+    }
+
+    fun openCreatedSession(
+        machineId: String,
+        profileName: String,
+        snapshot: CanonicalSnapshot,
+    ) {
+        attachJob?.cancel()
+        persistCurrentDraft()
+
+        val sid = snapshot.sessionId
+        val key = SessionDraftKey(machineId, profileName, sid)
+        val restoredDraft = draftsBySession[key].orEmpty()
+        val restoredAttachments = attachmentsBySession[key].orEmpty()
+        val initialMessages = snapshot.displayMessages ?: snapshot.messages
+
+        workingState.value = ActiveThreadWorkingState(
+            machineId = machineId,
+            profileName = profileName,
+            activeSessionId = sid,
+            storedSessionId = snapshot.storedSessionId.ifBlank { sid },
+            sessionTitle = snapshot.info.title.orEmpty().ifBlank { "New chat" },
+            modelLabel = snapshot.info.model.orEmpty(),
+            isLoadingTranscript = false,
+            isLoadingOlderTranscript = false,
+            nextTranscriptCursor = null,
+            isRunning = snapshot.running,
+            authorityEpoch = snapshot.authorityEpoch,
+            executionGeneration = snapshot.executionGeneration,
+            queueHeld = snapshot.queueHeld,
+            pendingAdmissions = snapshot.pending,
+            timeline = mapTranscriptMessagesToTimeline(initialMessages),
+            draftText = restoredDraft,
+            draftAttachments = restoredAttachments,
+            usageSummary = snapshot.info.usage?.toContextUsageSummary(
+                contextLengthOverride = snapshot.info.contextLength,
+                modelOverride = snapshot.info.model,
+            ) ?: ContextUsageSummary(
+                contextMaxTokens = snapshot.info.contextLength,
+                model = snapshot.info.model.orEmpty(),
+            ),
+        )
+    }
+
+    fun openExistingSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        fallbackTitle: String = "",
+        fallbackModel: String = "",
+    ) {
+        if (machineId.isBlank() || sessionId.isBlank()) return
+        val cur = workingState.value
+        if (
+            cur.machineId == machineId &&
+            cur.profileName == profileName &&
+            cur.activeSessionId == sessionId &&
+            !cur.isLoadingTranscript
+        ) {
+            return
+        }
+
+        attachJob?.cancel()
+        persistCurrentDraft()
+
+        val key = SessionDraftKey(machineId, profileName, sessionId)
+        val restoredDraft = draftsBySession[key].orEmpty()
+        val restoredAttachments = attachmentsBySession[key].orEmpty()
+
+        workingState.value = ActiveThreadWorkingState(
+            machineId = machineId,
+            profileName = profileName,
+            activeSessionId = sessionId,
+            storedSessionId = sessionId,
+            sessionTitle = fallbackTitle.ifBlank { "New chat" },
+            modelLabel = fallbackModel,
+            isLoadingTranscript = true,
+            draftText = restoredDraft,
+            draftAttachments = restoredAttachments,
+        )
+
+        attachJob = viewModelScope.launch {
+            reloadSessionSnapshotAndTranscript(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+            )
+            flushPendingOutboxForMachine(machineId)
+        }
+    }
+
+    fun closeActiveSession() {
+        attachJob?.cancel()
+        persistCurrentDraft()
+        workingState.update {
+            ActiveThreadWorkingState(
+                machineId = it.machineId,
+                profileName = it.profileName,
+            )
+        }
+    }
+
+    fun onDraftChanged(nextDraft: String) {
+        workingState.update { cur ->
+            val sid = cur.activeSessionId
+            if (!sid.isNullOrBlank() && cur.machineId.isNotBlank()) {
+                draftsBySession[SessionDraftKey(cur.machineId, cur.profileName, sid)] = nextDraft
+            }
+            cur.copy(draftText = nextDraft)
+        }
+    }
+
+    fun dismissStatusNotice() {
+        workingState.update { it.copy(statusNotice = null) }
+    }
+
+    /**
+     * Loads older paginated history via `session.transcript`, honoring `reset = true` by replacing
+     * local transcript rows (`W2-D3`).
+     */
+    fun loadOlderTranscript() {
+        val cur = workingState.value
+        val sid = cur.storedSessionId ?: cur.activeSessionId ?: return
+        val cursor = cur.nextTranscriptCursor?.takeIf { it.isNotBlank() } ?: return
+        if (cur.machineId.isBlank() || cur.isLoadingOlderTranscript) return
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isLoadingOlderTranscript = true) }
+            try {
+                val result = gatewaySessionEngine.sendRpc<StoredTranscriptParams, StoredTranscriptResult>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.SESSION_TRANSCRIPT,
+                    params = StoredTranscriptParams(
+                        sessionId = sid,
+                        profile = cur.profileName,
+                        cursor = cursor,
+                        limit = DEFAULT_TRANSCRIPT_LIMIT,
+                        order = "latest",
+                    ),
+                )
+                val normalizedRows = normalizeChronologicalOrder(result.rows)
+                val mappedPage = mapStoredRowsToTimeline(normalizedRows, keyPrefix = "hist_${cursor.hashCode()}")
+
+                workingState.update { state ->
+                    val updatedTimeline = if (result.reset) {
+                        val activeStreamingTail = state.timeline.lastOrNull()
+                            ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+                        if (activeStreamingTail != null) {
+                            mappedPage + activeStreamingTail
+                        } else {
+                            mappedPage
+                        }
+                    } else {
+                        val existingRowIds = state.timeline.mapNotNull { (it as? TimelineItem.UserMessage)?.rowId }.toSet()
+                        val dedupedOlder = mappedPage.filter { item ->
+                            val rId = (item as? TimelineItem.UserMessage)?.rowId
+                            rId == null || rId !in existingRowIds
+                        }
+                        dedupedOlder + state.timeline
+                    }
+
+                    val effectiveSid = state.activeSessionId.orEmpty()
+                    if (result.reset && effectiveSid.isNotBlank()) {
+                        genUiLivingBoardRegistry.retainOccurrences(
+                            sessionId = effectiveSid,
+                            activeOccurrenceKeys = collectBoardOccurrenceKeys(updatedTimeline),
+                        )
+                    }
+
+                    state.copy(
+                        isLoadingOlderTranscript = false,
+                        timeline = updatedTimeline,
+                        nextTranscriptCursor = result.nextCursor?.takeIf { it.isNotBlank() },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        isLoadingOlderTranscript = false,
+                        statusNotice = err.message ?: "Failed to load older history",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Enqueues a prompt in the crash-durable Room outbox (`PendingSubmissionEntity`, `W2-D5`)
+     * with a client-generated `submission_id` and dispatches `prompt.submit`.
+     *
+     * Used by both the Floating Composer Dock AND `GenUiBoardHost(onSendPrompt = ...)` (`W2-D7`).
+     */
+    fun sendPrompt(
+        textOverride: String? = null,
+        queued: Boolean = false,
+    ) {
+        val cur = workingState.value
+        val machineId = cur.machineId
+        val sessionId = cur.activeSessionId ?: return
+        if (machineId.isBlank()) return
+
+        val fromComposer = textOverride == null
+        val promptText = (textOverride ?: cur.draftText).trim()
+        val attachments = if (fromComposer) {
+            cur.draftAttachments.mapNotNull { it.remoteAttachment }
+        } else {
+            emptyList()
+        }
+        if (promptText.isEmpty() && attachments.isEmpty()) return
+
+        val submissionId = submissionIdProvider()
+        val attachmentsJson = HyloJson.encodeToString(
+            ListSerializer(CanonicalAttachment.serializer()),
+            attachments,
+        )
+        val now = System.currentTimeMillis()
+        val entity = PendingSubmissionEntity(
+            submissionId = submissionId,
+            machineId = machineId,
+            profileName = cur.profileName,
+            sessionId = sessionId,
+            text = promptText,
+            attachmentPathsJson = attachmentsJson,
+            queued = queued,
+            status = PendingSubmissionStatus.PENDING,
+            createdAtEpochMs = now,
+        )
+
+        if (fromComposer) {
+            val draftKey = SessionDraftKey(machineId, cur.profileName, sessionId)
+            draftsBySession.remove(draftKey)
+            attachmentsBySession.remove(draftKey)
+            workingState.update {
+                it.copy(
+                    draftText = "",
+                    draftAttachments = emptyList(),
+                    statusNotice = null,
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            val stored = pendingSubmissionDao.enqueueIdempotent(entity)
+            dispatchOutboxEntity(stored)
+        }
+    }
+
+    fun retryPendingOutbox() {
+        val machineId = workingState.value.machineId
+        if (machineId.isBlank()) return
+        viewModelScope.launch {
+            flushPendingOutboxForMachine(machineId)
+        }
+    }
+
+    /**
+     * Interrupts the active running turn (`session.interrupt`), passing `hold_queue = true` so
+     * queued prompts pause safely (`W2-D6`).
+     */
+    fun stopTurn() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank()) return
+
+        viewModelScope.launch {
+            try {
+                val params = SessionInterruptParams(
+                    sessionId = sid,
+                    executionGeneration = cur.executionGeneration.takeIf { it > 0L },
+                    holdQueue = true,
+                    profile = cur.profileName,
+                )
+                try {
+                    gatewaySessionEngine.sendRpc<SessionInterruptParams, JsonElement>(
+                        machineId = cur.machineId,
+                        method = GatewayMethods.SESSION_INTERRUPT,
+                        params = params,
+                    )
+                } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+                    if (rpcEx.rpcError.code == JsonRpcErrorCodes.INVALID_PARAMS) {
+                        gatewaySessionEngine.sendRpc<SessionInterruptParams, JsonElement>(
+                            machineId = cur.machineId,
+                            method = GatewayMethods.SESSION_INTERRUPT,
+                            params = params.copy(holdQueue = null),
+                        )
+                    } else {
+                        throw rpcEx
+                    }
+                }
+                if (cur.pendingAdmissions.isNotEmpty()) {
+                    workingState.update { it.copy(queueHeld = true) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to interrupt turn")
+                }
+            }
+        }
+    }
+
+    /**
+     * Steers an actively running turn (`session.steer`, `W2-D6`).
+     */
+    fun steerTurn(textOverride: String? = null) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank()) return
+        val fromComposer = textOverride == null
+        val steerText = (textOverride ?: cur.draftText).trim()
+        if (steerText.isEmpty()) return
+
+        if (fromComposer) {
+            draftsBySession.remove(SessionDraftKey(cur.machineId, cur.profileName, sid))
+            workingState.update { it.copy(draftText = "") }
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = gatewaySessionEngine.sendRpc<SessionSteerParams, SessionSteerResult>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.SESSION_STEER,
+                    params = SessionSteerParams(
+                        sessionId = sid,
+                        executionGeneration = cur.executionGeneration,
+                        text = steerText,
+                        profile = cur.profileName,
+                    ),
+                )
+                workingState.update { state ->
+                    state.copy(
+                        authorityEpoch = result.authorityEpoch ?: state.authorityEpoch,
+                        executionGeneration = result.executionGeneration ?: state.executionGeneration,
+                        timeline = state.timeline + TimelineItem.UserMessage(
+                            itemKey = "steer_${syntheticIdCounter.incrementAndGet()}",
+                            text = steerText,
+                            isSteer = true,
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                if (fromComposer) {
+                    workingState.update { state ->
+                        if (state.draftText.isBlank()) {
+                            state.copy(
+                                draftText = steerText,
+                                statusNotice = err.message ?: "Failed to steer turn",
+                            )
+                        } else {
+                            state.copy(statusNotice = err.message ?: "Failed to steer turn")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Undoes the last user turn when idle (`session.undo`, `W2-D6`).
+     */
+    fun undoLastTurn() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank() || cur.isRunning) return
+
+        viewModelScope.launch {
+            try {
+                val result = gatewaySessionEngine.sendRpc<SessionUndoParams, SessionUndoResult>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.SESSION_UNDO,
+                    params = SessionUndoParams(
+                        sessionId = sid,
+                        profile = cur.profileName,
+                    ),
+                )
+                if (result.removed > 0) {
+                    reloadSessionSnapshotAndTranscript(
+                        machineId = cur.machineId,
+                        profileName = cur.profileName,
+                        sessionId = sid,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to undo turn")
+                }
+            }
+        }
+    }
+
+    fun steerQueuedAdmission(admissionId: String) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank() || admissionId.isBlank()) return
+
+        viewModelScope.launch {
+            try {
+                gatewaySessionEngine.sendRpc<PromptSteerQueuedParams, JsonElement>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.PROMPT_STEER_QUEUED,
+                    params = PromptSteerQueuedParams(
+                        sessionId = sid,
+                        admissionId = admissionId,
+                        profile = cur.profileName,
+                    ),
+                )
+                workingState.update { state ->
+                    val promoted = state.pendingAdmissions.firstOrNull { it.admissionId == admissionId }
+                    val remaining = state.pendingAdmissions.filterNot { it.admissionId == admissionId }
+                    val updatedTimeline = if (promoted != null && promoted.text.isNotBlank()) {
+                        state.timeline + TimelineItem.UserMessage(
+                            itemKey = "steered_$admissionId",
+                            text = promoted.text,
+                            isSteer = true,
+                        )
+                    } else {
+                        state.timeline
+                    }
+                    state.copy(
+                        pendingAdmissions = remaining,
+                        timeline = updatedTimeline,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to steer queued prompt")
+                }
+            }
+        }
+    }
+
+    fun replaceQueuedAdmission(
+        admissionId: String,
+        updatedText: String,
+    ) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val trimmed = updatedText.trim()
+        if (cur.machineId.isBlank() || admissionId.isBlank() || trimmed.isEmpty()) return
+
+        val replacementSubmissionId = submissionIdProvider()
+        viewModelScope.launch {
+            try {
+                gatewaySessionEngine.sendRpc<PromptReplaceQueuedParams, JsonElement>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.PROMPT_REPLACE_QUEUED,
+                    params = PromptReplaceQueuedParams(
+                        sessionId = sid,
+                        admissionId = admissionId,
+                        submissionId = replacementSubmissionId,
+                        text = trimmed,
+                        profile = cur.profileName,
+                    ),
+                )
+                workingState.update { state ->
+                    state.copy(
+                        pendingAdmissions = state.pendingAdmissions.map { adm ->
+                            if (adm.admissionId == admissionId) adm.copy(text = trimmed) else adm
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to update queued prompt")
+                }
+            }
+        }
+    }
+
+    fun resumeHeldQueue() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank()) return
+
+        viewModelScope.launch {
+            try {
+                gatewaySessionEngine.sendRpc<PromptResumeQueueParams, JsonElement>(
+                    machineId = cur.machineId,
+                    method = GatewayMethods.PROMPT_RESUME_QUEUE,
+                    params = PromptResumeQueueParams(
+                        sessionId = sid,
+                        profile = cur.profileName,
+                    ),
+                )
+                workingState.update { it.copy(queueHeld = false) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to resume queue")
+                }
+            }
+        }
+    }
+
+    fun attachPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val machineId = cur.machineId
+        val profileName = cur.profileName
+        if (machineId.isBlank()) return
+
+        for (uri in uris) {
+            val localId = "att_${syntheticIdCounter.incrementAndGet()}"
+            val placeholder = DraftImageAttachment(
+                localId = localId,
+                displayName = "photo.jpg",
+                mime = "image/jpeg",
+                previewUriString = uri.toString(),
+                isUploading = true,
+            )
+            updateDraftAttachments(machineId, profileName, sid) { it + placeholder }
+
+            viewModelScope.launch {
+                try {
+                    val encoded = photoAttachmentEncoder.encode(uri)
+                    val attached = gatewaySessionEngine.sendRpc<ImageAttachBytesParams, AttachedImageResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.IMAGE_ATTACH_BYTES,
+                        params = ImageAttachBytesParams(
+                            sessionId = sid,
+                            profile = profileName,
+                            contentBase64 = encoded.base64Data,
+                            filename = encoded.displayName,
+                            ext = encoded.ext,
+                        ),
+                    )
+                    val remotePath = attached.path?.takeIf { it.isNotBlank() }
+                    if (!attached.attached || remotePath == null) {
+                        throw IllegalStateException(attached.message ?: "Gateway rejected attachment")
+                    }
+                    val remote = CanonicalAttachment(
+                        path = remotePath,
+                        mime = attached.mime ?: encoded.mime,
+                    )
+                    updateDraftAttachments(machineId, profileName, sid) { list ->
+                        list.map { item ->
+                            if (item.localId == localId) {
+                                item.copy(
+                                    displayName = attached.name ?: encoded.displayName,
+                                    mime = remote.mime,
+                                    isUploading = false,
+                                    remoteAttachment = remote,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    updateDraftAttachments(machineId, profileName, sid) { list ->
+                        list.filterNot { it.localId == localId }
+                    }
+                    workingState.update {
+                        it.copy(statusNotice = err.message ?: "Failed to attach image")
+                    }
+                }
+            }
+        }
+    }
+
+    fun removeDraftAttachment(localId: String) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val target = cur.draftAttachments.firstOrNull { it.localId == localId } ?: return
+        updateDraftAttachments(cur.machineId, cur.profileName, sid) { list ->
+            list.filterNot { it.localId == localId }
+        }
+        val remotePath = target.remoteAttachment?.path
+        if (!remotePath.isNullOrBlank() && cur.machineId.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    gatewaySessionEngine.sendRpc<ImageDetachParams, ImageDetachResult>(
+                        machineId = cur.machineId,
+                        method = GatewayMethods.IMAGE_DETACH,
+                        params = ImageDetachParams(
+                            sessionId = sid,
+                            path = remotePath,
+                            profile = cur.profileName,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateLocalTitle(newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isNotEmpty()) {
+            workingState.update { it.copy(sessionTitle = trimmed) }
+        }
+    }
+
+    // ── server_requests Responders (`W2-D8`) ──────────────────────────────────────────────────────
+
+    fun respondApproval(
+        requestId: String,
+        result: ApprovalResult,
+    ) {
+        gatewaySessionEngine.respondServerRequest(
+            id = requestId,
+            result = result,
+            serializer = ApprovalResult.serializer(),
+        )
+    }
+
+    fun respondClarify(
+        requestId: String,
+        result: ClarifyResult,
+    ) {
+        gatewaySessionEngine.respondServerRequest(
+            id = requestId,
+            result = result,
+            serializer = ClarifyResult.serializer(),
+        )
+    }
+
+    fun respondSecretValue(
+        requestId: String,
+        result: ValueResult,
+    ) {
+        gatewaySessionEngine.respondServerRequest(
+            id = requestId,
+            result = result,
+            serializer = ValueResult.serializer(),
+        )
+    }
+
+    fun rejectSecretRequest(requestId: String) {
+        val sentOverSocket = gatewaySessionEngine.rejectServerRequest(
+            id = requestId,
+            code = JsonRpcErrorCodes.INTERNAL_ERROR,
+            message = "User cancelled",
+        )
+        if (!sentOverSocket) {
+            workingState.update { it.copy(dismissedRequestIds = it.dismissedRequestIds + requestId) }
+        }
+    }
+
+    // ── Private Helpers: Outbox, Attach & Streaming Event Reducer ─────────────────────────────────
+
+    private suspend fun flushPendingOutboxForMachine(machineId: String) {
+        val pendingList = pendingSubmissionDao.listPendingForMachine(
+            machineId = machineId,
+            status = PendingSubmissionStatus.PENDING,
+        )
+        for (entity in pendingList) {
+            dispatchOutboxEntity(entity)
+        }
+    }
+
+    private suspend fun dispatchOutboxEntity(entity: PendingSubmissionEntity) {
+        if (!inFlightSubmissionIds.add(entity.submissionId)) {
+            return
+        }
+        try {
+            val decodedAttachments = runCatching {
+                HyloJson.decodeFromString(
+                    ListSerializer(CanonicalAttachment.serializer()),
+                    entity.attachmentPathsJson,
+                )
+            }.getOrDefault(emptyList())
+
+            val result = gatewaySessionEngine.sendRpc<CanonicalSubmitParams, PromptSubmitResult>(
+                machineId = entity.machineId,
+                method = GatewayMethods.PROMPT_SUBMIT,
+                params = CanonicalSubmitParams(
+                    sessionId = entity.sessionId,
+                    profile = entity.profileName.takeIf { it.isNotBlank() },
+                    text = entity.text,
+                    submissionId = entity.submissionId,
+                    queued = if (entity.queued) true else null,
+                    attachments = decodedAttachments.takeIf { it.isNotEmpty() },
+                    clarifyBatch = true,
+                ),
+            )
+
+            pendingSubmissionDao.markAdmitted(
+                submissionId = entity.submissionId,
+                admissionId = result.admissionId,
+            )
+            pendingSubmissionDao.deleteById(entity.submissionId)
+
+            workingState.update { state ->
+                if (state.machineId != entity.machineId || state.activeSessionId != entity.sessionId) {
+                    return@update state
+                }
+                val isQueuedOutcome = entity.queued || result.status == "queued"
+                val nextAdmissions = if (isQueuedOutcome && !result.admissionId.isNullOrBlank()) {
+                    val alreadyListed = state.pendingAdmissions.any { it.admissionId == result.admissionId }
+                    if (alreadyListed) {
+                        state.pendingAdmissions
+                    } else {
+                        state.pendingAdmissions + CanonicalPendingAdmission(
+                            admissionId = result.admissionId!!,
+                            ref = result.ref ?: CanonicalSessionRef(
+                                profileId = entity.profileName,
+                                sessionId = entity.sessionId,
+                            ),
+                            sequence = result.sequence ?: 0L,
+                            status = "queued",
+                            authorityEpoch = result.authorityEpoch ?: state.authorityEpoch,
+                            executionGeneration = result.executionGeneration,
+                            text = entity.text,
+                        )
+                    }
+                } else {
+                    state.pendingAdmissions
+                }
+
+                val nextTimeline = if (!isQueuedOutcome) {
+                    val alreadyHasRow = result.userRowId != null &&
+                        state.timeline.any { (it as? TimelineItem.UserMessage)?.rowId == result.userRowId }
+                    if (alreadyHasRow) {
+                        state.timeline
+                    } else {
+                        state.timeline + TimelineItem.UserMessage(
+                            itemKey = "user_${entity.submissionId}",
+                            text = entity.text,
+                            attachments = decodedAttachments,
+                            rowId = result.userRowId,
+                        )
+                    }
+                } else {
+                    state.timeline
+                }
+
+                state.copy(
+                    isRunning = true,
+                    authorityEpoch = result.authorityEpoch ?: state.authorityEpoch,
+                    executionGeneration = result.executionGeneration ?: state.executionGeneration,
+                    pendingAdmissions = nextAdmissions,
+                    timeline = nextTimeline,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+            // Definitive non-admission from server (`W2-D5`): clear outbox row and restore draft!
+            pendingSubmissionDao.markFailedNonAdmitted(entity.submissionId)
+            pendingSubmissionDao.deleteById(entity.submissionId)
+            workingState.update { state ->
+                if (state.machineId == entity.machineId && state.activeSessionId == entity.sessionId) {
+                    val restoredDraft = if (state.draftText.isBlank()) {
+                        entity.text
+                    } else {
+                        "${entity.text}\n${state.draftText}"
+                    }
+                    draftsBySession[SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)] =
+                        restoredDraft
+                    state.copy(
+                        draftText = restoredDraft,
+                        statusNotice = rpcEx.rpcError.message,
+                    )
+                } else {
+                    state
+                }
+            }
+        } catch (_: Throwable) {
+            // Transient IOException / disconnected socket (`W2-D5`): keep PendingSubmissionEntity
+            // in Room with its EXACT `submissionId` so reconnect retries idempotently!
+        } finally {
+            inFlightSubmissionIds.remove(entity.submissionId)
+        }
+    }
+
+    private suspend fun reloadSessionSnapshotAndTranscript(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+    ) {
+        var resolvedRuntimeId = sessionId
+        var resolvedStoredId = sessionId
+
+        try {
+            val snapshot = gatewaySessionEngine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_RESUME,
+                params = CanonicalResumeParams(
+                    sessionId = sessionId,
+                    profile = profileName,
+                    omitMessages = true,
+                ),
+            )
+            resolvedRuntimeId = snapshot.sessionId.ifBlank { sessionId }
+            resolvedStoredId = snapshot.storedSessionId.ifBlank { resolvedRuntimeId }
+            applySnapshotMetadata(snapshot)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Offline or stored-only session: still attempt session.transcript if connected.
+        }
+
+        try {
+            val transcript = gatewaySessionEngine.sendRpc<StoredTranscriptParams, StoredTranscriptResult>(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_TRANSCRIPT,
+                params = StoredTranscriptParams(
+                    sessionId = resolvedStoredId,
+                    profile = profileName,
+                    order = "latest",
+                    limit = DEFAULT_TRANSCRIPT_LIMIT,
+                ),
+            )
+            val normalizedRows = normalizeChronologicalOrder(transcript.rows)
+            val mappedItems = mapStoredRowsToTimeline(normalizedRows, keyPrefix = "tr")
+
+            workingState.update { cur ->
+                if (cur.machineId != machineId || (cur.activeSessionId != sessionId && cur.activeSessionId != resolvedRuntimeId)) {
+                    return@update cur
+                }
+                val inFlightTurn = cur.timeline.lastOrNull()
+                    ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+                val mergedTimeline = if (inFlightTurn != null) {
+                    mappedItems + inFlightTurn
+                } else {
+                    mappedItems
+                }
+                genUiLivingBoardRegistry.retainOccurrences(
+                    sessionId = resolvedRuntimeId,
+                    activeOccurrenceKeys = collectBoardOccurrenceKeys(mergedTimeline),
+                )
+                cur.copy(
+                    activeSessionId = resolvedRuntimeId,
+                    storedSessionId = resolvedStoredId,
+                    isLoadingTranscript = false,
+                    isRunning = transcript.running ?: cur.isRunning,
+                    timeline = mergedTimeline,
+                    nextTranscriptCursor = transcript.nextCursor?.takeIf { it.isNotBlank() },
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            workingState.update { cur ->
+                if (cur.machineId == machineId && (cur.activeSessionId == sessionId || cur.activeSessionId == resolvedRuntimeId)) {
+                    cur.copy(isLoadingTranscript = false)
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    private fun applySnapshotMetadata(snapshot: CanonicalSnapshot) {
+        workingState.update { cur ->
+            val matches = cur.activeSessionId == snapshot.sessionId ||
+                cur.activeSessionId == snapshot.storedSessionId ||
+                cur.storedSessionId == snapshot.storedSessionId
+            if (!matches) return@update cur
+
+            val resolvedRuntimeId = snapshot.sessionId.ifBlank { cur.activeSessionId.orEmpty() }
+            val resolvedStoredId = snapshot.storedSessionId.ifBlank { resolvedRuntimeId }
+            val resolvedTitle = snapshot.info.title?.takeIf { it.isNotBlank() } ?: cur.sessionTitle
+            val resolvedModel = snapshot.info.model?.takeIf { it.isNotBlank() } ?: cur.modelLabel
+            val resolvedUsage = snapshot.info.usage?.toContextUsageSummary(
+                contextLengthOverride = snapshot.info.contextLength,
+                modelOverride = resolvedModel,
+            ) ?: cur.usageSummary.copy(
+                contextMaxTokens = snapshot.info.contextLength ?: cur.usageSummary.contextMaxTokens,
+                model = resolvedModel,
+            )
+
+            cur.copy(
+                activeSessionId = resolvedRuntimeId,
+                storedSessionId = resolvedStoredId,
+                sessionTitle = resolvedTitle,
+                modelLabel = resolvedModel,
+                isRunning = snapshot.running,
+                authorityEpoch = snapshot.authorityEpoch,
+                executionGeneration = snapshot.executionGeneration,
+                queueHeld = snapshot.queueHeld,
+                pendingAdmissions = snapshot.pending,
+                usageSummary = resolvedUsage,
+            )
+        }
+    }
+
+    private fun handleIncomingEventEnvelope(envelope: GatewayEventEnvelope) {
+        val cur = workingState.value
+        val activeSid = cur.activeSessionId ?: return
+        val envSid = envelope.sessionId
+        val matchesActive = if (!envSid.isNullOrBlank()) {
+            envSid == activeSid || envSid == cur.storedSessionId
+        } else {
+            val evt = envelope.event
+            evt is GatewayEvent.SessionTitle &&
+                (evt.payload.sessionId == activeSid || evt.payload.sessionId == cur.storedSessionId)
+        }
+        if (!matchesActive) return
+
+        val admittedId = envelope.admissionId
+        if (!admittedId.isNullOrBlank() && cur.machineId.isNotBlank()) {
+            viewModelScope.launch {
+                pendingSubmissionDao.deleteByAdmissionId(cur.machineId, activeSid, admittedId)
+            }
+        }
+
+        workingState.update { state ->
+            val nextAuthority = envelope.authorityEpoch ?: state.authorityEpoch
+            val nextGen = envelope.executionGeneration ?: state.executionGeneration
+            val matchedQueued = if (!admittedId.isNullOrBlank()) {
+                state.pendingAdmissions.firstOrNull { it.admissionId == admittedId }
+            } else {
+                null
+            }
+            val nextAdmissions = if (!admittedId.isNullOrBlank()) {
+                state.pendingAdmissions.filterNot { it.admissionId == admittedId }
+            } else {
+                state.pendingAdmissions
+            }
+
+            val baseUpdated = state.copy(
+                authorityEpoch = nextAuthority,
+                executionGeneration = nextGen,
+                pendingAdmissions = nextAdmissions,
+            )
+
+            reduceSessionEvent(
+                state = baseUpdated,
+                envelope = envelope,
+                promotedAdmission = matchedQueued,
+            )
+        }
+    }
+
+    private fun reduceSessionEvent(
+        state: ActiveThreadWorkingState,
+        envelope: GatewayEventEnvelope,
+        promotedAdmission: CanonicalPendingAdmission? = null,
+    ): ActiveThreadWorkingState {
+        return when (val event = envelope.event) {
+            is GatewayEvent.MessageStart -> {
+                val startPromptText = promotedAdmission?.text?.takeIf { it.isNotBlank() }
+                    ?: event.payload.displayText?.takeIf { it.isNotBlank() }
+                val timelineWithPromotedUser = if (
+                    !startPromptText.isNullOrBlank() &&
+                    (state.timeline.lastOrNull() as? TimelineItem.UserMessage)?.text != startPromptText
+                ) {
+                    state.timeline + TimelineItem.UserMessage(
+                        itemKey = "user_start_${envelope.seq ?: syntheticIdCounter.incrementAndGet()}",
+                        text = startPromptText,
+                    )
+                } else {
+                    state.timeline
+                }
+
+                val turnId = event.payload.turnId?.takeIf { it.isNotBlank() }
+                    ?: "live_turn_${envelope.seq ?: syntheticIdCounter.incrementAndGet()}"
+                val settledPrior = timelineWithPromotedUser.map { item ->
+                    if (item is TimelineItem.AssistantTurn && item.isTurnStreaming && item.turnId != turnId) {
+                        item.settleStreamingTurn()
+                    } else {
+                        item
+                    }
+                }
+                val hasMatchingTurn = settledPrior.lastOrNull().let {
+                    it is TimelineItem.AssistantTurn && it.turnId == turnId
+                }
+                val nextTimeline = if (hasMatchingTurn) {
+                    settledPrior
+                } else {
+                    settledPrior + TimelineItem.AssistantTurn(
+                        itemKey = "turn_$turnId",
+                        turnId = turnId,
+                        isTurnStreaming = true,
+                    )
+                }
+                state.copy(
+                    isRunning = true,
+                    statusCaption = null,
+                    timeline = nextTimeline,
+                )
+            }
+
+            is GatewayEvent.MessageDelta -> {
+                val payload = event.payload
+                val targetTurnId = payload.turnId?.takeIf { it.isNotBlank() }
+                state.updateActiveStreamingTurn(preferredTurnId = targetTurnId) { turn ->
+                    val segIdx = payload.segment ?: turn.currentProseSegmentIndex()
+                    if (payload.text == null) {
+                        turn.sealProseSegment(segIdx)
+                    } else {
+                        turn.appendProseDelta(segmentIndex = segIdx, delta = payload.text!!).copy(
+                            isReasoningStreaming = false,
+                        )
+                    }
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.MessageInterim -> {
+                val payload = event.payload
+                val targetTurnId = payload.turnId?.takeIf { it.isNotBlank() }
+                state.updateActiveStreamingTurn(preferredTurnId = targetTurnId) { turn ->
+                    val segIdx = payload.segment ?: turn.currentProseSegmentIndex()
+                    val updated = if (!payload.alreadyStreamed && payload.text.isNotEmpty()) {
+                        turn.appendProseDelta(segmentIndex = segIdx, delta = payload.text)
+                    } else {
+                        turn
+                    }
+                    updated.sealProseSegment(segIdx).copy(isReasoningStreaming = false)
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.ReasoningDelta -> {
+                state.updateActiveStreamingTurn { turn ->
+                    turn.copy(
+                        reasoning = turn.reasoning + event.payload.text,
+                        isReasoningStreaming = true,
+                    )
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.ThinkingDelta -> {
+                state.updateActiveStreamingTurn { turn ->
+                    turn.copy(
+                        reasoning = turn.reasoning + event.payload.text,
+                        isReasoningStreaming = true,
+                    )
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.ReasoningAvailable -> {
+                state.updateActiveStreamingTurn { turn ->
+                    val nextReasoning = if (event.payload.text.isNotBlank()) {
+                        event.payload.text
+                    } else {
+                        turn.reasoning
+                    }
+                    turn.copy(
+                        reasoning = nextReasoning,
+                        isReasoningStreaming = false,
+                    )
+                }
+            }
+
+            is GatewayEvent.ToolGenerating -> {
+                val toolName = event.payload.name.ifBlank { "tool" }
+                state.updateActiveStreamingTurn { turn ->
+                    turn.sealTrailingProse().upsertToolInTrailingGroup(
+                        candidate = ToolCallItem(
+                            id = "gen_$toolName",
+                            name = toolName,
+                            status = ToolExecutionStatus.GENERATING,
+                        ),
+                        matchGeneratingByName = true,
+                    ).copy(isReasoningStreaming = false)
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.ToolStart -> {
+                val p = event.payload
+                val resolvedId = p.toolId.ifBlank { "tool_${syntheticIdCounter.incrementAndGet()}" }
+                val argSummary = p.preview?.takeIf { it.isNotBlank() }
+                    ?: summarizeToolArgs(p.args, p.argsText)
+                state.updateActiveStreamingTurn { turn ->
+                    turn.sealTrailingProse().upsertToolInTrailingGroup(
+                        candidate = ToolCallItem(
+                            id = resolvedId,
+                            name = p.name.ifBlank { "tool" },
+                            argSummary = argSummary,
+                            status = ToolExecutionStatus.RUNNING,
+                        ),
+                        matchGeneratingByName = true,
+                    ).copy(isReasoningStreaming = false)
+                }.copy(isRunning = true)
+            }
+
+            is GatewayEvent.ToolProgress -> {
+                val p = event.payload
+                state.updateActiveStreamingTurn { turn ->
+                    turn.updateMatchingTool(toolId = p.toolId, toolName = p.name) { existing ->
+                        existing.copy(
+                            progressPercent = p.percent ?: existing.progressPercent,
+                            outputPreview = p.message?.takeIf { it.isNotBlank() } ?: existing.outputPreview,
+                        )
+                    }
+                }
+            }
+
+            is GatewayEvent.ToolComplete -> {
+                val p = event.payload
+                val summaryText = p.summary?.takeIf { it.isNotBlank() }
+                    ?: p.resultText?.takeIf { it.isNotBlank() }
+                    ?: summarizeJsonResult(p.result)
+                val failed = isToolErrorResult(p.result)
+                state.updateActiveStreamingTurn { turn ->
+                    turn.updateMatchingTool(toolId = p.toolId, toolName = p.name) { existing ->
+                        existing.copy(
+                            status = if (failed) ToolExecutionStatus.FAILED else ToolExecutionStatus.COMPLETED,
+                            durationSeconds = p.durationSeconds ?: existing.durationSeconds,
+                            outputPreview = summaryText ?: existing.outputPreview,
+                        )
+                    }
+                }
+            }
+
+            is GatewayEvent.PluginCard -> {
+                val parsedBoard = GenUiDirectiveParser.parsePluginCard(event)
+                if (parsedBoard != null) {
+                    state.updateActiveStreamingTurn { turn ->
+                        turn.appendPluginBoardIfAbsent(parsedBoard.blockId)
+                    }
+                } else {
+                    state
+                }
+            }
+
+            is GatewayEvent.MessageComplete -> {
+                val p = event.payload
+                p.persistedTurn?.submissionId?.takeIf { it.isNotBlank() }?.let { settledSubId ->
+                    viewModelScope.launch {
+                        pendingSubmissionDao.deleteById(settledSubId)
+                    }
+                }
+
+                val updatedUsage = p.usage?.toContextUsageSummary(
+                    contextLengthOverride = state.usageSummary.contextMaxTokens,
+                    modelOverride = state.modelLabel,
+                ) ?: state.usageSummary
+
+                val hasActiveAssistantTurn = state.timeline.lastOrNull() is TimelineItem.AssistantTurn
+                val baseState = if (!hasActiveAssistantTurn && (p.text.isNotBlank() || !p.error.isNullOrBlank())) {
+                    state.updateActiveStreamingTurn { it }
+                } else {
+                    state
+                }
+
+                val nextTimeline = baseState.timeline.mapIndexed { idx, item ->
+                    if (idx == baseState.timeline.lastIndex && item is TimelineItem.AssistantTurn) {
+                        var settled = item.settleStreamingTurn()
+                        val existingProse = settled.concatenatedProse()
+                        if (p.text.isNotBlank()) {
+                            if (existingProse.isBlank() || p.responseTransformed == true) {
+                                settled = settled.replaceOrAppendFinalProse(
+                                    finalText = p.text,
+                                    replaceExisting = p.responseTransformed == true || existingProse.isBlank(),
+                                )
+                            } else {
+                                // Reconcile any ::blocks{id="..."} directives in final text not yet seen in deltas
+                                val streamedIds = GenUiDirectiveParser.parse(existingProse, isStreaming = false)
+                                    .filterIsInstance<MessageSegment.GenUiBoard>()
+                                    .map { it.blockId }
+                                    .toSet()
+                                val finalIds = GenUiDirectiveParser.parse(p.text, isStreaming = false)
+                                    .filterIsInstance<MessageSegment.GenUiBoard>()
+                                    .map { it.blockId }
+                                for (bid in finalIds) {
+                                    if (bid !in streamedIds) {
+                                        settled = settled.appendPluginBoardIfAbsent(bid)
+                                    }
+                                }
+                            }
+                        }
+                        if (settled.reasoning.isBlank() && !p.reasoning.isNullOrBlank()) {
+                            settled = settled.copy(reasoning = p.reasoning!!)
+                        }
+                        val errText = p.error?.takeIf { it.isNotBlank() }
+                            ?: p.failureReason?.takeIf { it.isNotBlank() }
+                        if (errText != null) {
+                            settled = settled.copy(turnError = errText)
+                        }
+                        settled
+                    } else {
+                        item
+                    }
+                }
+
+                baseState.copy(
+                    isRunning = false,
+                    usageSummary = updatedUsage,
+                    statusCaption = null,
+                    timeline = nextTimeline,
+                )
+            }
+
+            is GatewayEvent.SessionTitle -> {
+                if (event.payload.title.isNotBlank()) {
+                    state.copy(sessionTitle = event.payload.title)
+                } else {
+                    state
+                }
+            }
+
+            is GatewayEvent.SessionUsage -> {
+                val p = event.payload
+                val nextModel = p.model?.takeIf { it.isNotBlank() } ?: state.modelLabel
+                val usedCtx = p.contextTokens ?: p.usage?.contextUsed ?: p.lastPromptTokens
+                val maxCtx = p.contextLength ?: p.configContextLength ?: p.usage?.contextMax ?: state.usageSummary.contextMaxTokens
+                val pct = p.usage?.contextPercent ?: if (usedCtx != null && maxCtx != null && maxCtx > 0L) {
+                    ((usedCtx * 100L) / maxCtx).toInt().coerceIn(0, 100)
+                } else {
+                    state.usageSummary.contextPercent
+                }
+                state.copy(
+                    modelLabel = nextModel,
+                    usageSummary = ContextUsageSummary(
+                        contextPercent = pct,
+                        contextUsedTokens = usedCtx ?: state.usageSummary.contextUsedTokens,
+                        contextMaxTokens = maxCtx,
+                        promptTokens = p.promptTokens ?: p.inputTokens ?: p.usage?.prompt ?: state.usageSummary.promptTokens,
+                        completionTokens = p.completionTokens ?: p.outputTokens ?: p.usage?.completion ?: state.usageSummary.completionTokens,
+                        model = nextModel,
+                    ),
+                )
+            }
+
+            is GatewayEvent.StatusUpdate -> {
+                val nextTimeline = if (event.payload.kind.contains("compact", ignoreCase = true)) {
+                    state.timeline + TimelineItem.CompactionDivider(
+                        itemKey = "compact_${syntheticIdCounter.incrementAndGet()}",
+                    )
+                } else {
+                    state.timeline
+                }
+                state.copy(
+                    statusCaption = event.payload.text.takeIf { it.isNotBlank() },
+                    timeline = nextTimeline,
+                )
+            }
+
+            is GatewayEvent.Error -> {
+                state.copy(
+                    isRunning = false,
+                    statusNotice = event.payload.message.ifBlank { "Gateway error" },
+                )
+            }
+
+            is GatewayEvent.Notice -> {
+                state.copy(
+                    statusCaption = event.payload.message.takeIf { it.isNotBlank() },
+                )
+            }
+
+            else -> state
+        }
+    }
+
+    private fun ActiveThreadWorkingState.updateActiveStreamingTurn(
+        preferredTurnId: String? = null,
+        transform: (TimelineItem.AssistantTurn) -> TimelineItem.AssistantTurn,
+    ): ActiveThreadWorkingState {
+        val last = timeline.lastOrNull()
+        return if (last is TimelineItem.AssistantTurn && (last.isTurnStreaming || preferredTurnId == last.turnId)) {
+            val updated = transform(last)
+            copy(timeline = timeline.dropLast(1) + updated)
+        } else {
+            val turnId = preferredTurnId ?: "live_turn_${syntheticIdCounter.incrementAndGet()}"
+            val created = transform(
+                TimelineItem.AssistantTurn(
+                    itemKey = "turn_$turnId",
+                    turnId = turnId,
+                    isTurnStreaming = true,
+                ),
+            )
+            copy(timeline = timeline + created)
+        }
+    }
+
+    private fun persistCurrentDraft() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.machineId.isBlank()) return
+        val key = SessionDraftKey(cur.machineId, cur.profileName, sid)
+        if (cur.draftText.isNotEmpty()) {
+            draftsBySession[key] = cur.draftText
+        } else {
+            draftsBySession.remove(key)
+        }
+        if (cur.draftAttachments.isNotEmpty()) {
+            attachmentsBySession[key] = cur.draftAttachments
+        } else {
+            attachmentsBySession.remove(key)
+        }
+    }
+
+    private fun updateDraftAttachments(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        updater: (List<DraftImageAttachment>) -> List<DraftImageAttachment>,
+    ) {
+        val key = SessionDraftKey(machineId, profileName, sessionId)
+        workingState.update { state ->
+            if (state.machineId == machineId && state.profileName == profileName && state.activeSessionId == sessionId) {
+                val next = updater(state.draftAttachments)
+                attachmentsBySession[key] = next
+                state.copy(draftAttachments = next)
+            } else {
+                val existing = attachmentsBySession[key].orEmpty()
+                attachmentsBySession[key] = updater(existing)
+                state
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_TRANSCRIPT_LIMIT: Int = 100
+    }
+}
+
+// ── Pure Transcript & Turn-Segment Reducers ──────────────────────────────────────────────────────
+
+internal fun normalizeChronologicalOrder(rows: List<StoredTranscriptRow>): List<StoredTranscriptRow> {
+    if (rows.size < 2) return rows
+    val firstId = rows.first().rowId
+    val lastId = rows.last().rowId
+    if (firstId != null && lastId != null && firstId != lastId) {
+        return if (firstId > lastId) rows.asReversed() else rows
+    }
+    val firstTs = rows.first().timestamp
+    val lastTs = rows.last().timestamp
+    if (firstTs != null && lastTs != null && firstTs > lastTs) {
+        return rows.asReversed()
+    }
+    return rows
+}
+
+internal fun mapStoredRowsToTimeline(
+    rows: List<StoredTranscriptRow>,
+    keyPrefix: String,
+): List<TimelineItem> {
+    val items = mutableListOf<TimelineItem>()
+    var pendingAssistantParts = mutableListOf<AssistantTurnPart>()
+    var pendingReasoning = ""
+    var pendingTurnKey = ""
+    var counter = 0
+
+    fun flushAssistantTurn() {
+        if (pendingAssistantParts.isEmpty() && pendingReasoning.isBlank()) return
+        items += TimelineItem.AssistantTurn(
+            itemKey = pendingTurnKey.ifBlank { "${keyPrefix}_ast_${counter++}" },
+            turnId = pendingTurnKey.ifBlank { "hist_${counter}" },
+            reasoning = pendingReasoning,
+            isReasoningStreaming = false,
+            isTurnStreaming = false,
+            parts = pendingAssistantParts.toList(),
+        )
+        pendingAssistantParts = mutableListOf()
+        pendingReasoning = ""
+        pendingTurnKey = ""
+    }
+
+    for ((idx, row) in rows.withIndex()) {
+        val stableId = row.rowId?.toString() ?: "${idx}_${counter++}"
+        if (row.rowKind == "compaction" || row.displayKind == "compaction") {
+            flushAssistantTurn()
+            items += TimelineItem.CompactionDivider(
+                itemKey = "${keyPrefix}_compact_$stableId",
+                compactedMessages = row.compactedMessages,
+            )
+            continue
+        }
+
+        when (row.role.lowercase()) {
+            "user" -> {
+                flushAssistantTurn()
+                val text = extractMessageText(row.text, row.content)
+                if (text.isNotBlank()) {
+                    items += TimelineItem.UserMessage(
+                        itemKey = "${keyPrefix}_usr_$stableId",
+                        text = text,
+                        rowId = row.rowId,
+                    )
+                }
+            }
+
+            "tool" -> {
+                if (pendingTurnKey.isBlank()) {
+                    pendingTurnKey = "${keyPrefix}_ast_$stableId"
+                }
+                val toolItem = ToolCallItem(
+                    id = row.toolCallId?.takeIf { it.isNotBlank() } ?: "tool_$stableId",
+                    name = row.name?.takeIf { it.isNotBlank() }
+                        ?: row.labels?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                        ?: "tool",
+                    argSummary = summarizeToolArgs(row.args, row.context),
+                    status = ToolExecutionStatus.COMPLETED,
+                    outputPreview = extractMessageText(row.text, row.content).takeIf { it.isNotBlank() },
+                )
+                val lastPart = pendingAssistantParts.lastOrNull()
+                if (lastPart is AssistantTurnPart.ToolGroup) {
+                    pendingAssistantParts[pendingAssistantParts.lastIndex] =
+                        lastPart.copy(tools = lastPart.tools + toolItem)
+                } else {
+                    pendingAssistantParts += AssistantTurnPart.ToolGroup(
+                        partId = "${pendingTurnKey}_tg_${pendingAssistantParts.size}",
+                        tools = listOf(toolItem),
+                    )
+                }
+            }
+
+            "assistant" -> {
+                if (pendingTurnKey.isBlank()) {
+                    pendingTurnKey = "${keyPrefix}_ast_$stableId"
+                }
+                if (!row.reasoning.isNullOrBlank()) {
+                    pendingReasoning = if (pendingReasoning.isBlank()) {
+                        row.reasoning!!
+                    } else {
+                        "$pendingReasoning\n${row.reasoning}"
+                    }
+                }
+                val text = extractMessageText(row.text, row.content)
+                if (text.isNotBlank()) {
+                    pendingAssistantParts += AssistantTurnPart.ProseSegment(
+                        partId = "${pendingTurnKey}_p_${pendingAssistantParts.size}",
+                        segmentIndex = pendingAssistantParts.count { it is AssistantTurnPart.ProseSegment },
+                        rawText = text,
+                        isSealed = true,
+                    )
+                }
+            }
+        }
+    }
+
+    flushAssistantTurn()
+    return items
+}
+
+internal fun mapTranscriptMessagesToTimeline(messages: List<TranscriptMessage>): List<TimelineItem> {
+    val storedRows = messages.mapIndexed { index, msg ->
+        StoredTranscriptRow(
+            rowKind = if (msg.displayKind == "compaction") "compaction" else "message",
+            role = msg.role,
+            text = msg.text,
+            content = msg.content,
+            toolCallId = msg.toolCallId,
+            timestamp = msg.timestamp,
+            rowId = msg.rowId ?: index.toLong(),
+            displayKind = msg.displayKind,
+            displayMetadata = msg.displayMetadata,
+            name = msg.name,
+            context = msg.context,
+            args = msg.args,
+            labels = msg.labels,
+            reasoning = msg.reasoning,
+        )
+    }
+    return mapStoredRowsToTimeline(storedRows, keyPrefix = "snap")
+}
+
+internal fun collectBoardOccurrenceKeys(timeline: List<TimelineItem>): Set<String> {
+    val keys = LinkedHashSet<String>()
+    for (item in timeline) {
+        if (item is TimelineItem.AssistantTurn) {
+            for (part in item.parts) {
+                when (part) {
+                    is AssistantTurnPart.ProseSegment -> {
+                        val segments = GenUiDirectiveParser.parse(
+                            text = part.rawText,
+                            isStreaming = item.isTurnStreaming && !part.isSealed,
+                        )
+                        segments.forEachIndexed { segIdx, seg ->
+                            if (seg is MessageSegment.GenUiBoard) {
+                                keys += "${part.partId}_seg_${segIdx}_${seg.blockId}"
+                            }
+                        }
+                    }
+                    is AssistantTurnPart.PluginBoard -> {
+                        keys += "${part.partId}_plugin_${part.blockId}"
+                    }
+                    is AssistantTurnPart.ToolGroup -> Unit
+                }
+            }
+        }
+    }
+    return keys
+}
+
+private fun TimelineItem.AssistantTurn.currentProseSegmentIndex(): Int {
+    val lastProse = parts.lastOrNull() as? AssistantTurnPart.ProseSegment
+    if (lastProse != null && !lastProse.isSealed) {
+        return lastProse.segmentIndex
+    }
+    val maxExisting = parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+        .maxOfOrNull { it.segmentIndex }
+    return if (maxExisting == null) 0 else maxExisting + 1
+}
+
+private fun TimelineItem.AssistantTurn.appendProseDelta(
+    segmentIndex: Int,
+    delta: String,
+): TimelineItem.AssistantTurn {
+    if (delta.isEmpty()) return this
+    val existingIdx = parts.indexOfLast {
+        it is AssistantTurnPart.ProseSegment && it.segmentIndex == segmentIndex && !it.isSealed
+    }
+    val updatedParts = if (existingIdx >= 0) {
+        parts.toMutableList().apply {
+            val target = this[existingIdx] as AssistantTurnPart.ProseSegment
+            this[existingIdx] = target.copy(rawText = target.rawText + delta)
+        }
+    } else {
+        parts + AssistantTurnPart.ProseSegment(
+            partId = "${itemKey}_p_${parts.size}_s$segmentIndex",
+            segmentIndex = segmentIndex,
+            rawText = delta,
+            isSealed = false,
+        )
+    }
+    return copy(parts = updatedParts)
+}
+
+private fun TimelineItem.AssistantTurn.sealProseSegment(segmentIndex: Int): TimelineItem.AssistantTurn =
+    copy(
+        parts = parts.map { part ->
+            if (part is AssistantTurnPart.ProseSegment && part.segmentIndex == segmentIndex) {
+                part.copy(isSealed = true)
+            } else {
+                part
+            }
+        },
+    )
+
+private fun TimelineItem.AssistantTurn.sealTrailingProse(): TimelineItem.AssistantTurn {
+    val last = parts.lastOrNull() as? AssistantTurnPart.ProseSegment ?: return this
+    if (last.isSealed) return this
+    return copy(parts = parts.dropLast(1) + last.copy(isSealed = true))
+}
+
+private fun TimelineItem.AssistantTurn.upsertToolInTrailingGroup(
+    candidate: ToolCallItem,
+    matchGeneratingByName: Boolean,
+): TimelineItem.AssistantTurn {
+    val last = parts.lastOrNull()
+    if (last is AssistantTurnPart.ToolGroup) {
+        val existingTools = last.tools.toMutableList()
+        val matchIdx = existingTools.indexOfLast { existing ->
+            existing.id == candidate.id ||
+                (matchGeneratingByName &&
+                    existing.status == ToolExecutionStatus.GENERATING &&
+                    existing.name == candidate.name)
+        }
+        if (matchIdx >= 0) {
+            existingTools[matchIdx] = candidate
+        } else {
+            existingTools += candidate
+        }
+        return copy(parts = parts.dropLast(1) + last.copy(tools = existingTools))
+    }
+    return copy(
+        parts = parts + AssistantTurnPart.ToolGroup(
+            partId = "${itemKey}_tg_${parts.size}",
+            tools = listOf(candidate),
+        ),
+    )
+}
+
+private fun TimelineItem.AssistantTurn.updateMatchingTool(
+    toolId: String,
+    toolName: String,
+    updater: (ToolCallItem) -> ToolCallItem,
+): TimelineItem.AssistantTurn {
+    var matched = false
+    val updatedParts = parts.asReversed().map { part ->
+        if (!matched && part is AssistantTurnPart.ToolGroup) {
+            val revTools = part.tools.asReversed().toMutableList()
+            val idx = revTools.indexOfFirst { t ->
+                (toolId.isNotBlank() && t.id == toolId) ||
+                    (toolId.isBlank() && toolName.isNotBlank() && t.name == toolName && t.isRunning)
+            }.let { firstMatch ->
+                if (firstMatch >= 0) {
+                    firstMatch
+                } else {
+                    revTools.indexOfFirst { t -> t.isRunning && (toolName.isBlank() || t.name == toolName) }
+                }
+            }
+            if (idx >= 0) {
+                matched = true
+                revTools[idx] = updater(revTools[idx])
+                part.copy(tools = revTools.asReversed())
+            } else {
+                part
+            }
+        } else {
+            part
+        }
+    }.asReversed()
+    return copy(parts = updatedParts)
+}
+
+private fun TimelineItem.AssistantTurn.appendPluginBoardIfAbsent(
+    blockId: String,
+): TimelineItem.AssistantTurn {
+    val normalized = blockId.trim().lowercase()
+    val alreadyPresent = parts.any { part ->
+        when (part) {
+            is AssistantTurnPart.PluginBoard -> part.blockId == normalized
+            is AssistantTurnPart.ProseSegment ->
+                GenUiDirectiveParser.parse(part.rawText, isStreaming = false)
+                    .any { it is MessageSegment.GenUiBoard && it.blockId == normalized }
+            is AssistantTurnPart.ToolGroup -> false
+        }
+    }
+    if (alreadyPresent) return this
+    return copy(
+        parts = parts + AssistantTurnPart.PluginBoard(
+            partId = "${itemKey}_pb_${parts.size}",
+            blockId = normalized,
+        ),
+    )
+}
+
+private fun TimelineItem.AssistantTurn.settleStreamingTurn(): TimelineItem.AssistantTurn = copy(
+    isTurnStreaming = false,
+    isReasoningStreaming = false,
+    parts = parts.map { part ->
+        when (part) {
+            is AssistantTurnPart.ProseSegment -> part.copy(isSealed = true)
+            is AssistantTurnPart.ToolGroup -> part.copy(
+                tools = part.tools.map { tool ->
+                    if (tool.isRunning) tool.copy(status = ToolExecutionStatus.COMPLETED) else tool
+                },
+            )
+            is AssistantTurnPart.PluginBoard -> part
+        }
+    },
+)
+
+private fun TimelineItem.AssistantTurn.concatenatedProse(): String =
+    parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+        .joinToString("\n") { it.rawText }
+
+private fun TimelineItem.AssistantTurn.replaceOrAppendFinalProse(
+    finalText: String,
+    replaceExisting: Boolean,
+): TimelineItem.AssistantTurn {
+    val nonProse = if (replaceExisting) {
+        parts.filterNot { it is AssistantTurnPart.ProseSegment }
+    } else {
+        parts
+    }
+    return copy(
+        parts = nonProse + AssistantTurnPart.ProseSegment(
+            partId = "${itemKey}_p_final",
+            segmentIndex = currentProseSegmentIndex(),
+            rawText = finalText,
+            isSealed = true,
+        ),
+    )
+}
+
+private fun Usage.toContextUsageSummary(
+    contextLengthOverride: Long?,
+    modelOverride: String?,
+): ContextUsageSummary = ContextUsageSummary(
+    contextPercent = contextPercent,
+    contextUsedTokens = contextUsed ?: prompt.takeIf { it > 0L },
+    contextMaxTokens = contextMax ?: contextLengthOverride,
+    promptTokens = if (prompt > 0L) prompt else input,
+    completionTokens = if (completion > 0L) completion else output,
+    model = model.ifBlank { modelOverride.orEmpty() },
+)
+
+private fun extractMessageText(
+    directText: String?,
+    content: JsonElement?,
+): String {
+    if (!directText.isNullOrEmpty()) return directText
+    return when (content) {
+        null -> ""
+        is JsonPrimitive -> content.contentOrNull.orEmpty()
+        is JsonArray -> content.mapNotNull { part ->
+            val obj = part as? JsonObject ?: return@mapNotNull null
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+            if (type == null || type == "text" || type == "input_text" || type == "output_text") {
+                (obj["text"] as? JsonPrimitive)?.contentOrNull
+            } else {
+                null
+            }
+        }.joinToString("\n")
+        else -> ""
+    }
+}
+
+private fun summarizeToolArgs(
+    args: JsonObject?,
+    fallback: String?,
+): String {
+    if (args != null && args.isNotEmpty()) {
+        val pairs = args.entries.take(2).map { (k, v) ->
+            val rawVal = when (v) {
+                is JsonPrimitive -> v.content
+                else -> v.toString()
+            }.replace('\n', ' ').take(48)
+            "$k=$rawVal"
+        }
+        return pairs.joinToString(", ")
+    }
+    return fallback?.trim()?.replace('\n', ' ')?.take(72).orEmpty()
+}
+
+private fun summarizeJsonResult(element: JsonElement?): String? {
+    if (element == null) return null
+    return when (element) {
+        is JsonPrimitive -> element.contentOrNull?.take(240)
+        is JsonObject -> {
+            val preferred = (element["summary"] as? JsonPrimitive)?.contentOrNull
+                ?: (element["output"] as? JsonPrimitive)?.contentOrNull
+                ?: (element["message"] as? JsonPrimitive)?.contentOrNull
+                ?: (element["error"] as? JsonPrimitive)?.contentOrNull
+            (preferred ?: element.toString()).take(240)
+        }
+        else -> element.toString().take(240)
+    }
+}
+
+private fun isToolErrorResult(element: JsonElement?): Boolean {
+    val obj = element as? JsonObject ?: return false
+    val err = (obj["error"] as? JsonPrimitive)?.contentOrNull
+    val exitCode = (obj["exit_code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+    return !err.isNullOrBlank() || (exitCode != null && exitCode != 0)
+}

@@ -1,0 +1,757 @@
+package us.snakepit.hylo.ui.chat
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableBody
+import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.ext.gfm.tables.TableHead
+import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.node.BlockQuote
+import org.commonmark.node.BulletList
+import org.commonmark.node.Code
+import org.commonmark.node.Document
+import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HardLineBreak
+import org.commonmark.node.Heading
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Link
+import org.commonmark.node.ListItem
+import org.commonmark.node.Node
+import org.commonmark.node.OrderedList
+import org.commonmark.node.Paragraph
+import org.commonmark.node.SoftLineBreak
+import org.commonmark.node.StrongEmphasis
+import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.Parser
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.genui.safety.GenUiSafetyFilter
+import org.commonmark.node.Text as CmText
+
+/**
+ * Pure-Compose CommonMark + GFM Tables + GFM Strikethrough renderer for borderless assistant
+ * prose (`W2-D7`, `docs/creative/DIRECTION-wave2-chat.md` §2.B & §2.C).
+ *
+ * - Never mounts a WebView or executes scripts.
+ * - Sanitizes inline Markdown links strictly to `http://` and `https://` (`GenUiSafetyFilter.sanitizeHttpUrl`).
+ * - Renders `JetBrains Mono` fenced code blocks with syntax token tinting and a `>= 48.dp` `"Copy"`
+ *   -> `"Copied"` feedback control.
+ * - Wraps GFM tables in a horizontal-scrolling `12.dp` `surfaceContainerLow` frame so narrow
+ *   `320dp` phones never crush wide columns.
+ */
+@Composable
+fun MarkdownContent(
+    markdown: String,
+    modifier: Modifier = Modifier,
+    keyPrefix: String = "md",
+    onOpenUrl: ((String) -> Unit)? = null,
+) {
+    if (markdown.isBlank()) return
+
+    val context = LocalContext.current
+    val resolvedUrlOpener = remember(onOpenUrl, context) {
+        onOpenUrl ?: { rawUrl ->
+            val safeUrl = GenUiSafetyFilter.sanitizeHttpUrl(rawUrl)
+            if (safeUrl != null) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
+            }
+        }
+    }
+
+    val astBlocks = remember(markdown) {
+        parseMarkdownBlocks(markdown)
+    }
+
+    SelectionContainer(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            astBlocks.forEachIndexed { idx, block ->
+                MarkdownBlockView(
+                    block = block,
+                    blockKey = "${keyPrefix}_$idx",
+                    onOpenUrl = resolvedUrlOpener,
+                )
+            }
+        }
+    }
+}
+
+@Immutable
+internal sealed interface MdBlockNode {
+    @Immutable
+    data class HeadingBlock(
+        val level: Int,
+        val inlines: List<MdInlineNode>,
+    ) : MdBlockNode
+
+    @Immutable
+    data class ParagraphBlock(
+        val inlines: List<MdInlineNode>,
+    ) : MdBlockNode
+
+    @Immutable
+    data class CodeBlock(
+        val language: String,
+        val code: String,
+    ) : MdBlockNode
+
+    @Immutable
+    data class QuoteBlock(
+        val children: List<MdBlockNode>,
+    ) : MdBlockNode
+
+    @Immutable
+    data class ListBlock(
+        val ordered: Boolean,
+        val startNumber: Int,
+        val items: List<List<MdBlockNode>>,
+    ) : MdBlockNode
+
+    @Immutable
+    data class GfmTableBlock(
+        val headers: List<List<MdInlineNode>>,
+        val rows: List<List<List<MdInlineNode>>>,
+    ) : MdBlockNode
+
+    data object DividerBlock : MdBlockNode
+}
+
+@Immutable
+internal sealed interface MdInlineNode {
+    @Immutable
+    data class Plain(val text: String) : MdInlineNode
+
+    @Immutable
+    data class CodeSpan(val code: String) : MdInlineNode
+
+    @Immutable
+    data class Bold(val children: List<MdInlineNode>) : MdInlineNode
+
+    @Immutable
+    data class Italic(val children: List<MdInlineNode>) : MdInlineNode
+
+    @Immutable
+    data class Strike(val children: List<MdInlineNode>) : MdInlineNode
+
+    @Immutable
+    data class SafeLink(
+        val url: String?,
+        val children: List<MdInlineNode>,
+    ) : MdInlineNode
+}
+
+private val sharedMarkdownParser: Parser by lazy {
+    Parser.builder()
+        .extensions(
+            listOf(
+                TablesExtension.create(),
+                StrikethroughExtension.create(),
+            ),
+        )
+        .build()
+}
+
+internal fun parseMarkdownBlocks(raw: String): List<MdBlockNode> {
+    val doc = sharedMarkdownParser.parse(raw) as? Document ?: return emptyList()
+    return collectChildBlocks(doc)
+}
+
+private fun collectChildBlocks(parent: Node): List<MdBlockNode> {
+    val out = mutableListOf<MdBlockNode>()
+    var cursor: Node? = parent.firstChild
+    while (cursor != null) {
+        when (val node = cursor) {
+            is Heading -> out += MdBlockNode.HeadingBlock(
+                level = node.level.coerceIn(1, 6),
+                inlines = collectInlines(node),
+            )
+            is Paragraph -> {
+                val inlines = collectInlines(node)
+                if (inlines.isNotEmpty()) {
+                    out += MdBlockNode.ParagraphBlock(inlines)
+                }
+            }
+            is FencedCodeBlock -> out += MdBlockNode.CodeBlock(
+                language = node.info?.trim()?.substringBefore(' ').orEmpty(),
+                code = node.literal?.trimEnd('\n', '\r').orEmpty(),
+            )
+            is IndentedCodeBlock -> out += MdBlockNode.CodeBlock(
+                language = "",
+                code = node.literal?.trimEnd('\n', '\r').orEmpty(),
+            )
+            is BlockQuote -> out += MdBlockNode.QuoteBlock(
+                children = collectChildBlocks(node),
+            )
+            is BulletList -> out += MdBlockNode.ListBlock(
+                ordered = false,
+                startNumber = 1,
+                items = collectListItems(node),
+            )
+            is OrderedList -> out += MdBlockNode.ListBlock(
+                ordered = true,
+                startNumber = node.markerStartNumber ?: 1,
+                items = collectListItems(node),
+            )
+            is TableBlock -> out += extractTableBlock(node)
+            is ThematicBreak -> out += MdBlockNode.DividerBlock
+            else -> {
+                val fallback = collectChildBlocks(node)
+                if (fallback.isNotEmpty()) {
+                    out += fallback
+                } else {
+                    val inlineFallback = collectInlines(node)
+                    if (inlineFallback.isNotEmpty()) {
+                        out += MdBlockNode.ParagraphBlock(inlineFallback)
+                    }
+                }
+            }
+        }
+        cursor = cursor.next
+    }
+    return out
+}
+
+private fun collectListItems(listParent: Node): List<List<MdBlockNode>> {
+    val items = mutableListOf<List<MdBlockNode>>()
+    var child = listParent.firstChild
+    while (child != null) {
+        if (child is ListItem) {
+            items += collectChildBlocks(child)
+        }
+        child = child.next
+    }
+    return items
+}
+
+private fun extractTableBlock(table: TableBlock): MdBlockNode.GfmTableBlock {
+    val headers = mutableListOf<List<MdInlineNode>>()
+    val bodyRows = mutableListOf<List<List<MdInlineNode>>>()
+
+    var section = table.firstChild
+    while (section != null) {
+        when (section) {
+            is TableHead -> {
+                val firstRow = section.firstChild as? TableRow
+                var cell = firstRow?.firstChild
+                while (cell != null) {
+                    if (cell is TableCell) {
+                        headers += collectInlines(cell)
+                    }
+                    cell = cell.next
+                }
+            }
+            is TableBody -> {
+                var row = section.firstChild
+                while (row != null) {
+                    if (row is TableRow) {
+                        val cells = mutableListOf<List<MdInlineNode>>()
+                        var cell = row.firstChild
+                        while (cell != null) {
+                            if (cell is TableCell) {
+                                cells += collectInlines(cell)
+                            }
+                            cell = cell.next
+                        }
+                        bodyRows += cells
+                    }
+                    row = row.next
+                }
+            }
+        }
+        section = section.next
+    }
+    return MdBlockNode.GfmTableBlock(headers = headers, rows = bodyRows)
+}
+
+private fun collectInlines(parent: Node): List<MdInlineNode> {
+    val out = mutableListOf<MdInlineNode>()
+    var cursor = parent.firstChild
+    while (cursor != null) {
+        when (val node = cursor) {
+            is CmText -> out += MdInlineNode.Plain(node.literal.orEmpty())
+            is SoftLineBreak -> out += MdInlineNode.Plain("\n")
+            is HardLineBreak -> out += MdInlineNode.Plain("\n")
+            is Code -> out += MdInlineNode.CodeSpan(node.literal.orEmpty())
+            is StrongEmphasis -> out += MdInlineNode.Bold(collectInlines(node))
+            is Emphasis -> out += MdInlineNode.Italic(collectInlines(node))
+            is Strikethrough -> out += MdInlineNode.Strike(collectInlines(node))
+            is Link -> out += MdInlineNode.SafeLink(
+                url = GenUiSafetyFilter.sanitizeHttpUrl(node.destination),
+                children = collectInlines(node),
+            )
+            else -> out += collectInlines(node)
+        }
+        cursor = cursor.next
+    }
+    return out
+}
+
+@Composable
+private fun MarkdownBlockView(
+    block: MdBlockNode,
+    blockKey: String,
+    onOpenUrl: (String) -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    when (block) {
+        is MdBlockNode.HeadingBlock -> {
+            val style = when (block.level) {
+                1 -> MaterialTheme.typography.headlineSmallEmphasized
+                2 -> MaterialTheme.typography.titleLargeEmphasized
+                3 -> MaterialTheme.typography.titleMediumEmphasized
+                else -> MaterialTheme.typography.titleSmallEmphasized
+            }
+            val annotated = buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            Text(
+                text = annotated,
+                style = style,
+                color = colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+
+        is MdBlockNode.ParagraphBlock -> {
+            val annotated = buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                ),
+                color = colorScheme.onSurface,
+            )
+        }
+
+        is MdBlockNode.CodeBlock -> {
+            MarkdownFencedCodeCard(
+                language = block.language,
+                code = block.code,
+                copyTestTag = "${ChatTestTags.CHAT_CODE_COPY_PREFIX}$blockKey",
+            )
+        }
+
+        is MdBlockNode.QuoteBlock -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(HyloShapeTokens.ExtraSmall)
+                        .background(colorScheme.primary.copy(alpha = 0.6f)),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    block.children.forEachIndexed { idx, child ->
+                        MarkdownBlockView(
+                            block = child,
+                            blockKey = "${blockKey}_q$idx",
+                            onOpenUrl = onOpenUrl,
+                        )
+                    }
+                }
+            }
+        }
+
+        is MdBlockNode.ListBlock -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                block.items.forEachIndexed { idx, itemBlocks ->
+                    val marker = if (block.ordered) "${block.startNumber + idx}." else "•"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = marker,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = if (block.ordered) HyloMonoFontFamily else FontFamily.Default,
+                                lineHeight = 24.sp,
+                            ),
+                            color = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.widthIn(min = 18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            itemBlocks.forEachIndexed { childIdx, child ->
+                                MarkdownBlockView(
+                                    block = child,
+                                    blockKey = "${blockKey}_li${idx}_$childIdx",
+                                    onOpenUrl = onOpenUrl,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is MdBlockNode.GfmTableBlock -> {
+            MarkdownGfmTableCard(
+                table = block,
+                onOpenUrl = onOpenUrl,
+            )
+        }
+
+        MdBlockNode.DividerBlock -> {
+            HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+        }
+    }
+}
+
+@Composable
+private fun MarkdownFencedCodeCard(
+    language: String,
+    code: String,
+    copyTestTag: String,
+) {
+    val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
+        }
+    }
+
+    val highlighted = remember(code, language, colorScheme) {
+        syntaxHighlightCode(code = code, colorScheme = colorScheme)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = HyloShapeTokens.Medium,
+        color = colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 36.dp)
+                    .background(colorScheme.surfaceContainer)
+                    .padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = language.ifBlank { "code" },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    color = colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = {
+                        val clipboard =
+                            context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Code block", code))
+                        copied = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = if (copied) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(copyTestTag),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = highlighted,
+                    style = TextStyle(
+                        fontFamily = HyloMonoFontFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = colorScheme.onSurface,
+                    ),
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownGfmTableCard(
+    table: MdBlockNode.GfmTableBlock,
+    onOpenUrl: (String) -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val colCount = maxOf(
+        table.headers.size,
+        table.rows.maxOfOrNull { it.size } ?: 0,
+    ).coerceAtLeast(1)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = HyloShapeTokens.Medium,
+        color = colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            if (table.headers.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .background(colorScheme.surfaceContainer)
+                        .padding(vertical = 8.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    for (col in 0 until colCount) {
+                        val cellNodes = table.headers.getOrNull(col).orEmpty()
+                        Text(
+                            text = buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl),
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            color = colorScheme.onSurface,
+                            modifier = Modifier.width(132.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = colorScheme.outlineVariant)
+            }
+
+            table.rows.forEachIndexed { rowIdx, rowCells ->
+                if (rowIdx > 0) {
+                    HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
+                Row(
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    for (col in 0 until colCount) {
+                        val cellNodes = rowCells.getOrNull(col).orEmpty()
+                        Text(
+                            text = buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colorScheme.onSurface,
+                            modifier = Modifier.width(132.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildInlineAnnotatedString(
+    nodes: List<MdInlineNode>,
+    colorScheme: ColorScheme,
+    onOpenUrl: (String) -> Unit,
+): AnnotatedString = buildAnnotatedString {
+    fun appendNodes(list: List<MdInlineNode>) {
+        for (node in list) {
+            when (node) {
+                is MdInlineNode.Plain -> append(node.text)
+                is MdInlineNode.CodeSpan -> {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = HyloMonoFontFamily,
+                            fontSize = 14.sp,
+                            background = colorScheme.surfaceContainerHigh,
+                            color = colorScheme.onSurface,
+                        ),
+                    ) {
+                        append("\u00A0${node.code}\u00A0")
+                    }
+                }
+                is MdInlineNode.Bold -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        appendNodes(node.children)
+                    }
+                }
+                is MdInlineNode.Italic -> {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        appendNodes(node.children)
+                    }
+                }
+                is MdInlineNode.Strike -> {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                        appendNodes(node.children)
+                    }
+                }
+                is MdInlineNode.SafeLink -> {
+                    val safeUrl = node.url
+                    if (safeUrl != null) {
+                        val linkAnnotation = LinkAnnotation.Clickable(
+                            tag = safeUrl,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = colorScheme.primary,
+                                    textDecoration = TextDecoration.Underline,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            ),
+                            linkInteractionListener = {
+                                onOpenUrl(safeUrl)
+                            },
+                        )
+                        withLink(linkAnnotation) {
+                            appendNodes(node.children)
+                        }
+                    } else {
+                        appendNodes(node.children)
+                    }
+                }
+            }
+        }
+    }
+    appendNodes(nodes)
+}
+
+private val CODE_KEYWORDS = setOf(
+    "fun", "val", "var", "class", "object", "interface", "sealed", "data", "return",
+    "if", "else", "when", "for", "while", "try", "catch", "finally", "throw", "import",
+    "package", "private", "internal", "override", "suspend", "async", "await", "const",
+    "def", "from", "export", "function", "let", "true", "false", "null", "None", "True", "False",
+)
+
+private val CODE_TOKEN_REGEX = Regex(
+    """(//[^\n]*|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b""",
+)
+
+private fun syntaxHighlightCode(
+    code: String,
+    colorScheme: ColorScheme,
+): AnnotatedString = buildAnnotatedString {
+    append(code)
+    for (match in CODE_TOKEN_REGEX.findAll(code)) {
+        val range = match.range
+        val color: Color? = when {
+            match.groups[1] != null -> colorScheme.onSurfaceVariant // comment
+            match.groups[2] != null -> colorScheme.tertiary // string literal
+            match.groups[3] != null -> colorScheme.secondary // number
+            match.groups[4] != null -> {
+                val ident = match.groupValues[4]
+                when {
+                    ident in CODE_KEYWORDS -> colorScheme.primary
+                    ident.first().isUpperCase() -> colorScheme.secondary
+                    else -> null
+                }
+            }
+            else -> null
+        }
+        if (color != null) {
+            addStyle(
+                style = SpanStyle(
+                    color = color,
+                    fontWeight = if (color == colorScheme.primary) FontWeight.Medium else FontWeight.Normal,
+                ),
+                start = range.first,
+                end = range.last + 1,
+            )
+        }
+    }
+}

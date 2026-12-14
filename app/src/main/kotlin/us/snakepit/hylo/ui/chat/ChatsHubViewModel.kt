@@ -1,0 +1,698 @@
+package us.snakepit.hylo.ui.chat
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import us.snakepit.hylo.BuildConfig
+import us.snakepit.hylo.core.database.dao.AgentProfileDao
+import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
+import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.sendRpc
+import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
+import us.snakepit.hylo.core.protocol.CanonicalCreateParams
+import us.snakepit.hylo.core.protocol.CanonicalListParams
+import us.snakepit.hylo.core.protocol.CanonicalListResult
+import us.snakepit.hylo.core.protocol.CanonicalSessionListRow
+import us.snakepit.hylo.core.protocol.CanonicalSnapshot
+import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.SessionArchiveParams
+import us.snakepit.hylo.core.protocol.SessionArchiveResult
+import us.snakepit.hylo.core.protocol.SessionDeleteParams
+import us.snakepit.hylo.core.protocol.SessionDeleteResult
+import us.snakepit.hylo.core.protocol.SessionTitleParams
+import us.snakepit.hylo.core.protocol.SessionTitleResult
+import javax.inject.Inject
+import kotlin.math.roundToLong
+
+private data class LocalRosterTransientState(
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val isLoadingOlder: Boolean = false,
+    val nextCursor: String? = null,
+    val isCreatingSession: Boolean = false,
+    val statusNotice: String? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+@HiltViewModel
+class ChatsHubViewModel @Inject constructor(
+    private val machineDao: MachineDao,
+    private val agentProfileDao: AgentProfileDao,
+    private val sessionSummaryDao: SessionSummaryDao,
+    private val gatewaySessionEngine: GatewaySessionEngine,
+    private val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+) : ViewModel() {
+
+    private val transientState = MutableStateFlow(LocalRosterTransientState())
+    private val primaryMachineFlow: StateFlow<MachineEntity?> = machineDao.observePrimaryMachine()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null,
+        )
+
+    private val profilesFlow = primaryMachineFlow
+        .map { it?.machineId }
+        .distinctUntilChanged()
+        .flatMapLatest { machineId ->
+            if (machineId.isNullOrBlank()) {
+                flowOf(emptyList<AgentProfileEntity>())
+            } else {
+                agentProfileDao.observeProfilesForMachine(machineId)
+            }
+        }
+
+    private val activeRosterFlow = primaryMachineFlow
+        .map { machine ->
+            if (machine == null) {
+                null
+            } else {
+                machine.machineId to machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+            }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { target ->
+            if (target == null) {
+                flowOf(emptyList())
+            } else {
+                sessionSummaryDao.observeActiveRoster(
+                    machineId = target.first,
+                    profileName = target.second,
+                )
+            }
+        }
+
+    val uiState: StateFlow<ChatsHubUiState> = combine(
+        primaryMachineFlow,
+        profilesFlow,
+        activeRosterFlow,
+        transientState,
+    ) { primaryMachine, profiles, allActiveSessions, transient ->
+        val profileName = primaryMachine?.activeProfileName
+            ?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+            ?: MachineEntity.DEFAULT_PROFILE_NAME
+        val activeProfile = profiles.firstOrNull { it.profileName == profileName }
+            ?: profiles.firstOrNull()
+        val displayName = activeProfile?.displayName?.takeIf { it.isNotBlank() }
+            ?: profileName.replaceFirstChar { it.uppercase() }
+        val shapeId = AgentShapeId.fromIdOrDefault(
+            activeProfile?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(profileName),
+        )
+
+        val queryTrimmed = transient.searchQuery.trim()
+        val filtered = if (queryTrimmed.isEmpty()) {
+            allActiveSessions
+        } else {
+            allActiveSessions.filter { row ->
+                row.title.contains(queryTrimmed, ignoreCase = true) ||
+                    row.preview.contains(queryTrimmed, ignoreCase = true) ||
+                    row.lastReply.contains(queryTrimmed, ignoreCase = true) ||
+                    row.gitBranch?.contains(queryTrimmed, ignoreCase = true) == true ||
+                    row.cwd?.contains(queryTrimmed, ignoreCase = true) == true ||
+                    row.sessionId.contains(queryTrimmed, ignoreCase = true)
+            }
+        }
+
+        ChatsHubUiState(
+            machineId = primaryMachine?.machineId.orEmpty(),
+            machineDisplayName = primaryMachine?.displayName ?: "Hermes host",
+            activeProfileName = profileName,
+            activeAgentDisplayName = displayName,
+            activeAgentShapeId = shapeId,
+            profiles = profiles,
+            searchQuery = transient.searchQuery,
+            pinnedSessions = filtered.filter { it.isPinned },
+            sessions = filtered,
+            isLoading = transient.isLoading,
+            isLoadingOlder = transient.isLoadingOlder,
+            nextCursor = transient.nextCursor,
+            isCreatingSession = transient.isCreatingSession,
+            statusNotice = transient.statusNotice,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = ChatsHubUiState(),
+    )
+
+    init {
+        // Refresh live + stored sessions whenever machine, profile, or Connected status settles.
+        viewModelScope.launch {
+            combine(
+                primaryMachineFlow.map { m ->
+                    m?.let { it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } }
+                }.distinctUntilChanged(),
+                gatewaySessionEngine.connectionState.map { it is ConnectionStatus.Connected }.distinctUntilChanged(),
+                transientState
+                    .map { it.searchQuery.trim() }
+                    .distinctUntilChanged()
+                    .debounce { query -> if (query.isEmpty()) 0L else 180L },
+            ) { target, isConnected, query ->
+                Triple(target, isConnected, query)
+            }.collect { (target, isConnected, query) ->
+                if (target != null && isConnected) {
+                    fetchAndMergeRoster(
+                        machineId = target.first,
+                        profileName = target.second,
+                        query = query.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+        }
+
+        // React to live gateway events that mutate session titles, running badges, or roster changes.
+        viewModelScope.launch {
+            gatewaySessionEngine.events.collect { envelope ->
+                val machine = primaryMachineFlow.value ?: return@collect
+                val machineId = machine.machineId
+                val profileName = machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                val sid = envelope.sessionId.orEmpty()
+
+                when (val event = envelope.event) {
+                    is GatewayEvent.SessionTitle -> {
+                        val targetSid = event.payload.sessionId.ifBlank { sid }
+                        if (targetSid.isNotBlank() && event.payload.title.isNotBlank()) {
+                            sessionSummaryDao.updateTitle(
+                                machineId = machineId,
+                                profileName = profileName,
+                                sessionId = targetSid,
+                                title = event.payload.title,
+                            )
+                        }
+                    }
+
+                    is GatewayEvent.MessageStart -> {
+                        if (sid.isNotBlank()) {
+                            sessionSummaryDao.setRunning(
+                                machineId = machineId,
+                                profileName = profileName,
+                                sessionId = sid,
+                                isRunning = true,
+                            )
+                        }
+                    }
+
+                    is GatewayEvent.MessageComplete -> {
+                        if (sid.isNotBlank()) {
+                            sessionSummaryDao.setRunning(
+                                machineId = machineId,
+                                profileName = profileName,
+                                sessionId = sid,
+                                isRunning = false,
+                            )
+                        }
+                    }
+
+                    is GatewayEvent.SessionsChanged -> {
+                        val deletedForProfile = event.payload.changes
+                            .orEmpty()
+                            .filter { it.profile.isBlank() || it.profile == profileName }
+                            .flatMap { it.deletedIds.orEmpty() }
+                        for (deletedId in deletedForProfile) {
+                            sessionSummaryDao.deleteSession(machineId, profileName, deletedId)
+                        }
+                        if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                            fetchAndMergeRoster(
+                                machineId = machineId,
+                                profileName = profileName,
+                                query = transientState.value.searchQuery.trim().takeIf { it.isNotBlank() },
+                            )
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        transientState.update { it.copy(searchQuery = query) }
+    }
+
+    fun clearSearchQuery() {
+        transientState.update { it.copy(searchQuery = "") }
+    }
+
+    fun dismissStatusNotice() {
+        transientState.update { it.copy(statusNotice = null) }
+    }
+
+    fun refreshRoster() {
+        val current = uiState.value
+        if (current.machineId.isBlank()) return
+        viewModelScope.launch {
+            fetchAndMergeRoster(
+                machineId = current.machineId,
+                profileName = current.activeProfileName,
+                query = current.searchQuery.trim().takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    fun loadOlderSessions() {
+        val current = uiState.value
+        val cursor = current.nextCursor?.takeIf { it.isNotBlank() } ?: return
+        if (current.machineId.isBlank() || current.isLoadingOlder) return
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isLoadingOlder = true) }
+            try {
+                val page = gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
+                    machineId = current.machineId,
+                    method = GatewayMethods.SESSION_LIST,
+                    params = CanonicalListParams(
+                        profile = current.activeProfileName,
+                        scope = "stored",
+                        picker = true,
+                        limit = DEFAULT_PAGE_LIMIT,
+                        query = current.searchQuery.trim().takeIf { it.isNotBlank() },
+                        cursor = cursor,
+                    ),
+                )
+                val now = System.currentTimeMillis()
+                val existingById = sessionSummaryDao
+                    .listForProfile(current.machineId, current.activeProfileName, includeArchived = true)
+                    .associateBy { it.sessionId }
+                val mapped = page.sessions
+                    .filter { it.effectiveSessionId.isNotBlank() }
+                    .map { row ->
+                        mergeRowWithExisting(
+                            machineId = current.machineId,
+                            profileName = current.activeProfileName,
+                            storedRow = row,
+                            liveRow = null,
+                            existing = existingById[row.effectiveSessionId],
+                            nowEpochMs = now,
+                        )
+                    }
+                if (mapped.isNotEmpty()) {
+                    sessionSummaryDao.upsertAll(mapped)
+                }
+                transientState.update {
+                    it.copy(
+                        isLoadingOlder = false,
+                        nextCursor = page.nextCursor?.takeIf { c -> c.isNotBlank() },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        isLoadingOlder = false,
+                        statusNotice = err.message ?: "Failed to load older sessions",
+                    )
+                }
+            }
+        }
+    }
+
+    fun togglePin(session: SessionSummaryEntity) {
+        viewModelScope.launch {
+            sessionSummaryDao.setPinned(
+                machineId = session.machineId,
+                profileName = session.profileName,
+                sessionId = session.sessionId,
+                isPinned = !session.isPinned,
+            )
+        }
+    }
+
+    fun archiveSession(
+        session: SessionSummaryEntity,
+        onArchived: ((String) -> Unit)? = null,
+    ) {
+        archiveSessionById(
+            machineId = session.machineId,
+            sessionId = session.sessionId,
+            profileName = session.profileName,
+            onArchived = onArchived,
+        )
+    }
+
+    fun archiveSessionById(
+        sessionId: String,
+        profileName: String,
+        machineId: String = uiState.value.machineId.ifBlank { primaryMachineFlow.value?.machineId.orEmpty() },
+        onArchived: ((String) -> Unit)? = null,
+    ) {
+        if (machineId.isBlank() || sessionId.isBlank()) return
+        viewModelScope.launch {
+            sessionSummaryDao.setArchived(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+                isArchived = true,
+            )
+            onArchived?.invoke(sessionId)
+            try {
+                gatewaySessionEngine.sendRpc<SessionArchiveParams, SessionArchiveResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_ARCHIVE,
+                    params = SessionArchiveParams(
+                        sessionId = sessionId,
+                        archived = true,
+                        profile = profileName,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Local archive remains cached even if socket is momentarily offline.
+            }
+        }
+    }
+
+    fun renameSession(
+        sessionId: String,
+        profileName: String,
+        newTitle: String,
+    ) {
+        val trimmed = newTitle.trim()
+        val machineId = uiState.value.machineId.ifBlank { primaryMachineFlow.value?.machineId.orEmpty() }
+        if (machineId.isBlank() || sessionId.isBlank() || trimmed.isEmpty()) return
+
+        viewModelScope.launch {
+            sessionSummaryDao.updateTitle(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+                title = trimmed,
+            )
+            try {
+                val res = gatewaySessionEngine.sendRpc<SessionTitleParams, SessionTitleResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_TITLE,
+                    params = SessionTitleParams(
+                        sessionId = sessionId,
+                        profile = profileName,
+                        title = trimmed,
+                    ),
+                )
+                if (res.title.isNotBlank()) {
+                    sessionSummaryDao.updateTitle(
+                        machineId = machineId,
+                        profileName = profileName,
+                        sessionId = sessionId,
+                        title = res.title,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(statusNotice = err.message ?: "Failed to rename session")
+                }
+            }
+        }
+    }
+
+    fun deleteSession(
+        sessionId: String,
+        profileName: String,
+        onDeleted: ((String) -> Unit)? = null,
+    ) {
+        val machineId = uiState.value.machineId.ifBlank { primaryMachineFlow.value?.machineId.orEmpty() }
+        if (machineId.isBlank() || sessionId.isBlank()) return
+
+        viewModelScope.launch {
+            try {
+                gatewaySessionEngine.sendRpc<SessionDeleteParams, SessionDeleteResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_DELETE,
+                    params = SessionDeleteParams(
+                        sessionId = sessionId,
+                        profile = profileName,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Proceed with local cleanup if already absent or offline.
+            }
+            sessionSummaryDao.deleteSession(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+            )
+            gatewaySessionEngine.removeSessionCursor(machineId, sessionId)
+            genUiLivingBoardRegistry.clearSession(sessionId)
+            onDeleted?.invoke(sessionId)
+        }
+    }
+
+    /**
+     * Creates a new canonical Hermes session passing `source = "gui"` and `client = webapp/hylo`
+     * (`W2-D2`) so `hermes-genui` activates native `::blocks{id="..."}` inline drawing automatically.
+     */
+    fun createNewChat(
+        profileOverride: String? = null,
+        onCreated: (machineId: String, profileName: String, snapshot: CanonicalSnapshot) -> Unit,
+    ) {
+        val current = uiState.value
+        val fallbackMachine = primaryMachineFlow.value
+        val machineId = current.machineId.ifBlank { fallbackMachine?.machineId.orEmpty() }
+        if (machineId.isBlank() || current.isCreatingSession) return
+        val baseProfile = current.activeProfileName.takeIf { current.machineId.isNotBlank() }
+            ?: fallbackMachine?.activeProfileName
+            ?: MachineEntity.DEFAULT_PROFILE_NAME
+        val targetProfile = (profileOverride ?: baseProfile)
+            .trim()
+            .ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isCreatingSession = true, statusNotice = null) }
+            try {
+                if (targetProfile != current.activeProfileName) {
+                    machineDao.updateActiveProfile(machineId, targetProfile)
+                }
+                val clientIdentity = CanonicalClientIdentity(
+                    name = "Hylo",
+                    version = BuildConfig.VERSION_NAME,
+                    kind = CanonicalClientIdentity.DEFAULT_KIND,
+                ).normalizedForGateway()
+
+                val snapshot = gatewaySessionEngine.sendRpc<CanonicalCreateParams, CanonicalSnapshot>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_CREATE,
+                    params = CanonicalCreateParams(
+                        profile = targetProfile,
+                        source = CanonicalCreateParams.DEFAULT_DRAWING_SOURCE,
+                        client = clientIdentity,
+                    ),
+                )
+                val now = System.currentTimeMillis()
+                val summary = SessionSummaryEntity(
+                    machineId = machineId,
+                    profileName = targetProfile,
+                    sessionId = snapshot.sessionId,
+                    title = snapshot.info.title.orEmpty().ifBlank { "New chat" },
+                    preview = "",
+                    lastReply = "",
+                    model = snapshot.info.model.orEmpty(),
+                    gitBranch = snapshot.info.branch?.takeIf { it.isNotBlank() },
+                    cwd = snapshot.info.cwd?.takeIf { it.isNotBlank() },
+                    messageCount = snapshot.messageCount,
+                    isRunning = snapshot.running,
+                    isPinned = false,
+                    isArchived = false,
+                    lastActiveAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                )
+                sessionSummaryDao.upsert(summary)
+                transientState.update { it.copy(isCreatingSession = false) }
+                onCreated(machineId, targetProfile, snapshot)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        isCreatingSession = false,
+                        statusNotice = err.message ?: "Unable to start new chat",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchAndMergeRoster(
+        machineId: String,
+        profileName: String,
+        query: String?,
+    ) {
+        transientState.update { it.copy(isLoading = true) }
+        try {
+            val (storedResult, liveResult) = coroutineScope {
+                val storedDeferred = async {
+                    gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.SESSION_LIST,
+                        params = CanonicalListParams(
+                            profile = profileName,
+                            scope = "stored",
+                            picker = true,
+                            limit = DEFAULT_PAGE_LIMIT,
+                            query = query,
+                        ),
+                    )
+                }
+                val liveDeferred = async {
+                    runCatching {
+                        gatewaySessionEngine.sendRpc<CanonicalListParams, CanonicalListResult>(
+                            machineId = machineId,
+                            method = GatewayMethods.SESSION_LIST,
+                            params = CanonicalListParams(
+                                profile = profileName,
+                                scope = "live",
+                                picker = true,
+                                query = query,
+                            ),
+                        )
+                    }.getOrDefault(CanonicalListResult(sessions = emptyList(), scope = "live"))
+                }
+                storedDeferred.await() to liveDeferred.await()
+            }
+
+            val now = System.currentTimeMillis()
+            val existingById = sessionSummaryDao
+                .listForProfile(machineId, profileName, includeArchived = true)
+                .associateBy { it.sessionId }
+
+            val storedById = storedResult.sessions
+                .filter { it.effectiveSessionId.isNotBlank() }
+                .associateBy { it.effectiveSessionId }
+            val liveById = liveResult.sessions
+                .filter { it.effectiveSessionId.isNotBlank() }
+                .associateBy { it.effectiveSessionId }
+
+            val orderedIds = LinkedHashSet<String>().apply {
+                addAll(liveById.keys)
+                addAll(storedById.keys)
+            }
+
+            val mergedEntities = orderedIds.map { sid ->
+                mergeRowWithExisting(
+                    machineId = machineId,
+                    profileName = profileName,
+                    storedRow = storedById[sid],
+                    liveRow = liveById[sid],
+                    existing = existingById[sid],
+                    nowEpochMs = now,
+                )
+            }
+
+            if (mergedEntities.isNotEmpty()) {
+                sessionSummaryDao.upsertAll(mergedEntities)
+            }
+            transientState.update {
+                it.copy(
+                    isLoading = false,
+                    nextCursor = storedResult.nextCursor?.takeIf { c -> c.isNotBlank() },
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            transientState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    private fun mergeRowWithExisting(
+        machineId: String,
+        profileName: String,
+        storedRow: CanonicalSessionListRow?,
+        liveRow: CanonicalSessionListRow?,
+        existing: SessionSummaryEntity?,
+        nowEpochMs: Long,
+    ): SessionSummaryEntity {
+        val primary = liveRow ?: storedRow!!
+        val fallback = storedRow ?: liveRow!!
+        val sid = primary.effectiveSessionId
+
+        val resolvedTitle = primary.title.ifBlank { fallback.title }.ifBlank { existing?.title.orEmpty() }
+        val resolvedPreview = primary.preview?.takeIf { it.isNotBlank() }
+            ?: fallback.preview?.takeIf { it.isNotBlank() }
+            ?: existing?.preview.orEmpty()
+        val resolvedLastReply = primary.lastReply?.takeIf { it.isNotBlank() }
+            ?: fallback.lastReply?.takeIf { it.isNotBlank() }
+            ?: existing?.lastReply.orEmpty()
+        val resolvedModel = primary.model?.takeIf { it.isNotBlank() }
+            ?: fallback.model?.takeIf { it.isNotBlank() }
+            ?: existing?.model.orEmpty()
+        val resolvedBranch = primary.gitBranch?.takeIf { it.isNotBlank() }
+            ?: fallback.gitBranch?.takeIf { it.isNotBlank() }
+            ?: existing?.gitBranch
+        val resolvedCwd = primary.cwd?.takeIf { it.isNotBlank() }
+            ?: fallback.cwd?.takeIf { it.isNotBlank() }
+            ?: existing?.cwd
+        val resolvedMsgCount = maxOf(
+            liveRow?.messageCount ?: 0,
+            storedRow?.messageCount ?: 0,
+            existing?.messageCount ?: 0,
+        )
+        val resolvedRunning = (liveRow?.running == true) || (storedRow?.running == true)
+        val resolvedPinned = (liveRow?.pinned == true) ||
+            (storedRow?.pinned == true) ||
+            (existing?.isPinned == true)
+        val resolvedArchived = existing?.isArchived == true
+
+        val activeSeconds = listOfNotNull(
+            liveRow?.lastActiveAt,
+            storedRow?.lastActiveAt,
+            liveRow?.startedAt,
+            storedRow?.startedAt,
+        ).maxOrNull()
+        val resolvedLastActiveMs = activeSeconds?.let { (it * 1_000.0).roundToLong() }
+            ?: existing?.lastActiveAtEpochMs
+            ?: nowEpochMs
+
+        return SessionSummaryEntity(
+            machineId = machineId,
+            profileName = profileName,
+            sessionId = sid,
+            title = resolvedTitle,
+            preview = resolvedPreview,
+            lastReply = resolvedLastReply,
+            model = resolvedModel,
+            gitBranch = resolvedBranch,
+            cwd = resolvedCwd,
+            messageCount = resolvedMsgCount,
+            isRunning = resolvedRunning,
+            isPinned = resolvedPinned,
+            isArchived = resolvedArchived,
+            lastActiveAtEpochMs = resolvedLastActiveMs,
+            updatedAtEpochMs = nowEpochMs,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_PAGE_LIMIT: Int = 50
+    }
+}

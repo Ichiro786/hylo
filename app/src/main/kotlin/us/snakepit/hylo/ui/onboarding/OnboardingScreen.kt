@@ -11,6 +11,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -442,6 +443,7 @@ private fun GatewayEndpointFormCard(
 
             TextButton(
                 onClick = onToggleAdvancedOptions,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
                 modifier = Modifier
                     .defaultMinSize(
                         minWidth = HyloMotion.MinimumTouchTarget,
