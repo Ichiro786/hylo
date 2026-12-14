@@ -1,0 +1,188 @@
+package us.snakepit.hylo
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import us.snakepit.hylo.core.designsystem.color.PaletteSource
+import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
+import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.ui.onboarding.OnboardingScreen
+import us.snakepit.hylo.ui.onboarding.OnboardingViewModel
+import us.snakepit.hylo.ui.shell.OnboardingOverlayRequest
+import us.snakepit.hylo.ui.shell.StudioDeckShell
+import us.snakepit.hylo.ui.shell.StudioDeckViewModel
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+
+    private val _authBounceEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val authBounceEvents: SharedFlow<Unit> = _authBounceEvents.asSharedFlow()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        handleAuthBounceIntent(intent)
+
+        setContent {
+            HyloAppRoot()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthBounceIntent(intent)
+    }
+
+    private fun handleAuthBounceIntent(candidate: Intent?) {
+        if (isAuthCompleteIntent(candidate)) {
+            _authBounceEvents.tryEmit(Unit)
+            // Clear the consumed deep-link data so rotation never replays stale auth bounce state.
+            candidate?.data = null
+        }
+    }
+
+    companion object {
+        const val AUTH_COMPLETE_SCHEME: String = "hylo"
+        const val AUTH_COMPLETE_HOST: String = "auth-complete"
+
+        fun isAuthCompleteIntent(intent: Intent?): Boolean {
+            if (intent == null || intent.action != Intent.ACTION_VIEW) return false
+            val uri = intent.data ?: return false
+            return uri.scheme.equals(AUTH_COMPLETE_SCHEME, ignoreCase = true) &&
+                uri.host.equals(AUTH_COMPLETE_HOST, ignoreCase = true)
+        }
+    }
+}
+
+@Composable
+fun HyloAppRoot(
+    studioDeckViewModel: StudioDeckViewModel = hiltViewModel(),
+) {
+    val deckState by studioDeckViewModel.uiState.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val darkTheme = deckState.resolveDarkTheme(systemDark)
+
+    val onboardingOverlay = deckState.onboardingOverlay
+    val showOnboarding = deckState.isInitialLoadComplete &&
+        (!deckState.hasPairedMachine || onboardingOverlay != null)
+
+    val effectivePaletteSource = if (showOnboarding) {
+        PaletteSource.Signature
+    } else {
+        deckState.resolvedPaletteSource
+    }
+
+    HyloExpressiveTheme(
+        darkTheme = darkTheme,
+        paletteSource = effectivePaletteSource,
+        amoledBlack = deckState.preferences.amoledDark,
+        calmerMotion = deckState.preferences.calmerMotion,
+    ) {
+        when {
+            !deckState.isInitialLoadComplete -> {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        HyloContainedLoadingIndicator(
+                            modifier = Modifier.size(64.dp),
+                            contentDescription = "Loading Hylo workspace",
+                        )
+                    }
+                }
+            }
+
+            showOnboarding -> {
+                val onboardingViewModel: OnboardingViewModel = hiltViewModel()
+                val canReturnToDeck = deckState.hasPairedMachine
+
+                LaunchedEffect(onboardingOverlay?.requestId) {
+                    when (val req = onboardingOverlay) {
+                        is OnboardingOverlayRequest.ReauthMachine -> {
+                            onboardingViewModel.applyOverlayRequest(
+                                requestId = req.requestId,
+                                existingMachine = req.machine,
+                            )
+                        }
+                        is OnboardingOverlayRequest.AddNewMachine -> {
+                            onboardingViewModel.applyOverlayRequest(
+                                requestId = req.requestId,
+                                existingMachine = null,
+                            )
+                        }
+                        null -> {
+                            onboardingViewModel.applyOverlayRequest(
+                                requestId = null,
+                                existingMachine = null,
+                            )
+                        }
+                    }
+                }
+
+                if (canReturnToDeck) {
+                    BackHandler(onBack = studioDeckViewModel::dismissOnboardingOverlay)
+                }
+
+                OnboardingScreen(
+                    viewModel = onboardingViewModel,
+                    onOnboardingComplete = {
+                        studioDeckViewModel.dismissOnboardingOverlay()
+                    },
+                    onNavigateBack = if (canReturnToDeck) {
+                        studioDeckViewModel::dismissOnboardingOverlay
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            else -> {
+                StudioDeckShell(
+                    uiState = deckState,
+                    onSelectDestination = studioDeckViewModel::selectDestination,
+                    onSelectAgentProfile = studioDeckViewModel::selectAgentProfile,
+                    onOpenAgentSwitcher = studioDeckViewModel::openAgentSwitcher,
+                    onDismissAgentSwitcher = studioDeckViewModel::dismissAgentSwitcher,
+                    onOpenAppearanceSheet = studioDeckViewModel::openAppearanceSheet,
+                    onDismissAppearanceSheet = studioDeckViewModel::dismissAppearanceSheet,
+                    onOpenMachineSheet = studioDeckViewModel::openMachineDiagnosticsSheet,
+                    onDismissMachineSheet = studioDeckViewModel::dismissMachineDiagnosticsSheet,
+                    onSelectPrimaryMachine = studioDeckViewModel::switchPrimaryMachine,
+                    onThemeModeChange = studioDeckViewModel::setThemeMode,
+                    onPaletteSourceChange = studioDeckViewModel::setPaletteSource,
+                    onAmoledDarkChange = studioDeckViewModel::setAmoledDark,
+                    onCalmerMotionChange = studioDeckViewModel::setCalmerMotion,
+                    onReconnect = studioDeckViewModel::reconnect,
+                    onRequestReauth = studioDeckViewModel::requestReauth,
+                    onRequestAddMachine = studioDeckViewModel::requestAddMachine,
+                )
+            }
+        }
+    }
+}

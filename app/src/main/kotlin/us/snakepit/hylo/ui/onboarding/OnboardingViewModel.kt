@@ -58,6 +58,18 @@ class OnboardingViewModel @Inject constructor(
     private var activePkceSession: LoopbackPkceSession? = null
     private var activePkceJob: Job? = null
     private var reauthExistingMachine: MachineEntity? = null
+    private var appliedOverlayRequestId: Long? = null
+
+    /**
+     * Applies an explicit overlay request from [us.snakepit.hylo.ui.shell.StudioDeckViewModel]
+     * at most once per [requestId], so Activity recreation (rotation, foldable posture change, or
+     * `hylo://auth-complete` resume) never resets an in-flight PKCE callback listener or typed URL.
+     */
+    fun applyOverlayRequest(requestId: Long?, existingMachine: MachineEntity?) {
+        if (appliedOverlayRequestId == requestId) return
+        appliedOverlayRequestId = requestId
+        configureForMachine(existingMachine)
+    }
 
     fun configureForMachine(existingMachine: MachineEntity?) {
         cancelActivePkceInternal(showNotice = false)

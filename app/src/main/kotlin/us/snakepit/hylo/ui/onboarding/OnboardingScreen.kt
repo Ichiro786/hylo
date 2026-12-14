@@ -6,9 +6,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.net.Uri
 import android.view.WindowManager
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -105,7 +105,7 @@ fun interface NativeAuthTabLauncher {
 
     companion object {
         val ChromeCustomTab: NativeAuthTabLauncher = NativeAuthTabLauncher { context, authorizeUrl ->
-            val uri = Uri.parse(authorizeUrl)
+            val uri = authorizeUrl.toUri()
             val customTabsIntent = CustomTabsIntent.Builder()
                 .setShowTitle(true)
                 .build()
