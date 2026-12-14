@@ -1,0 +1,492 @@
+package us.snakepit.hylo.core.network
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import us.snakepit.hylo.core.protocol.AuthMeResponse
+import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+import us.snakepit.hylo.core.protocol.AuthProvidersResponse
+import us.snakepit.hylo.core.protocol.GatewayStatusResponse
+import us.snakepit.hylo.core.protocol.HyloJson
+import us.snakepit.hylo.core.protocol.NativeTokenRequest
+import us.snakepit.hylo.core.protocol.NativeTokenResponse
+import us.snakepit.hylo.core.protocol.ProfilesListResult
+import us.snakepit.hylo.core.protocol.WsTicketResponse
+import us.snakepit.hylo.core.security.CredentialVault
+import us.snakepit.hylo.core.security.EndpointRejectionReason
+import us.snakepit.hylo.core.security.EndpointSecurityException
+import us.snakepit.hylo.core.security.EndpointSecurityValidator
+import us.snakepit.hylo.core.security.EndpointValidationResult
+import java.io.IOException
+
+sealed interface GatewayNetworkError {
+    val message: String
+
+    data class EndpointRejected(
+        val reason: EndpointRejectionReason,
+        override val message: String,
+    ) : GatewayNetworkError
+
+    data class RedirectRefused(
+        val statusCode: Int,
+        val locationHeader: String?,
+        override val message: String =
+            "Gateway returned HTTP $statusCode redirect; refused to prevent credential leakage.",
+    ) : GatewayNetworkError
+
+    data class DnsFailure(
+        val host: String,
+        override val message: String,
+    ) : GatewayNetworkError
+
+    data class TlsFailure(
+        override val message: String,
+    ) : GatewayNetworkError
+
+    data class Timeout(
+        override val message: String,
+    ) : GatewayNetworkError
+
+    data class Unreachable(
+        override val message: String,
+    ) : GatewayNetworkError
+
+    data class HttpStatus(
+        val statusCode: Int,
+        val detail: String,
+        override val message: String = "Gateway returned HTTP $statusCode: $detail",
+    ) : GatewayNetworkError
+
+    data class SessionExpired(
+        val detail: String,
+        override val message: String = detail.ifBlank { "Session expired. Sign in again." },
+    ) : GatewayNetworkError
+
+    data class MalformedResponse(
+        override val message: String,
+    ) : GatewayNetworkError
+}
+
+class GatewayNetworkException(
+    val error: GatewayNetworkError,
+    cause: Throwable? = null,
+) : IOException(error.message, cause)
+
+data class GatewayHostProbe(
+    val normalizedBaseUrl: String,
+    val status: GatewayStatusResponse,
+    val providers: List<AuthProviderDescriptor>,
+)
+
+/**
+ * Canonical Hermes Gateway Webapp REST client (`D1`, `D7`, `D8`, `D9`, `D10`, `D11`).
+ *
+ * - Enforces [EndpointSecurityValidator] pre-flight before opening any HTTP connection.
+ * - Disables HTTP and SSL redirects (`followRedirects(false)`, `followSslRedirects(false)`) so
+ *   `Authorization: Bearer` headers never leak across redirects.
+ * - Transparently coordinates singleflight `POST /auth/native/refresh` via [TokenRefreshCoordinator]
+ *   on `401` responses and replays the authenticated request once on rotation.
+ */
+class HermesGatewayRestClient(
+    okHttpClient: OkHttpClient,
+    private val credentialVault: CredentialVault,
+    private val endpointSecurityValidator: EndpointSecurityValidator,
+    private val tokenRefreshCoordinator: TokenRefreshCoordinator,
+    private val json: Json = HyloJson,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val httpClient: OkHttpClient = okHttpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    suspend fun probeStatus(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        customHeaders: Map<String, String> = emptyMap(),
+    ): GatewayStatusResponse = executePublicJson(
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = "/api/status",
+        method = "GET",
+        body = null,
+        customHeaders = customHeaders,
+        serializer = GatewayStatusResponse.serializer(),
+    )
+
+    suspend fun listAuthProviders(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        customHeaders: Map<String, String> = emptyMap(),
+    ): AuthProvidersResponse = executePublicJson(
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = "/api/auth/providers",
+        method = "GET",
+        body = null,
+        customHeaders = customHeaders,
+        serializer = AuthProvidersResponse.serializer(),
+    )
+
+    suspend fun probeHost(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        customHeaders: Map<String, String> = emptyMap(),
+    ): GatewayHostProbe = withContext(ioDispatcher) {
+        val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
+        val status = probeStatus(
+            baseUrl = valid.normalizedBaseUrl,
+            allowPrivateCleartext = allowPrivateCleartext,
+            customHeaders = customHeaders,
+        )
+        val providersResponse = listAuthProviders(
+            baseUrl = valid.normalizedBaseUrl,
+            allowPrivateCleartext = allowPrivateCleartext,
+            customHeaders = customHeaders,
+        )
+        GatewayHostProbe(
+            normalizedBaseUrl = valid.normalizedBaseUrl,
+            status = status,
+            providers = providersResponse.providers,
+        )
+    }
+
+    fun buildNativeAuthorizeUrl(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        provider: String,
+        codeChallenge: String,
+        redirectUri: String,
+        state: String,
+    ): String {
+        val valid = try {
+            endpointSecurityValidator.requireValid(baseUrl, allowPrivateCleartext)
+        } catch (securityEx: EndpointSecurityException) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.EndpointRejected(
+                    reason = securityEx.reason,
+                    message = securityEx.message,
+                ),
+                securityEx,
+            )
+        }
+        return "${valid.normalizedBaseUrl}/auth/native/authorize"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("provider", provider)
+            .addQueryParameter("code_challenge", codeChallenge)
+            .addQueryParameter("code_challenge_method", "S256")
+            .addQueryParameter("redirect_uri", redirectUri)
+            .addQueryParameter("state", state)
+            .build()
+            .toString()
+    }
+
+    suspend fun redeemNativeCode(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        code: String,
+        codeVerifier: String,
+        customHeaders: Map<String, String> = emptyMap(),
+    ): NativeTokenResponse {
+        val payload = json.encodeToString(
+            NativeTokenRequest.serializer(),
+            NativeTokenRequest(code = code, codeVerifier = codeVerifier),
+        )
+        return executePublicJson(
+            baseUrl = baseUrl,
+            allowPrivateCleartext = allowPrivateCleartext,
+            path = "/auth/native/token",
+            method = "POST",
+            body = payload.toRequestBody(JSON_MEDIA_TYPE),
+            customHeaders = customHeaders,
+            serializer = NativeTokenResponse.serializer(),
+        )
+    }
+
+    suspend fun fetchAuthMe(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+    ): AuthMeResponse = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = "/api/auth/me",
+        method = "GET",
+        bodyFactory = { null },
+        serializer = AuthMeResponse.serializer(),
+    )
+
+    /**
+     * Stores a candidate Deployment Session Token in [CredentialVault] and validates it against
+     * `GET /api/auth/me` (`D9`). Immediately purges the stored candidate on any non-200 or network failure.
+     */
+    suspend fun verifySessionToken(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        sessionToken: String,
+    ): AuthMeResponse = withContext(ioDispatcher) {
+        val trimmed = sessionToken.trim()
+        if (trimmed.isEmpty()) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.HttpStatus(
+                    statusCode = 401,
+                    detail = "Session token must not be blank.",
+                ),
+            )
+        }
+        val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
+        credentialVault.saveSessionToken(machineId = machineId, sessionToken = trimmed)
+        val customHeaders = credentialVault.getCredentials(machineId)?.customHeaders.orEmpty()
+        try {
+            executeRawJsonCall(
+                endpoint = valid,
+                path = "/api/auth/me",
+                method = "GET",
+                body = null,
+                bearerToken = trimmed,
+                customHeaders = customHeaders,
+                serializer = AuthMeResponse.serializer(),
+            )
+        } catch (cancelled: CancellationException) {
+            credentialVault.clearAuthTokens(machineId)
+            throw cancelled
+        } catch (failure: Throwable) {
+            credentialVault.clearAuthTokens(machineId)
+            if (failure is GatewayNetworkException) throw failure
+            throw GatewayNetworkException(mapThrowableToNetworkError(failure, valid.host), failure)
+        }
+    }
+
+    suspend fun mintWsTicket(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+    ): WsTicketResponse = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = "/api/auth/ws-ticket",
+        method = "POST",
+        bodyFactory = { EMPTY_REQUEST_BODY },
+        serializer = WsTicketResponse.serializer(),
+    )
+
+    suspend fun listProfiles(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+    ): ProfilesListResult = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = "/api/profiles",
+        method = "GET",
+        bodyFactory = { null },
+        serializer = ProfilesListResult.serializer(),
+    )
+
+    private suspend fun validatePreFlight(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+    ): EndpointValidationResult.Valid = withContext(ioDispatcher) {
+        try {
+            endpointSecurityValidator.requireValid(baseUrl, allowPrivateCleartext)
+        } catch (securityEx: EndpointSecurityException) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.EndpointRejected(
+                    reason = securityEx.reason,
+                    message = securityEx.message,
+                ),
+                securityEx,
+            )
+        }
+    }
+
+    private suspend fun <T> executePublicJson(
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        path: String,
+        method: String,
+        body: RequestBody?,
+        customHeaders: Map<String, String>,
+        serializer: KSerializer<T>,
+    ): T = withContext(ioDispatcher) {
+        val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
+        executeRawJsonCall(
+            endpoint = valid,
+            path = path,
+            method = method,
+            body = body,
+            bearerToken = null,
+            customHeaders = customHeaders,
+            serializer = serializer,
+        )
+    }
+
+    private suspend fun <T> executeAuthenticatedJson(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        path: String,
+        method: String,
+        bodyFactory: () -> RequestBody?,
+        serializer: KSerializer<T>,
+    ): T = withContext(ioDispatcher) {
+        val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
+        val initialCredentials = credentialVault.getCredentials(machineId)
+        val initialBearer = initialCredentials?.bearerToken
+        val initialAccessToken = initialCredentials?.accessToken
+        val initialHeaders = initialCredentials?.customHeaders.orEmpty()
+
+        try {
+            executeRawJsonCall(
+                endpoint = valid,
+                path = path,
+                method = method,
+                body = bodyFactory(),
+                bearerToken = initialBearer,
+                customHeaders = initialHeaders,
+                serializer = serializer,
+            )
+        } catch (firstError: GatewayNetworkException) {
+            val httpErr = firstError.error as? GatewayNetworkError.HttpStatus
+            if (httpErr == null || httpErr.statusCode != 401) {
+                throw firstError
+            }
+
+            val refreshOutcome = tokenRefreshCoordinator.refresh(
+                machineId = machineId,
+                baseUrl = valid.normalizedBaseUrl,
+                allowPrivateCleartext = allowPrivateCleartext,
+                failedAccessToken = initialAccessToken,
+            )
+
+            when (refreshOutcome) {
+                is AuthRefreshOutcome.Refreshed -> {
+                    val refreshedHeaders = credentialVault.getCredentials(machineId)?.customHeaders ?: initialHeaders
+                    try {
+                        executeRawJsonCall(
+                            endpoint = valid,
+                            path = path,
+                            method = method,
+                            body = bodyFactory(),
+                            bearerToken = refreshOutcome.accessToken,
+                            customHeaders = refreshedHeaders,
+                            serializer = serializer,
+                        )
+                    } catch (replayError: GatewayNetworkException) {
+                        val replayHttp = replayError.error as? GatewayNetworkError.HttpStatus
+                        if (replayHttp != null && replayHttp.statusCode == 401) {
+                            val expired = tokenRefreshCoordinator.markSessionExpired(
+                                machineId = machineId,
+                                detail = "Gateway rejected credentials after refresh. Sign in again.",
+                            )
+                            throw GatewayNetworkException(
+                                GatewayNetworkError.SessionExpired(detail = expired.detail),
+                                replayError,
+                            )
+                        }
+                        throw replayError
+                    }
+                }
+
+                is AuthRefreshOutcome.SessionExpired -> {
+                    throw GatewayNetworkException(
+                        GatewayNetworkError.SessionExpired(detail = refreshOutcome.detail),
+                        firstError,
+                    )
+                }
+
+                is AuthRefreshOutcome.TransientFailure -> {
+                    throw GatewayNetworkException(refreshOutcome.error, firstError)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> executeRawJsonCall(
+        endpoint: EndpointValidationResult.Valid,
+        path: String,
+        method: String,
+        body: RequestBody?,
+        bearerToken: String?,
+        customHeaders: Map<String, String>,
+        serializer: KSerializer<T>,
+    ): T {
+        val requestBuilder = Request.Builder()
+            .url("${endpoint.normalizedBaseUrl}$path")
+            .header("Accept", "application/json")
+            .applyCustomHeaders(customHeaders, allowAuthorization = false)
+
+        if (!bearerToken.isNullOrEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $bearerToken")
+        }
+        requestBuilder.method(method, body)
+
+        val response = try {
+            httpClient.newCall(requestBuilder.build()).awaitResponse()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (throwable: Throwable) {
+            throw GatewayNetworkException(mapThrowableToNetworkError(throwable, endpoint.host), throwable)
+        }
+
+        response.use { resp ->
+            val rawBody = try {
+                resp.body?.string().orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (readEx: Throwable) {
+                throw GatewayNetworkException(mapThrowableToNetworkError(readEx, endpoint.host), readEx)
+            }
+
+            if (resp.code in 300..399) {
+                throw GatewayNetworkException(
+                    GatewayNetworkError.RedirectRefused(
+                        statusCode = resp.code,
+                        locationHeader = resp.header("Location"),
+                    ),
+                )
+            }
+
+            if (resp.code !in 200..299) {
+                val detail = extractErrorDetail(rawBody, resp.code, json)
+                throw GatewayNetworkException(
+                    GatewayNetworkError.HttpStatus(
+                        statusCode = resp.code,
+                        detail = detail,
+                    ),
+                )
+            }
+
+            try {
+                return json.decodeFromString(serializer, rawBody)
+            } catch (serializationEx: SerializationException) {
+                throw GatewayNetworkException(
+                    GatewayNetworkError.MalformedResponse(
+                        message = "Malformed JSON response from '${endpoint.host}$path'.",
+                    ),
+                    serializationEx,
+                )
+            }
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val EMPTY_REQUEST_BODY: RequestBody = ByteArray(0).toRequestBody(null)
+    }
+}
