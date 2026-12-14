@@ -446,6 +446,7 @@ data class SessionMutateParams(
     val operation: String,
     val payload: JsonObject,
     @SerialName("expected_generation") val expectedGeneration: Long? = null,
+    val profile: String? = null,
 )
 
 @Serializable
@@ -453,6 +454,17 @@ data class SessionMutateResult(
     @SerialName("session_id") val sessionId: String = "",
     val operation: String = "",
     val revision: Long? = null,
+    @SerialName("execution_generation") val executionGeneration: Long? = null,
+    val status: String? = null,
+    val model: String? = null,
+    val provider: String? = null,
+    @SerialName("confirm_required") val confirmRequired: Boolean? = null,
+    val confirm: String? = null,
+    @SerialName("confirm_message") val confirmMessage: String? = null,
+    @SerialName("target_model") val targetModel: String? = null,
+    @SerialName("target_provider") val targetProvider: String? = null,
+    val warning: String? = null,
+    val note: String? = null,
 )
 
 @Serializable

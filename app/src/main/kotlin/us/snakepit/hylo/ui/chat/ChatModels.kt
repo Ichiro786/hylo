@@ -323,6 +323,7 @@ data class PendingModelSwitchConfirmation(
     val modelId: String,
     val providerSlug: String?,
     val message: String,
+    val confirmToken: String? = null,
 )
 
 /**

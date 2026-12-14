@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
@@ -54,8 +55,6 @@ import us.snakepit.hylo.core.protocol.CanonicalSessionRef
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.CanonicalSubmitParams
 import us.snakepit.hylo.core.protocol.ClarifyResult
-import us.snakepit.hylo.core.protocol.ConfigSetParams
-import us.snakepit.hylo.core.protocol.ConfigSetResult
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
 import us.snakepit.hylo.core.protocol.GatewayMethods
@@ -73,6 +72,8 @@ import us.snakepit.hylo.core.protocol.PromptSteerQueuedParams
 import us.snakepit.hylo.core.protocol.PromptSubmitResult
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionInterruptParams
+import us.snakepit.hylo.core.protocol.SessionMutateParams
+import us.snakepit.hylo.core.protocol.SessionMutateResult
 import us.snakepit.hylo.core.protocol.SessionSteerParams
 import us.snakepit.hylo.core.protocol.SessionSteerResult
 import us.snakepit.hylo.core.protocol.SessionUndoParams
@@ -107,6 +108,7 @@ private data class ActiveThreadWorkingState(
     val nextTranscriptCursor: String? = null,
     val isRunning: Boolean = false,
     val authorityEpoch: Long = 0L,
+    val sessionRevision: Long = 0L,
     val executionGeneration: Long = 0L,
     val queueHeld: Boolean? = null,
     val pendingAdmissions: List<CanonicalPendingAdmission> = emptyList(),
@@ -410,6 +412,7 @@ class ChatThreadViewModel internal constructor(
             nextTranscriptCursor = null,
             isRunning = snapshot.running,
             authorityEpoch = snapshot.authorityEpoch,
+            sessionRevision = snapshot.revision,
             executionGeneration = snapshot.executionGeneration,
             queueHeld = snapshot.queueHeld,
             pendingAdmissions = snapshot.pending,
@@ -423,6 +426,7 @@ class ChatThreadViewModel internal constructor(
                 contextMaxTokens = snapshot.info.contextLength,
                 model = snapshot.info.model.orEmpty(),
             ),
+            activeProviderSlug = snapshot.info.provider.orEmpty(),
         )
     }
 
@@ -1274,6 +1278,7 @@ class ChatThreadViewModel internal constructor(
             val resolvedStoredId = snapshot.storedSessionId.ifBlank { resolvedRuntimeId }
             val resolvedTitle = snapshot.info.title?.takeIf { it.isNotBlank() } ?: cur.sessionTitle
             val resolvedModel = snapshot.info.model?.takeIf { it.isNotBlank() } ?: cur.modelLabel
+            val resolvedProvider = snapshot.info.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderSlug
             val resolvedUsage = snapshot.info.usage?.toContextUsageSummary(
                 contextLengthOverride = snapshot.info.contextLength,
                 modelOverride = resolvedModel,
@@ -1287,8 +1292,10 @@ class ChatThreadViewModel internal constructor(
                 storedSessionId = resolvedStoredId,
                 sessionTitle = resolvedTitle,
                 modelLabel = resolvedModel,
+                activeProviderSlug = resolvedProvider,
                 isRunning = snapshot.running,
                 authorityEpoch = snapshot.authorityEpoch,
+                sessionRevision = snapshot.revision,
                 executionGeneration = snapshot.executionGeneration,
                 queueHeld = snapshot.queueHeld,
                 pendingAdmissions = snapshot.pending,
@@ -1653,6 +1660,94 @@ class ChatThreadViewModel internal constructor(
                 )
             }
 
+            is GatewayEvent.Unknown -> {
+                reduceUnknownSessionEvent(state, event)
+            }
+
+            else -> state
+        }
+    }
+
+    private fun reduceUnknownSessionEvent(
+        state: ActiveThreadWorkingState,
+        event: GatewayEvent.Unknown,
+    ): ActiveThreadWorkingState {
+        val obj = event.rawPayload as? JsonObject ?: return state
+        val nextRev = (obj["revision"] as? JsonPrimitive)?.longOrNull ?: state.sessionRevision
+        val nextGen = (obj["execution_generation"] as? JsonPrimitive)?.longOrNull ?: state.executionGeneration
+        return when (event.name) {
+            "session.updated" -> {
+                val status = (obj["status"] as? JsonPrimitive)?.contentOrNull
+                val model = (obj["model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val provider = (obj["provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                when (status) {
+                    "confirmation_required" -> {
+                        val confirmToken = (obj["confirm"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val targetModel = (obj["target_model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: ((obj["payload"] as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull
+                            ?: state.modelLabel
+                        val targetProvider = (obj["target_provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: ((obj["payload"] as? JsonObject)?.get("provider") as? JsonPrimitive)?.contentOrNull
+                        val promptMsg = (obj["confirm_message"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: "Switch this chat to $targetModel?"
+                        val committedModel = (obj["committed_model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: state.modelLabel
+                        val committedProvider = (obj["committed_provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: state.activeProviderSlug
+                        state.copy(
+                            sessionRevision = nextRev,
+                            executionGeneration = nextGen,
+                            modelLabel = committedModel,
+                            activeProviderSlug = committedProvider,
+                            usageSummary = state.usageSummary.copy(model = committedModel),
+                            pendingExpensiveModelConfirmation = PendingModelSwitchConfirmation(
+                                modelId = targetModel,
+                                providerSlug = targetProvider,
+                                message = promptMsg,
+                                confirmToken = confirmToken,
+                            ),
+                        )
+                    }
+
+                    "refused" -> {
+                        val reason = (obj["reason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val revertedModel = model ?: state.modelLabel
+                        state.copy(
+                            sessionRevision = nextRev,
+                            executionGeneration = nextGen,
+                            modelLabel = revertedModel,
+                            activeProviderSlug = provider ?: state.activeProviderSlug,
+                            usageSummary = state.usageSummary.copy(model = revertedModel),
+                            statusNotice = reason?.let { "Model switch refused: $it" } ?: state.statusNotice,
+                        )
+                    }
+
+                    else -> {
+                        val nextModel = model ?: state.modelLabel
+                        state.copy(
+                            sessionRevision = nextRev,
+                            executionGeneration = nextGen,
+                            modelLabel = nextModel,
+                            activeProviderSlug = provider ?: state.activeProviderSlug,
+                            usageSummary = state.usageSummary.copy(model = nextModel),
+                        )
+                    }
+                }
+            }
+
+            "session.info" -> {
+                val model = (obj["model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val provider = (obj["provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val nextModel = model ?: state.modelLabel
+                state.copy(
+                    sessionRevision = nextRev,
+                    executionGeneration = nextGen,
+                    modelLabel = nextModel,
+                    activeProviderSlug = provider ?: state.activeProviderSlug,
+                    usageSummary = state.usageSummary.copy(model = nextModel),
+                )
+            }
+
             else -> state
         }
     }
@@ -1764,14 +1859,14 @@ class ChatThreadViewModel internal constructor(
     }
 
     /**
-     * Switches the model for the **current chat session only** via `config.set(key = "model",
-     * value = "... --session")`, leaving the owning profile's default model untouched so every
-     * future new chat under that profile still starts with its default model.
+     * Switches the model for the **current chat session only** via canonical revision-fenced
+     * `session.mutate(operation = "model")`, leaving the owning profile's default model untouched
+     * so every future new chat under that profile still starts with its default model.
      */
     fun selectSessionModel(
         modelId: String,
         providerSlug: String? = null,
-        confirmExpensive: Boolean = false,
+        confirmToken: String? = null,
     ) {
         val trimmedModel = modelId.trim()
         if (trimmedModel.isEmpty()) return
@@ -1779,9 +1874,10 @@ class ChatThreadViewModel internal constructor(
         val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
         val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
         val profileName = cur.profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
-        val commandValue = buildSessionModelSwitchValue(
+        val payload = buildModelMutationPayload(
             modelId = trimmedModel,
             providerSlug = providerSlug,
+            confirmToken = confirmToken,
         )
 
         viewModelScope.launch {
@@ -1789,54 +1885,60 @@ class ChatThreadViewModel internal constructor(
                 it.copy(
                     isSwitchingModel = true,
                     pendingExpensiveModelConfirmation = null,
+                    statusNotice = null,
                 )
             }
             try {
-                val res = gatewaySessionEngine.sendRpc<ConfigSetParams, ConfigSetResult>(
+                val res = sendModelMutationWithConflictRetry(
                     machineId = machineId,
-                    method = GatewayMethods.CONFIG_SET,
-                    params = ConfigSetParams(
-                        key = "model",
-                        value = commandValue,
-                        sessionId = sid,
-                        profile = profileName,
-                        confirmExpensiveModel = if (confirmExpensive) true else null,
-                    ),
+                    profileName = profileName,
+                    sessionId = sid,
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = payload,
                 )
-                if (res.confirmRequired == true) {
+                if (res.status == "confirmation_required" || res.confirmRequired == true) {
+                    val targetModel = res.targetModel?.takeIf { it.isNotBlank() } ?: trimmedModel
+                    val targetProvider = res.targetProvider?.takeIf { it.isNotBlank() } ?: providerSlug
                     val promptMsg = res.confirmMessage?.takeIf { it.isNotBlank() }
                         ?: res.warning?.takeIf { it.isNotBlank() }
-                        ?: "Switch this chat to $trimmedModel?"
+                        ?: "Switch this chat to $targetModel?"
                     workingState.update { state ->
                         if (state.activeSessionId != sid) return@update state
                         state.copy(
+                            sessionRevision = res.revision ?: state.sessionRevision,
+                            executionGeneration = res.executionGeneration ?: state.executionGeneration,
                             isSwitchingModel = false,
                             pendingExpensiveModelConfirmation = PendingModelSwitchConfirmation(
-                                modelId = trimmedModel,
-                                providerSlug = providerSlug,
+                                modelId = targetModel,
+                                providerSlug = targetProvider,
                                 message = promptMsg,
+                                confirmToken = res.confirm?.takeIf { it.isNotBlank() },
                             ),
                         )
                     }
                     return@launch
                 }
 
-                val resolvedModel = (res.value as? JsonPrimitive)?.contentOrNull
-                    ?.takeIf { it.isNotBlank() }
-                    ?: trimmedModel
+                val resolvedModel = res.model?.takeIf { it.isNotBlank() } ?: trimmedModel
+                val resolvedProvider = res.provider?.takeIf { it.isNotBlank() }
+                    ?: providerSlug?.takeIf { it.isNotBlank() }
                 val notice = when {
                     !res.warning.isNullOrBlank() -> res.warning
-                    res.deferred == true -> "Model set to $resolvedModel for the next turn."
+                    !res.note.isNullOrBlank() -> res.note
+                    res.status == "deferred" -> "Model set to $resolvedModel for the next turn."
                     else -> null
                 }
                 workingState.update { state ->
                     if (state.activeSessionId != sid) return@update state
                     state.copy(
+                        sessionRevision = res.revision ?: state.sessionRevision,
+                        executionGeneration = res.executionGeneration ?: state.executionGeneration,
                         modelLabel = resolvedModel,
-                        activeProviderSlug = providerSlug?.takeIf { it.isNotBlank() } ?: state.activeProviderSlug,
+                        activeProviderSlug = resolvedProvider ?: state.activeProviderSlug,
                         usageSummary = state.usageSummary.copy(model = resolvedModel),
                         isSwitchingModel = false,
-                        statusNotice = notice ?: state.statusNotice,
+                        statusNotice = notice,
                     )
                 }
                 val storedSid = cur.storedSessionId?.takeIf { it.isNotBlank() } ?: sid
@@ -1860,12 +1962,72 @@ class ChatThreadViewModel internal constructor(
         }
     }
 
+    private suspend fun sendModelMutationWithConflictRetry(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        initialRevision: Long,
+        initialGeneration: Long,
+        payload: JsonObject,
+    ): SessionMutateResult {
+        suspend fun sendOnce(expectedRevision: Long, expectedGeneration: Long): SessionMutateResult =
+            gatewaySessionEngine.sendRpc(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_MUTATE,
+                params = SessionMutateParams(
+                    sessionId = sessionId,
+                    requestId = submissionIdProvider(),
+                    expectedRevision = expectedRevision,
+                    operation = "model",
+                    payload = payload,
+                    expectedGeneration = expectedGeneration,
+                    profile = profileName,
+                ),
+            )
+
+        return try {
+            sendOnce(initialRevision, initialGeneration)
+        } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+            val errorData = rpcEx.rpcError.data as? JsonObject
+            val reason = (errorData?.get("reason") as? JsonPrimitive)?.contentOrNull
+                ?: rpcEx.rpcError.message
+            if (reason != "revision_conflict" && reason != "stale_generation") {
+                throw rpcEx
+            }
+            var freshRevision = (errorData?.get("revision") as? JsonPrimitive)?.longOrNull
+            var freshGeneration = (errorData?.get("execution_generation") as? JsonPrimitive)?.longOrNull
+            if (freshRevision == null || freshGeneration == null) {
+                val snapshot = gatewaySessionEngine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_RESUME,
+                    params = CanonicalResumeParams(
+                        sessionId = sessionId,
+                        profile = profileName,
+                        omitMessages = true,
+                    ),
+                )
+                applySnapshotMetadata(snapshot)
+                freshRevision = snapshot.revision
+                freshGeneration = snapshot.executionGeneration
+            } else {
+                workingState.update { state ->
+                    if (state.activeSessionId != sessionId) return@update state
+                    state.copy(
+                        sessionRevision = freshRevision,
+                        executionGeneration = freshGeneration,
+                    )
+                }
+            }
+            sendOnce(freshRevision, freshGeneration)
+        }
+    }
+
     fun confirmPendingExpensiveModelSwitch() {
         val pending = workingState.value.pendingExpensiveModelConfirmation ?: return
         selectSessionModel(
             modelId = pending.modelId,
             providerSlug = pending.providerSlug,
-            confirmExpensive = true,
+            confirmToken = pending.confirmToken,
         )
     }
 
@@ -1878,24 +2040,24 @@ class ChatThreadViewModel internal constructor(
         const val MAX_DRAFT_ATTACHMENTS: Int = 4
 
         /**
-         * Formats the `config.set(key = "model")` value with `--session` so Hermes scopes the
-         * switch strictly to the active chat without overwriting the profile's default model.
+         * Builds the canonical `session.mutate(operation = "model")` payload. Every entry must be
+         * a non-empty string per Hermes's `ModelPick` validator (`persistence/authority/runtime.py`).
          */
-        fun buildSessionModelSwitchValue(
+        fun buildModelMutationPayload(
             modelId: String,
             providerSlug: String? = null,
-        ): String {
-            val cleanModel = modelId.trim()
-            val cleanProvider = providerSlug?.trim().orEmpty()
-            return buildString {
-                append(cleanModel)
-                if (cleanProvider.isNotEmpty()) {
-                    append(" --provider ")
-                    append(cleanProvider)
+            confirmToken: String? = null,
+        ): JsonObject = JsonObject(
+            buildMap {
+                put("model", JsonPrimitive(modelId.trim()))
+                providerSlug?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put("provider", JsonPrimitive(it))
                 }
-                append(" --session")
-            }
-        }
+                confirmToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put("confirm", JsonPrimitive(it))
+                }
+            },
+        )
 
         /** Rebuilds composer entries for attachments that were already uploaded. */
         fun restoredDraftAttachments(attachments: List<CanonicalAttachment>): List<DraftImageAttachment> =

@@ -358,10 +358,28 @@ class Wave2ChatAndCardsTest {
                         )
                     }
                     GatewayMethods.CONFIG_SET -> {
-                        val rawValue = frame["params"]?.jsonObject?.get("value")?.jsonPrimitive?.content.orEmpty()
-                        val modelToken = rawValue.substringBefore(" --").trim()
+                        val key = frame["params"]?.jsonObject?.get("key")?.jsonPrimitive?.content.orEmpty()
+                        if (key == "model") {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","error":{"code":4001,"message":"use_session_mutation_model","data":{"reason":"use_session_mutation_model"}}}""",
+                            )
+                        } else {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"key":"$key","value":"ok"}}""",
+                            )
+                        }
+                    }
+                    GatewayMethods.SESSION_MUTATE -> {
+                        val params = frame["params"]?.jsonObject
+                        val sid = params?.get("session_id")?.jsonPrimitive?.content.orEmpty()
+                        val op = params?.get("operation")?.jsonPrimitive?.content.orEmpty()
+                        val expectedRev = params?.get("expected_revision")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                        val expectedGen = params?.get("expected_generation")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                        val payload = params?.get("payload")?.jsonObject
+                        val model = payload?.get("model")?.jsonPrimitive?.content.orEmpty()
+                        val provider = payload?.get("provider")?.jsonPrimitive?.content.orEmpty()
                         webSocket.send(
-                            """{"jsonrpc":"2.0","id":"$id","result":{"key":"model","value":"$modelToken","scope":"session","deferred":false}}""",
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"$op","revision":${expectedRev + 1},"execution_generation":${expectedGen + 1},"model":"$model","provider":"$provider"}}""",
                         )
                     }
                 }
@@ -1450,18 +1468,27 @@ class Wave2ChatAndCardsTest {
             chatThreadVm.uiState.value.modelLabel == "google/gemini-3-pro"
         }
 
-        val configSetRpc = receivedRpcFrames.lastOrNull {
-            it["method"]?.jsonPrimitive?.content == GatewayMethods.CONFIG_SET
-        }
-        assertNotNull("Expected config.set JSON-RPC call", configSetRpc)
-        val configParams = configSetRpc!!["params"]!!.jsonObject
-        assertEquals("model", configParams["key"]?.jsonPrimitive?.content)
-        assertEquals("sess-new-gui-1", configParams["session_id"]?.jsonPrimitive?.content)
-        assertEquals("coder", configParams["profile"]?.jsonPrimitive?.content)
-        assertEquals(
-            "google/gemini-3-pro --provider openrouter --session",
-            configParams["value"]?.jsonPrimitive?.content,
+        assertTrue(
+            "Canonical gateway refuses config.set(key='model'); must never call config.set",
+            receivedRpcFrames.none { it["method"]?.jsonPrimitive?.content == GatewayMethods.CONFIG_SET },
         )
+        val mutateRpc = receivedRpcFrames.lastOrNull {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE
+        }
+        assertNotNull("Expected canonical session.mutate JSON-RPC call", mutateRpc)
+        val mutateParams = mutateRpc!!["params"]!!.jsonObject
+        assertEquals("sess-new-gui-1", mutateParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals("model", mutateParams["operation"]?.jsonPrimitive?.content)
+        assertEquals("1", mutateParams["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("1", mutateParams["expected_generation"]?.jsonPrimitive?.content)
+        assertEquals("coder", mutateParams["profile"]?.jsonPrimitive?.content)
+        assertTrue(
+            "session.mutate must carry a non-blank request_id",
+            !mutateParams["request_id"]?.jsonPrimitive?.content.isNullOrBlank(),
+        )
+        val mutatePayload = mutateParams["payload"]!!.jsonObject
+        assertEquals("google/gemini-3-pro", mutatePayload["model"]?.jsonPrimitive?.content)
+        assertEquals("openrouter", mutatePayload["provider"]?.jsonPrimitive?.content)
 
         // Starting another new chat MUST NOT pass any model/provider override -> inherits profile default
         composeTestRule.onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON).performClick()
@@ -1481,5 +1508,86 @@ class Wave2ChatAndCardsTest {
             "New chats must inherit the profile default model without sending a model override",
             latestCreateParams["model"] == null && latestCreateParams["provider"] == null,
         )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun activeChat_modelMutationRetriesRevisionConflictAndHandlesConfirmToken() {
+        runBlocking { seedPairedMachine() }
+        val mutateAttempt = AtomicInteger(0)
+        customRpcHandlerRef.set { webSocket, frame ->
+            if (frame["method"]?.jsonPrimitive?.content != GatewayMethods.SESSION_MUTATE) {
+                return@set false
+            }
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject ?: return@set false
+            val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+            val payload = params["payload"]?.jsonObject
+            val confirm = payload?.get("confirm")?.jsonPrimitive?.content
+            when (mutateAttempt.incrementAndGet()) {
+                1 -> {
+                    // Simulate stale revision; Hermes returns fresh fences on error.data
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","error":{"code":4001,"message":"revision_conflict","data":{"reason":"revision_conflict","revision":5,"execution_generation":3}}}""",
+                    )
+                }
+
+                2 -> {
+                    // Automatic retry with fresh fences hits selection guard -> returns bound confirm token
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"model","status":"confirmation_required","confirm_required":true,"confirm":"tok-sha256-abc","target_model":"google/gemini-3-pro","target_provider":"openrouter","confirm_message":"Confirm switching to google/gemini-3-pro"}}""",
+                    )
+                }
+
+                else -> {
+                    assertEquals("tok-sha256-abc", confirm)
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"model","revision":6,"execution_generation":4,"model":"google/gemini-3-pro","provider":"openrouter"}}""",
+                    )
+                }
+            }
+            true
+        }
+
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("new chat opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        chatThreadVm.selectSessionModel(modelId = "google/gemini-3-pro", providerSlug = "openrouter")
+
+        awaitCondition("confirmation prompt surfaced after automatic revision_conflict retry") {
+            chatThreadVm.uiState.value.pendingExpensiveModelConfirmation?.confirmToken == "tok-sha256-abc"
+        }
+
+        chatThreadVm.confirmPendingExpensiveModelSwitch()
+
+        awaitCondition("model committed after confirming bound token") {
+            chatThreadVm.uiState.value.modelLabel == "google/gemini-3-pro" &&
+                chatThreadVm.uiState.value.pendingExpensiveModelConfirmation == null
+        }
+
+        val mutateCalls = receivedRpcFrames.filter {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE
+        }
+        assertEquals(3, mutateCalls.size)
+        val firstParams = mutateCalls[0]["params"]!!.jsonObject
+        val retryParams = mutateCalls[1]["params"]!!.jsonObject
+        val confirmParams = mutateCalls[2]["params"]!!.jsonObject
+        assertEquals("1", firstParams["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("5", retryParams["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("3", retryParams["expected_generation"]?.jsonPrimitive?.content)
+        assertTrue(
+            "Conflict retry must mint a fresh request_id",
+            firstParams["request_id"]?.jsonPrimitive?.content != retryParams["request_id"]?.jsonPrimitive?.content,
+        )
+        assertEquals("5", confirmParams["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("3", confirmParams["expected_generation"]?.jsonPrimitive?.content)
+        assertEquals("tok-sha256-abc", confirmParams["payload"]!!.jsonObject["confirm"]?.jsonPrimitive?.content)
     }
 }
