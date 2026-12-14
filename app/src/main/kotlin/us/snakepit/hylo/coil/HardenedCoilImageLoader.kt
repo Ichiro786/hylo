@@ -2,6 +2,7 @@ package us.snakepit.hylo.coil
 
 import coil3.ImageLoader
 import coil3.PlatformContext
+import coil3.serviceLoaderEnabled
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -56,5 +57,8 @@ object HardenedCoilImageLoader {
                 ),
             )
         }
+        // Only the fetcher above may load images: no service-loaded default fetcher (which would
+        // build its own bare OkHttp client outside the cleartext enforcement) can take over.
+        .serviceLoaderEnabled(enable = false)
         .build()
 }

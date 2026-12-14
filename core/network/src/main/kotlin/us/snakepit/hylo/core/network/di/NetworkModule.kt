@@ -15,6 +15,7 @@ import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
 import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
+import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import java.util.concurrent.TimeUnit
@@ -90,6 +91,7 @@ object NetworkModule {
         machineDao: MachineDao,
         agentProfileDao: AgentProfileDao,
         @GatewayEngineScope scope: CoroutineScope,
+        @HyloAppVersion appVersion: String,
     ): GatewaySessionEngine = GatewaySessionEngine(
         okHttpClient = okHttpClient,
         restClient = restClient,
@@ -99,5 +101,12 @@ object NetworkModule {
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
         scope = scope,
+        // The handshake announces the same client identity (name, kind, version) as `session.create`.
+        clientIdentity = CanonicalClientIdentity.hylo(version = appVersion),
     )
 }
+
+/** The installed Hylo version (`BuildConfig.VERSION_NAME`), bound by `:app`. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class HyloAppVersion

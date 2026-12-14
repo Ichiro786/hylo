@@ -39,6 +39,7 @@ import us.snakepit.hylo.core.genui.parser.GenUiDirectiveParser
 import us.snakepit.hylo.core.genui.parser.MessageSegment
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.genui.state.LivingBoardOccurrence
 import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
@@ -279,6 +280,19 @@ class ChatThreadViewModel internal constructor(
     )
 
     init {
+        // Living Board ownership follows transcript order, never LazyColumn composition order
+        // (`W2-D7`): an older page prepended after a later tag composed must still take ownership.
+        viewModelScope.launch {
+            workingState
+                .map { state -> state.activeSessionId to collectBoardOccurrences(state.timeline) }
+                .distinctUntilChanged()
+                .collect { (sessionId, occurrences) ->
+                    if (!sessionId.isNullOrBlank()) {
+                        genUiLivingBoardRegistry.syncOrderedOccurrences(sessionId, occurrences)
+                    }
+                }
+        }
+
         // Apply live streaming events for the currently open session.
         viewModelScope.launch {
             gatewaySessionEngine.events.collect { envelope ->
@@ -867,7 +881,16 @@ class ChatThreadViewModel internal constructor(
         val profileName = cur.profileName
         if (machineId.isBlank()) return
 
-        for (uri in uris) {
+        // The draft holds at most MAX_DRAFT_ATTACHMENTS images across every pick, not per pick.
+        val remainingSlots = (MAX_DRAFT_ATTACHMENTS - cur.draftAttachments.size).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            workingState.update {
+                it.copy(statusNotice = "A prompt can carry at most $MAX_DRAFT_ATTACHMENTS images")
+            }
+            return
+        }
+
+        for (uri in uris.take(remainingSlots)) {
             val localId = "att_${syntheticIdCounter.incrementAndGet()}"
             val placeholder = DraftImageAttachment(
                 localId = localId,
@@ -1022,14 +1045,13 @@ class ChatThreadViewModel internal constructor(
         if (!inFlightSubmissionIds.add(entity.submissionId)) {
             return
         }
+        val decodedAttachments = runCatching {
+            HyloJson.decodeFromString(
+                ListSerializer(CanonicalAttachment.serializer()),
+                entity.attachmentPathsJson,
+            )
+        }.getOrDefault(emptyList())
         try {
-            val decodedAttachments = runCatching {
-                HyloJson.decodeFromString(
-                    ListSerializer(CanonicalAttachment.serializer()),
-                    entity.attachmentPathsJson,
-                )
-            }.getOrDefault(emptyList())
-
             val result = gatewaySessionEngine.sendRpc<CanonicalSubmitParams, PromptSubmitResult>(
                 machineId = entity.machineId,
                 method = GatewayMethods.PROMPT_SUBMIT,
@@ -1106,23 +1128,38 @@ class ChatThreadViewModel internal constructor(
             throw cancelled
         } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
             // Definitive non-admission from server (`W2-D5`): clear outbox row and restore draft!
+            // The flush runs for every pending row on the machine, whichever session is open, so the
+            // text and attachments go back to the failed row's own session draft whether or not that
+            // session is the open one. A row deleted without this would silently lose the prompt.
             pendingSubmissionDao.markFailedNonAdmitted(entity.submissionId)
             pendingSubmissionDao.deleteById(entity.submissionId)
+            val draftKey = SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)
+            val isOpenSession = workingState.value.let {
+                it.machineId == entity.machineId && it.activeSessionId == entity.sessionId
+            }
             workingState.update { state ->
-                if (state.machineId == entity.machineId && state.activeSessionId == entity.sessionId) {
-                    val restoredDraft = if (state.draftText.isBlank()) {
-                        entity.text
-                    } else {
-                        "${entity.text}\n${state.draftText}"
-                    }
-                    draftsBySession[SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)] =
-                        restoredDraft
+                val baseDraft = if (isOpenSession) state.draftText else draftsBySession[draftKey].orEmpty()
+                val restoredDraft = if (baseDraft.isBlank()) {
+                    entity.text
+                } else {
+                    "${entity.text}\n${baseDraft}"
+                }
+                draftsBySession[draftKey] = restoredDraft
+                val restoredAttachments = (attachmentsBySession[draftKey].orEmpty() + restoredDraftAttachments(decodedAttachments))
+                    .take(MAX_DRAFT_ATTACHMENTS)
+                if (restoredAttachments.isNotEmpty()) {
+                    attachmentsBySession[draftKey] = restoredAttachments
+                }
+                if (!isOpenSession) {
                     state.copy(
-                        draftText = restoredDraft,
-                        statusNotice = rpcEx.rpcError.message,
+                        statusNotice = "A queued prompt for another chat could not be sent and was returned to that chat's draft.",
                     )
                 } else {
-                    state
+                    state.copy(
+                        draftText = restoredDraft,
+                        draftAttachments = restoredAttachments,
+                        statusNotice = rpcEx.rpcError.message,
+                    )
                 }
             }
         } catch (_: Throwable) {
@@ -1665,6 +1702,21 @@ class ChatThreadViewModel internal constructor(
 
     companion object {
         const val DEFAULT_TRANSCRIPT_LIMIT: Int = 100
+        const val MAX_DRAFT_ATTACHMENTS: Int = 4
+
+        /** Rebuilds composer entries for attachments that were already uploaded. */
+        fun restoredDraftAttachments(attachments: List<CanonicalAttachment>): List<DraftImageAttachment> =
+            attachments.mapNotNull { remote ->
+                remote.path.takeIf { it.isNotBlank() }?.let { path ->
+                    DraftImageAttachment(
+                        localId = "restored_${path.hashCode()}",
+                        displayName = path.substringAfterLast('/').ifBlank { "image" },
+                        mime = remote.mime.ifBlank { "image/jpeg" },
+                        isUploading = false,
+                        remoteAttachment = remote,
+                    )
+                }
+            }
     }
 }
 
@@ -1809,32 +1861,44 @@ internal fun mapTranscriptMessagesToTimeline(messages: List<TranscriptMessage>):
     return mapStoredRowsToTimeline(storedRows, keyPrefix = "snap")
 }
 
-internal fun collectBoardOccurrenceKeys(timeline: List<TimelineItem>): Set<String> {
-    val keys = LinkedHashSet<String>()
+internal fun collectBoardOccurrenceKeys(timeline: List<TimelineItem>): Set<String> =
+    collectBoardOccurrences(timeline).mapTo(LinkedHashSet()) { it.occurrenceKey }
+
+/** Every `::blocks{...}` occurrence in the timeline, in transcript reading order. */
+internal fun collectBoardOccurrences(timeline: List<TimelineItem>): List<LivingBoardOccurrence> {
+    val occurrences = ArrayList<LivingBoardOccurrence>()
     for (item in timeline) {
         if (item is TimelineItem.AssistantTurn) {
             for (part in item.parts) {
                 when (part) {
                     is AssistantTurnPart.ProseSegment -> {
+                        // Deltas re-run this on every timeline change; skip prose that cannot hold a tag.
+                        if (!part.rawText.contains(GenUiDirectiveParser.DIRECTIVE_PREFIX)) continue
                         val segments = GenUiDirectiveParser.parse(
                             text = part.rawText,
                             isStreaming = item.isTurnStreaming && !part.isSealed,
                         )
                         segments.forEachIndexed { segIdx, seg ->
                             if (seg is MessageSegment.GenUiBoard) {
-                                keys += "${part.partId}_seg_${segIdx}_${seg.blockId}"
+                                occurrences += LivingBoardOccurrence(
+                                    occurrenceKey = "${part.partId}_seg_${segIdx}_${seg.blockId}",
+                                    blockId = seg.blockId,
+                                )
                             }
                         }
                     }
                     is AssistantTurnPart.PluginBoard -> {
-                        keys += "${part.partId}_plugin_${part.blockId}"
+                        occurrences += LivingBoardOccurrence(
+                            occurrenceKey = "${part.partId}_plugin_${part.blockId}",
+                            blockId = part.blockId,
+                        )
                     }
                     is AssistantTurnPart.ToolGroup -> Unit
                 }
             }
         }
     }
-    return keys
+    return occurrences
 }
 
 private fun TimelineItem.AssistantTurn.currentProseSegmentIndex(): Int {

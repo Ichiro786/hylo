@@ -42,7 +42,9 @@ object GenUiDirectiveParser {
         Regex("""(?:^|\n)\s*::blocks\{\s*id\s*=\s*"([0-9a-fA-F]{8})"\s*\}\s*(?:$|\n)""")
     private val FENCE_OPEN_REGEX = Regex("""^\s*(`{3,}|~{3,})""")
 
-    private const val CANONICAL_PREFIX = "::blocks{"
+    /** Opening of a board directive; prose without it cannot contain a board tag. */
+    const val DIRECTIVE_PREFIX: String = "::blocks{"
+    private const val CANONICAL_PREFIX = DIRECTIVE_PREFIX
 
     fun isValidBlockId(rawId: String?): Boolean {
         if (rawId == null) return false

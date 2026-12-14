@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -63,6 +64,7 @@ import us.snakepit.hylo.coil.HardenedCoilImageLoader
 import us.snakepit.hylo.core.database.HyloDatabase
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
@@ -333,6 +335,12 @@ class Wave2ChatAndCardsTest {
                             """{"jsonrpc":"2.0","id":"$id","result":{"admission_id":"adm-$subId","status":"started","authority_epoch":4,"execution_generation":3,"user_row_id":42}}""",
                         )
                     }
+                    GatewayMethods.IMAGE_ATTACH_BYTES -> {
+                        val filename = frame["params"]?.jsonObject?.get("filename")?.jsonPrimitive?.content ?: "photo.jpg"
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"attached":true,"path":"uploads/$filename","name":"$filename","mime":"image/jpeg"}}""",
+                        )
+                    }
                 }
             }
 
@@ -405,6 +413,63 @@ class Wave2ChatAndCardsTest {
         }
     }
 
+    /**
+     * `W2-D5`: the outbox flush sends every pending row on the machine, whichever session is open.
+     * A row the gateway refuses must hand its text and images back to its own session's draft.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun outbox_rejectedPromptForAnotherSessionReturnsToThatSessionsDraftWithItsAttachment() {
+        wsUpgradeEnabled.set(false)
+        runBlocking {
+            seedPairedMachine()
+            database.pendingSubmissionDao().enqueueIdempotent(
+                PendingSubmissionEntity(
+                    submissionId = "sub-other-session",
+                    machineId = "machine-w2",
+                    profileName = "coder",
+                    sessionId = "sess-other-chat",
+                    text = "Queued in another chat",
+                    attachmentPathsJson = """[{"path":"uploads/chart.png","mime":"image/png"}]""",
+                    queued = false,
+                    status = PendingSubmissionStatus.PENDING,
+                    createdAtEpochMs = 1L,
+                ),
+            )
+        }
+        assertNotNull(runBlocking { database.pendingSubmissionDao().getById("sub-other-session") })
+
+        customRpcHandlerRef.set { ws, frame ->
+            if (frame["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT) {
+                val id = frame["id"]!!.jsonPrimitive.content
+                ws.send("""{"jsonrpc":"2.0","id":"$id","error":{"code":-32000,"message":"Session locked by another run"}}""")
+                true
+            } else {
+                false
+            }
+        }
+
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        wsUpgradeEnabled.set(true)
+        sessionEngine.connect("machine-w2", force = true)
+
+        awaitCondition("rejected outbox row cleared with a notice in the open thread") {
+            runBlocking { database.pendingSubmissionDao().getById("sub-other-session") } == null &&
+                chatThreadVm.uiState.value.statusNotice?.contains("another chat") == true
+        }
+
+        chatThreadVm.openExistingSession("machine-w2", "coder", "sess-other-chat")
+        awaitCondition("the refused prompt is back in its own session's draft with its image") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-other-chat" &&
+                chatThreadVm.uiState.value.draftText == "Queued in another chat" &&
+                chatThreadVm.uiState.value.draftAttachments.size == 1 &&
+                chatThreadVm.uiState.value.draftAttachments.single().remoteAttachment?.path == "uploads/chart.png"
+        }
+    }
+
+    /** Moves the `Always` arming clock without waiting; starts at a non-zero value. */
+    private val approvalArmClockNowMs = java.util.concurrent.atomic.AtomicLong(1_000L)
+
     private fun awaitCondition(
         description: String = "condition",
         timeoutMillis: Long = 6_000L,
@@ -453,6 +518,7 @@ class Wave2ChatAndCardsTest {
 
         composeTestRule.setContent {
             val deckState by deckVm.uiState.collectAsStateWithLifecycle()
+            CompositionLocalProvider(LocalApprovalArmClock provides { approvalArmClockNowMs.get() }) {
             HyloExpressiveTheme(
                 darkTheme = false,
                 paletteSource = deckState.resolvedPaletteSource,
@@ -481,6 +547,7 @@ class Wave2ChatAndCardsTest {
                     chatsHubViewModel = chatsHubVm,
                     chatThreadViewModel = chatThreadVm,
                 )
+            }
             }
         }
         return Triple(deckVm, chatsHubVm, chatThreadVm)
@@ -937,7 +1004,17 @@ class Wave2ChatAndCardsTest {
         composeTestRule.onNodeWithText("Tap again to save rule").assertIsDisplayed()
         assertEquals(1, chatThreadVm.uiState.value.inlineServerRequests.size)
 
-        // Second tap while armed sends {"choice":"always"} and clears the card!
+        // A tap inside the double-tap window after arming is ignored, not read as a confirmation
+        composeTestRule.onNodeWithTag(ChatTestTags.APPROVAL_BTN_ALWAYS).performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Tap within 400ms of arming must not approve",
+            receivedClientResponses.none { it["id"]?.jsonPrimitive?.content == "srq-ap-always" },
+        )
+        composeTestRule.onNodeWithText("Tap again to save rule").assertIsDisplayed()
+
+        // Deliberate second tap (after the double-tap window) sends {"choice":"always"} and clears the card
+        approvalArmClockNowMs.addAndGet(1_000L)
         composeTestRule
             .onNodeWithTag(ChatTestTags.APPROVAL_BTN_ALWAYS)
             .performClick()
@@ -1223,5 +1300,71 @@ class Wave2ChatAndCardsTest {
             encoded.toString().contains(encoded.base64Data),
         )
         assertTrue(encoded.toString().contains("base64Data=[REDACTED]"))
+
+        // 3. Verify N6 max input size cap rejects oversize files cleanly before Bitmap decoding
+        val cappedEncoder = AndroidPhotoAttachmentEncoder(
+            context = context,
+            maxInputBytes = 1_024L,
+        )
+        val oversizeBytesFile = File(tempFolder.newFolder("oversize_bytes"), "too_big.jpg").apply {
+            writeBytes(ByteArray(2_048) { 0x5A })
+        }
+        try {
+            runBlocking { cappedEncoder.encode(Uri.fromFile(oversizeBytesFile)) }
+            fail("Expected AndroidPhotoAttachmentEncoder to reject input exceeding maxInputBytes")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("larger than"))
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun attachPhotos_capsTotalDraftAttachmentsAtFourAcrossMultiplePicks() {
+        runBlocking { seedPairedMachine() }
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_TOGGLE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val dir = tempFolder.newFolder("cap_photos")
+        val uris = (1..6).map { index ->
+            val file = File(dir, "pic_$index.jpg")
+            val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(AndroidColor.rgb(10 * index, 80, 140))
+            }
+            FileOutputStream(file).use { out ->
+                assertTrue(bmp.compress(Bitmap.CompressFormat.JPEG, 80, out))
+            }
+            bmp.recycle()
+            Uri.fromFile(file)
+        }
+
+        // First pick adds 3 images, second pick tries 3 more -> total caps strictly at 4
+        chatThreadVm.attachPhotos(uris.take(3))
+        awaitCondition("first 3 photos uploaded") {
+            chatThreadVm.uiState.value.draftAttachments.size == 3 &&
+                chatThreadVm.uiState.value.draftAttachments.all { !it.isUploading && it.remoteAttachment != null }
+        }
+
+        chatThreadVm.attachPhotos(uris.drop(3))
+        awaitCondition("fourth photo uploaded and total capped at 4") {
+            chatThreadVm.uiState.value.draftAttachments.size == ChatThreadViewModel.MAX_DRAFT_ATTACHMENTS &&
+                chatThreadVm.uiState.value.draftAttachments.all { !it.isUploading && it.remoteAttachment != null }
+        }
+
+        // One more pick while already at cap -> rejected cleanly with status notice
+        chatThreadVm.attachPhotos(listOf(uris.last()))
+        awaitCondition("cap notice displayed") {
+            chatThreadVm.uiState.value.statusNotice?.contains("at most 4 images") == true
+        }
+        assertEquals(ChatThreadViewModel.MAX_DRAFT_ATTACHMENTS, chatThreadVm.uiState.value.draftAttachments.size)
     }
 }

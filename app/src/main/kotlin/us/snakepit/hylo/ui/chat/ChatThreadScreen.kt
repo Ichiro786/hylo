@@ -1371,14 +1371,15 @@ private fun QueuedAdmissionsStrip(
             .fillMaxWidth()
             .testTag(ChatTestTags.CHAT_QUEUED_STRIP),
     ) {
-        Row(
+        // Header stacked above the actions: on a 320-360dp phone a single row starved the preview
+        // whenever both a queued prompt and the held-queue control were present.
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 val label = if (queueHeld && pendingAdmissions.isEmpty()) {
                     "Queue paused"
                 } else {
@@ -1394,74 +1395,83 @@ private fun QueuedAdmissionsStrip(
                         text = firstAdmission.text,
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            if (firstAdmission != null) {
-                Surface(
-                    onClick = { onSteerNow(firstAdmission.admissionId) },
-                    shape = HyloShapeTokens.Full,
-                    color = colorScheme.primaryContainer,
-                    contentColor = colorScheme.onPrimaryContainer,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                        .testTag(ChatTestTags.CHAT_QUEUED_STEER_NOW),
+            if (firstAdmission != null || queueHeld) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        Text(
-                            text = "Steer now",
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                        )
+                    if (firstAdmission != null) {
+                        Surface(
+                            onClick = { onSteerNow(firstAdmission.admissionId) },
+                            shape = HyloShapeTokens.Full,
+                            color = colorScheme.primaryContainer,
+                            contentColor = colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(ChatTestTags.CHAT_QUEUED_STEER_NOW),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Steer now",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onRequestEdit(firstAdmission) },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                )
+                                .testTag(ChatTestTags.CHAT_QUEUED_EDIT),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit queued prompt",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                }
 
-                IconButton(
-                    onClick = { onRequestEdit(firstAdmission) },
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = HyloMotion.MinimumTouchTarget,
-                            minHeight = HyloMotion.MinimumTouchTarget,
-                        )
-                        .testTag(ChatTestTags.CHAT_QUEUED_EDIT),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Edit queued prompt",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            if (queueHeld) {
-                Surface(
-                    onClick = onResumeQueue,
-                    shape = HyloShapeTokens.Full,
-                    color = colorScheme.tertiaryContainer,
-                    contentColor = colorScheme.onTertiaryContainer,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                        .testTag(ChatTestTags.CHAT_QUEUED_RESUME),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        Text(
-                            text = "Resume queue",
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                        )
+                    if (queueHeld) {
+                        Surface(
+                            onClick = onResumeQueue,
+                            shape = HyloShapeTokens.Full,
+                            color = colorScheme.tertiaryContainer,
+                            contentColor = colorScheme.onTertiaryContainer,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(ChatTestTags.CHAT_QUEUED_RESUME),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Resume queue",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
 
 @Composable
 private fun FloatingComposerDock(

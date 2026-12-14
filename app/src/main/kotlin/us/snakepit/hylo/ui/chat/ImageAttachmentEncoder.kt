@@ -44,6 +44,7 @@ class AndroidPhotoAttachmentEncoder(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxDimensionPx: Int = MAX_IMAGE_DIMENSION_PX,
     private val jpegQuality: Int = DEFAULT_JPEG_QUALITY,
+    private val maxInputBytes: Long = MAX_INPUT_BYTES,
 ) : PhotoAttachmentEncoder {
 
     override suspend fun encode(uri: Uri): EncodedPhotoAttachment = withContext(ioDispatcher) {
@@ -51,8 +52,29 @@ class AndroidPhotoAttachmentEncoder(
         val detectedMime = resolver.getType(uri)?.lowercase().orEmpty()
         val displayName = resolveDisplayName(uri) ?: "photo.jpg"
 
-        val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IOException("Unable to read selected image")
+        // A size check before any allocation, then a bounded read: a huge pick fails with a message
+        // instead of an out-of-memory crash.
+        val declaredLength = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull()
+        if (declaredLength != null && declaredLength > maxInputBytes) {
+            throw IOException("Selected image is larger than ${maxInputBytes / (1024 * 1024)} MB")
+        }
+        val rawBytes = resolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxInputBytes) {
+                    throw IOException("Selected image is larger than ${maxInputBytes / (1024 * 1024)} MB")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        } ?: throw IOException("Unable to read selected image")
         if (rawBytes.isEmpty()) {
             throw IOException("Selected image is empty")
         }
@@ -146,6 +168,7 @@ class AndroidPhotoAttachmentEncoder(
 
     companion object {
         const val MAX_IMAGE_DIMENSION_PX: Int = 2048
+        const val MAX_INPUT_BYTES: Long = 25L * 1024L * 1024L
         const val DEFAULT_JPEG_QUALITY: Int = 85
     }
 }

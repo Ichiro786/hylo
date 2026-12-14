@@ -5,6 +5,7 @@ package us.snakepit.hylo.ui.chat
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
@@ -61,8 +62,11 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -140,6 +144,13 @@ fun ServerRequestDeck(
 }
 
 /**
+ * Source of the arming timestamp for the `Always` guard. A composition local so tests can move the
+ * clock without waiting; production reads the monotonic clock.
+ */
+val LocalApprovalArmClock: ProvidableCompositionLocal<() -> Long> =
+    compositionLocalOf { { SystemClock.elapsedRealtime() } }
+
+/**
  * Interactive M3E Approval Card (`command` / `access` / `network`) with a mandatory 2-step
  * `"Tap again to save rule"` arming guard on `Always` (`W2-D8`, `DIRECTION-wave2-chat.md` §5.A).
  */
@@ -164,6 +175,10 @@ fun ApprovalCard(
     var alwaysArmed by remember(requestId) { mutableStateOf(false) }
     var showFullPayload by remember(requestId) { mutableStateOf(false) }
     var denyReason by remember(requestId) { mutableStateOf("") }
+    // Read at click time: a tap confirming `Always` within ALWAYS_CONFIRM_MIN_INTERVAL_MS of arming is
+    // a double-tap, not a deliberate second step.
+    var armedAtMs by remember(requestId) { mutableLongStateOf(0L) }
+    val armClock = LocalApprovalArmClock.current
 
     LaunchedEffect(alwaysArmed, requestId) {
         if (alwaysArmed) {
@@ -355,7 +370,11 @@ fun ApprovalCard(
                                             handleApprovalTap(
                                                 choice = selectedChoice,
                                                 alwaysArmed = alwaysArmed,
-                                                onArmAlways = { alwaysArmed = true },
+                                                alwaysConfirmReady = alwaysArmed && (armClock() - armedAtMs) >= ALWAYS_CONFIRM_MIN_INTERVAL_MS,
+                                                onArmAlways = {
+                                                    armedAtMs = armClock()
+                                                    alwaysArmed = true
+                                                },
                                                 denyReason = denyReason.takeIf { supportsDenyReason },
                                                 onRespond = onRespond,
                                             )
@@ -380,7 +399,11 @@ fun ApprovalCard(
                                     handleApprovalTap(
                                         choice = selectedChoice,
                                         alwaysArmed = alwaysArmed,
-                                        onArmAlways = { alwaysArmed = true },
+                                        alwaysConfirmReady = alwaysArmed && (armClock() - armedAtMs) >= ALWAYS_CONFIRM_MIN_INTERVAL_MS,
+                                        onArmAlways = {
+                                            armedAtMs = armClock()
+                                            alwaysArmed = true
+                                        },
                                         denyReason = denyReason.takeIf { supportsDenyReason },
                                         onRespond = onRespond,
                                     )
@@ -398,6 +421,7 @@ fun ApprovalCard(
 private fun handleApprovalTap(
     choice: ApprovalChoice,
     alwaysArmed: Boolean,
+    alwaysConfirmReady: Boolean,
     onArmAlways: () -> Unit,
     denyReason: String?,
     onRespond: (ApprovalResult) -> Unit,
@@ -406,7 +430,8 @@ private fun handleApprovalTap(
         ApprovalChoice.ALWAYS -> {
             if (!alwaysArmed) {
                 onArmAlways()
-            } else {
+            } else if (alwaysConfirmReady) {
+                // Still inside the double-tap window after arming: not a deliberate confirmation.
                 onRespond(ApprovalResult(choice = ApprovalChoice.ALWAYS))
             }
         }
@@ -1163,3 +1188,4 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private const val DEFAULT_ALWAYS_ARM_TIMEOUT_MS: Long = 4_000L
+private const val ALWAYS_CONFIRM_MIN_INTERVAL_MS: Long = 400L

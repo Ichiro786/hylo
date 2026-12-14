@@ -21,7 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.runtime.getValue
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -255,6 +257,7 @@ fun GenUiChartBlockView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                                 .clip(HyloShapeTokens.ExtraSmall)
                                 .clickable {
                                     if (chart.kind == ChartKind.PIE || chart.kind == ChartKind.DONUT) {

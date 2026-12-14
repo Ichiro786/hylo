@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -147,7 +147,10 @@ fun ChatsHubScreen(
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
 
     Surface(
+        // Two-pane: the workspace only pads the status bar, so the roster and its FAB clear the
+        // system navigation bar here. Compact sits in a Scaffold whose navigation bar consumes it.
         modifier = modifier
+            .then(if (isTwoPaneBench) Modifier.navigationBarsPadding() else Modifier)
             .fillMaxSize()
             .testTag(ChatTestTags.CHATS_ROSTER_PANE),
         color = containerColor,
@@ -1090,7 +1093,8 @@ private fun NewChatAgentPickerSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
-    val dark = isSystemInDarkTheme()
+    // Follows the active theme (a user Light/Dark override), not the OS dark-mode flag.
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val effectiveProfiles = remember(profiles, activeProfileName, machineId) {
         if (profiles.isNotEmpty()) {
             profiles

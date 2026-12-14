@@ -53,6 +53,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -899,25 +901,37 @@ internal fun GenUiSimulateBlockView(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (pile in simulate.piles) {
+            // Evaluated once per (sliders, step) change rather than on every recomposition, and laid
+            // out two per row like the calculator so phones keep readable figures.
+            val pileFigures = remember(simulate, baseVars, currentT) {
+                simulate.piles.map { pile ->
                     val v = GenUiFormulaEvaluator.evaluate(
                         pile.formula,
                         baseVars + (simulate.timeAxis.varName to currentT),
                     )
-                    GenUiKpiFigureCard(
-                        figure = KpiFigure(
-                            label = pile.name,
-                            displayValue = v?.let {
-                                GenUiNumberFormatter.formatWithUnit(GenUiNumberFormatter.formatNumber(it), simulate.unit)
-                            } ?: "–",
-                        ),
-                        palette = palette,
-                        modifier = Modifier.weight(1f),
+                    KpiFigure(
+                        label = pile.name,
+                        displayValue = v?.let {
+                            GenUiNumberFormatter.formatWithUnit(GenUiNumberFormatter.formatNumber(it), simulate.unit)
+                        } ?: "–",
                     )
+                }
+            }
+            for (rowFigures in pileFigures.chunked(2)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (fig in rowFigures) {
+                        GenUiKpiFigureCard(
+                            figure = fig,
+                            palette = palette,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (rowFigures.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
 
@@ -1363,16 +1377,36 @@ private fun FlowNodeChipCard(
     isHighlighted: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
-        shape = HyloShapeTokens.Small,
-        color = if (isHighlighted) {
+    // Colour changes ride the effects spring (no overshoot); the border width rides the spatial one.
+    val containerColor by animateColorAsState(
+        targetValue = if (isHighlighted) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
+        animationSpec = HyloMotion.effectsFast(),
+        label = "flowNodeContainer",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isHighlighted) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = HyloMotion.effectsFast(),
+        label = "flowNodeBorder",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isHighlighted) 1.5.dp else 1.dp,
+        animationSpec = HyloMotion.spatialDefault(),
+        label = "flowNodeBorderWidth",
+    )
+    Surface(
+        shape = HyloShapeTokens.Small,
+        color = containerColor,
         border = BorderStroke(
-            width = if (isHighlighted) 1.5.dp else 1.dp,
-            color = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            width = borderWidth,
+            color = borderColor,
         ),
         modifier = Modifier
             .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)

@@ -188,7 +188,11 @@ fun GenUiBoardHost(
         }
     }
 
-    val role = remember(sessionId, blockId, occurrenceKey, livingRegistry) {
+    // Ownership follows transcript order (GenUiLivingBoardRegistry.syncOrderedOccurrences), which
+    // can demote or promote this occurrence after it composed; reading ownershipVersion subscribes
+    // this composable to snapshot invalidation so role switches recompose reliably.
+    val ownershipVersion by livingRegistry.observeOwnershipVersion(sessionId, blockId).collectAsState()
+    val role = remember(sessionId, blockId, occurrenceKey, livingRegistry, ownershipVersion) {
         livingRegistry.registerOccurrence(
             sessionId = sessionId,
             blockId = blockId,

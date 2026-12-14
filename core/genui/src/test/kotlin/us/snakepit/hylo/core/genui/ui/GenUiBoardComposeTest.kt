@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
@@ -50,6 +52,7 @@ import us.snakepit.hylo.core.genui.state.GenUiBoardDataSource
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
 import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.genui.state.LivingBoardOccurrence
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
 import us.snakepit.hylo.core.protocol.GenUiAckResponse
@@ -609,6 +612,72 @@ class GenUiBoardComposeTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun boardHost_recomposesOwnershipWhenOlderHistoryOccurrenceIsPrepended() {
+        val boards = mutableMapOf(
+            "7f3a09bc" to decodeBoard(
+                """{"version":2,"blocks":[{"type":"heading","text":"Ordered Living Board"}]}""",
+            ),
+        )
+        val repository = createTestRepository(boards)
+        val registry = GenUiLivingBoardRegistry()
+        var occurrenceKeys by mutableStateOf(listOf("turn_2"))
+        val jumpedToOwners = CopyOnWriteArrayList<String>()
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    for (occurrenceKey in occurrenceKeys) {
+                        key(occurrenceKey) {
+                            Box(modifier = Modifier.testTag("slot_$occurrenceKey")) {
+                                GenUiBoardHost(
+                                    blockId = "7f3a09bc",
+                                    sessionId = "sess-order",
+                                    occurrenceKey = occurrenceKey,
+                                    target = testTarget,
+                                    repository = repository,
+                                    livingRegistry = registry,
+                                    onSendPrompt = {},
+                                    onJumpToOwner = { ownerKey -> jumpedToOwners += ownerKey },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Initially only the newer page (turn_2) is composed -> it renders the live board.
+        composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+            composeTestRule.onAllNodesWithText("Ordered Living Board").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNode(
+            hasTestTag("genui_board_container_7f3a09bc") and hasAnyAncestor(hasTestTag("slot_turn_2")),
+        ).assertExists()
+
+        // Prepend older turn_1 and sync transcript order -> turn_1 takes ownership and turn_2
+        // recomposes into the "Updated above" duplicate jump pill pointing at turn_1.
+        composeTestRule.runOnUiThread {
+            occurrenceKeys = listOf("turn_1", "turn_2")
+            registry.syncOrderedOccurrences(
+                sessionId = "sess-order",
+                orderedOccurrences = listOf(
+                    LivingBoardOccurrence(occurrenceKey = "turn_1", blockId = "7f3a09bc"),
+                    LivingBoardOccurrence(occurrenceKey = "turn_2", blockId = "7f3a09bc"),
+                ),
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNode(
+            hasTestTag("genui_board_container_7f3a09bc") and hasAnyAncestor(hasTestTag("slot_turn_1")),
+        ).assertExists()
+        composeTestRule.onNode(
+            hasTestTag("genui_jump_pill_7f3a09bc") and hasAnyAncestor(hasTestTag("slot_turn_2")),
+        ).performScrollTo().performClick()
+        assertEquals(listOf("turn_1"), jumpedToOwners)
     }
 
     private fun decodeBoard(raw: String): GenUiBoardResponse =

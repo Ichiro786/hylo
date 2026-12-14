@@ -234,11 +234,15 @@ class GenUiBoardRepository(
 
         try {
             val response = dataSource.getBoard(target, normalizedId, version = version)
+            // Each board load expands `include` blocks with its own budget: the same nested board is
+            // fetched once per load (memo) and a fan-out board stops after MAX_INCLUDE_FETCHES.
+            val includeBudget = IncludeExpansionBudget()
             val parsed = resolveIncludesRecursively(
                 target = target,
                 board = GenUiBlockParser.parseResponse(response),
                 visitedIds = setOf(normalizedId),
                 depth = 0,
+                budget = includeBudget,
             )
 
             val versionsList = runCatching {
@@ -341,6 +345,7 @@ class GenUiBoardRepository(
         board: ParsedGenUiBoard,
         visitedIds: Set<String>,
         depth: Int,
+        budget: IncludeExpansionBudget,
     ): ParsedGenUiBoard {
         if (depth >= MAX_INCLUDE_DEPTH) {
             return board.copy(blocks = board.blocks.filterNot { it is GenUiBlock.Include })
@@ -354,15 +359,19 @@ class GenUiBoardRepository(
                         // Cycle guard: skip self/ancestor reference cleanly.
                         continue
                     }
-                    val includedBoard = runCatching {
-                        val resp = dataSource.getBoard(target, includeId, version = null)
-                        resolveIncludesRecursively(
-                            target = target,
-                            board = GenUiBlockParser.parseResponse(resp),
-                            visitedIds = visitedIds + includeId,
-                            depth = depth + 1,
-                        )
-                    }.getOrNull()
+                    // Null once the per-load fetch cap is reached: the include slot is dropped.
+                    val includedBoard = budget.resolve(includeId) {
+                        runCatching {
+                            val resp = dataSource.getBoard(target, includeId, version = null)
+                            resolveIncludesRecursively(
+                                target = target,
+                                board = GenUiBlockParser.parseResponse(resp),
+                                visitedIds = visitedIds + includeId,
+                                depth = depth + 1,
+                                budget = budget,
+                            )
+                        }.getOrNull()
+                    }
                     if (includedBoard != null) {
                         expanded += includedBoard.blocks
                     }
@@ -373,6 +382,7 @@ class GenUiBoardRepository(
                         board = board.copy(blocks = block.children),
                         visitedIds = visitedIds,
                         depth = depth + 1,
+                        budget = budget,
                     )
                     expanded += block.copy(children = sub.blocks)
                 }
@@ -382,6 +392,7 @@ class GenUiBoardRepository(
                         board = board.copy(blocks = block.children),
                         visitedIds = visitedIds,
                         depth = depth + 1,
+                        budget = budget,
                     )
                     expanded += block.copy(children = sub.blocks)
                 }
@@ -391,6 +402,7 @@ class GenUiBoardRepository(
                         board = board.copy(blocks = block.children),
                         visitedIds = visitedIds,
                         depth = depth + 1,
+                        budget = budget,
                     )
                     expanded += block.copy(children = sub.blocks)
                 }
@@ -400,6 +412,7 @@ class GenUiBoardRepository(
                         board = board.copy(blocks = block.children),
                         visitedIds = visitedIds,
                         depth = depth + 1,
+                        budget = budget,
                     )
                     expanded += block.copy(children = sub.blocks)
                 }
@@ -410,6 +423,7 @@ class GenUiBoardRepository(
                             board = board.copy(blocks = tab.children),
                             visitedIds = visitedIds,
                             depth = depth + 1,
+                            budget = budget,
                         )
                         tab.copy(children = sub.blocks)
                     }
@@ -470,5 +484,28 @@ class GenUiBoardRepository(
     companion object {
         const val DEFAULT_STATE_PUT_DEBOUNCE_MS: Long = 250L
         const val MAX_INCLUDE_DEPTH: Int = 6
+        const val MAX_INCLUDE_FETCHES: Int = 24
+    }
+}
+
+/**
+ * Per-load budget for `include` expansion: at most [GenUiBoardRepository.MAX_INCLUDE_FETCHES]
+ * nested GETs, with each nested board fetched once however many slots include it.
+ */
+private class IncludeExpansionBudget {
+    private val resolvedByBoardId = HashMap<String, ParsedGenUiBoard>()
+    private var fetchCount = 0
+
+    /** Returns the resolved board for [blockId], fetching it if this load has neither resolved it nor spent its budget. */
+    suspend fun resolve(
+        blockId: String,
+        fetchAndResolve: suspend () -> ParsedGenUiBoard?,
+    ): ParsedGenUiBoard? {
+        resolvedByBoardId[blockId]?.let { return it }
+        if (fetchCount >= GenUiBoardRepository.MAX_INCLUDE_FETCHES) return null
+        fetchCount += 1
+        val resolved = fetchAndResolve() ?: return null
+        resolvedByBoardId[blockId] = resolved
+        return resolved
     }
 }

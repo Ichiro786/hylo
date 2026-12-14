@@ -135,6 +135,7 @@ class GatewaySessionEngine(
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
     private val clientIdentity: CanonicalClientIdentity = CanonicalClientIdentity.hylo(),
     private val deltaDeduplicator: StreamDeltaDeduplicator = StreamDeltaDeduplicator(),
+    private val eventBufferCapacity: Int = DEFAULT_EVENT_BUFFER_CAPACITY,
 ) {
     private val wsHttpClient: OkHttpClient = okHttpClient.newBuilder()
         .enforceCleartextEndpointSecurity(endpointSecurityValidator)
@@ -148,7 +149,7 @@ class GatewaySessionEngine(
     private val _activeMachineId = MutableStateFlow<String?>(null)
     val activeMachineId: StateFlow<String?> = _activeMachineId.asStateFlow()
 
-    private val _events = MutableSharedFlow<GatewayEventEnvelope>(extraBufferCapacity = 256)
+    private val _events = MutableSharedFlow<GatewayEventEnvelope>(extraBufferCapacity = eventBufferCapacity)
     val events: SharedFlow<GatewayEventEnvelope> = _events.asSharedFlow()
 
     private val _snapshotReloadRequired = MutableSharedFlow<SessionReloadSignal>(extraBufferCapacity = 32)
@@ -1086,7 +1087,23 @@ class GatewaySessionEngine(
             else -> Unit
         }
 
-        _events.tryEmit(envelope.copy(event = filteredEvent))
+        if (!_events.tryEmit(envelope.copy(event = filteredEvent))) {
+            // A slow collector has filled the event buffer. The session watermark is already past
+            // this event, so replay will not bring it back: ask the session's owner to reload its
+            // transcript, or (no session on the envelope) queue the event for delivery.
+            if (sessionId.isNullOrBlank()) {
+                scope.launch { _events.emit(envelope.copy(event = filteredEvent)) }
+            } else {
+                requestSnapshotReload(machineId, sessionId, RELOAD_REASON_EVENT_BUFFER_OVERFLOW)
+            }
+        }
+    }
+
+    private fun requestSnapshotReload(machineId: String, sessionId: String, reason: String) {
+        val signal = SessionReloadSignal(machineId = machineId, sessionId = sessionId, reason = reason)
+        if (!_snapshotReloadRequired.tryEmit(signal)) {
+            scope.launch { _snapshotReloadRequired.emit(signal) }
+        }
     }
 
     private fun handleIncomingServerRequest(
@@ -1569,6 +1586,8 @@ class GatewaySessionEngine(
     companion object {
         const val DEFAULT_PING_INTERVAL_MS: Long = 25_000L
         const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L
+        const val DEFAULT_EVENT_BUFFER_CAPACITY: Int = 256
+        const val RELOAD_REASON_EVENT_BUFFER_OVERFLOW: String = "event_buffer_overflow"
         const val DEFAULT_INITIAL_BACKOFF_MS: Long = 500L
         const val DEFAULT_MAX_BACKOFF_MS: Long = 30_000L
         const val DEFAULT_JITTER_RATIO: Double = 0.20
