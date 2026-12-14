@@ -29,4 +29,5 @@ include(
     ":core:security",
     ":core:database",
     ":core:network",
+    ":core:genui",
 )
