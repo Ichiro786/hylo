@@ -1,0 +1,368 @@
+package us.snakepit.hylo.core.security
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.Closeable
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+import javax.inject.Singleton
+
+open class LoopbackPkceException(
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+class PkceStateMismatchException(
+    message: String = "OAuth callback state did not match expected PKCE session state",
+) : LoopbackPkceException(message)
+
+class LoopbackPkceTimeoutException(
+    message: String = "Timed out waiting for native PKCE callback",
+) : LoopbackPkceException(message)
+
+class LoopbackPkceClosedException(
+    message: String = "Loopback PKCE listener closed before authorization completed",
+    cause: Throwable? = null,
+) : LoopbackPkceException(message, cause)
+
+sealed interface LoopbackCallbackResult {
+    data class Authorized(
+        val code: String,
+        val codeVerifier: String,
+        val redirectUri: String,
+    ) : LoopbackCallbackResult {
+        override fun toString(): String =
+            "Authorized(code=[REDACTED], codeVerifier=[REDACTED], redirectUri=$redirectUri)"
+    }
+
+    data class OAuthError(
+        val error: String,
+        val errorDescription: String? = null,
+    ) : LoopbackCallbackResult
+}
+
+/**
+ * Active single-use RFC 8252 loopback callback listener bound strictly to `127.0.0.1:<port>` (`D8`).
+ */
+class LoopbackPkceSession internal constructor(
+    private val serverSocket: ServerSocket,
+    val challenge: PkceChallenge,
+    private val timeoutMs: Long,
+    private val ioDispatcher: CoroutineDispatcher,
+) : Closeable {
+
+    private val closed = AtomicBoolean(false)
+
+    val port: Int = serverSocket.localPort
+
+    /** Canonical RFC 8252 IP-literal redirect URI required by Hermes Gateway `/auth/native/authorize`. */
+    val redirectUri: String = "http://127.0.0.1:$port$CALLBACK_PATH"
+
+    val isClosed: Boolean
+        get() = closed.get() || serverSocket.isClosed
+
+    fun buildAuthorizeUrl(
+        baseUrl: String,
+        provider: String,
+    ): String = PkceChallengeGenerator.buildNativeAuthorizeUrl(
+        baseUrl = baseUrl,
+        provider = provider,
+        redirectUri = redirectUri,
+        challenge = challenge,
+    )
+
+    suspend fun awaitCallback(): LoopbackCallbackResult = coroutineScope {
+        val cancelWatcher = launch(Dispatchers.Unconfined) {
+            try {
+                awaitCancellation()
+            } finally {
+                close()
+            }
+        }
+        try {
+            withContext(ioDispatcher) {
+                val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+                while (isActive && !closed.get()) {
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                    if (remainingMs <= 0L) {
+                        close()
+                        throw LoopbackPkceTimeoutException()
+                    }
+                    serverSocket.soTimeout = remainingMs.coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
+
+                    val clientSocket = try {
+                        serverSocket.accept()
+                    } catch (_: SocketTimeoutException) {
+                        close()
+                        throw LoopbackPkceTimeoutException()
+                    } catch (e: SocketException) {
+                        if (!isActive || closed.get()) {
+                            ensureActive()
+                            throw LoopbackPkceClosedException(cause = e)
+                        }
+                        throw e
+                    }
+
+                    val outcome = clientSocket.use { handleClientConnection(it) }
+                    if (outcome != null) {
+                        close()
+                        return@withContext outcome.getOrThrow()
+                    }
+                }
+                ensureActive()
+                throw LoopbackPkceClosedException()
+            }
+        } finally {
+            cancelWatcher.cancel()
+            close()
+        }
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    private fun handleClientConnection(socket: Socket): Result<LoopbackCallbackResult>? {
+        socket.soTimeout = CLIENT_READ_TIMEOUT_MS
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+        val requestLine = reader.readLine() ?: return null
+
+        // Drain request headers up to CRLF blank line so closing the socket never triggers TCP RST.
+        var headerCount = 0
+        while (headerCount < MAX_HEADER_LINES) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            headerCount++
+        }
+
+        val parts = requestLine.split(' ')
+        if (parts.size < 2) {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "400 Bad Request",
+                contentType = "text/plain; charset=utf-8",
+                body = "Malformed HTTP request",
+            )
+            return Result.failure(LoopbackPkceException("Malformed loopback HTTP request line"))
+        }
+
+        val method = parts[0]
+        val rawTarget = parts[1]
+        if (method != "GET") {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "405 Method Not Allowed",
+                contentType = "text/plain; charset=utf-8",
+                body = "Method Not Allowed",
+            )
+            return null
+        }
+
+        val path = rawTarget.substringBefore('?')
+        if (path != CALLBACK_PATH) {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "404 Not Found",
+                contentType = "text/plain; charset=utf-8",
+                body = "Not Found",
+            )
+            return null
+        }
+
+        val rawQuery = rawTarget.substringAfter('?', missingDelimiterValue = "")
+        val queryParams = parseQueryParams(rawQuery)
+        val receivedState = queryParams["state"]
+
+        if (!verifyStateConstantTime(expected = challenge.state, actual = receivedState)) {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "400 Bad Request",
+                contentType = "text/plain; charset=utf-8",
+                body = "Invalid OAuth state (CSRF verification failed).",
+            )
+            return Result.failure(PkceStateMismatchException())
+        }
+
+        val oauthError = queryParams["error"]
+        if (!oauthError.isNullOrBlank()) {
+            val description = queryParams["error_description"]
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "400 Bad Request",
+                contentType = "text/html; charset=utf-8",
+                body = buildBounceHtml(
+                    headline = "Sign-in could not be completed",
+                    detail = "You can return to Hylo and retry.",
+                ),
+            )
+            return Result.success(
+                LoopbackCallbackResult.OAuthError(
+                    error = oauthError,
+                    errorDescription = description,
+                ),
+            )
+        }
+
+        val code = queryParams["code"]
+        if (code.isNullOrBlank()) {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = "400 Bad Request",
+                contentType = "text/plain; charset=utf-8",
+                body = "Missing authorization code.",
+            )
+            return Result.failure(LoopbackPkceException("Missing authorization code on loopback callback"))
+        }
+
+        writeHttpResponse(
+            socket = socket,
+            statusLine = "200 OK",
+            contentType = "text/html; charset=utf-8",
+            body = buildBounceHtml(
+                headline = "Signed in to Hermes Gateway",
+                detail = "Returning to Hylo...",
+            ),
+        )
+        return Result.success(
+            LoopbackCallbackResult.Authorized(
+                code = code,
+                codeVerifier = challenge.codeVerifier,
+                redirectUri = redirectUri,
+            ),
+        )
+    }
+
+    private fun writeHttpResponse(
+        socket: Socket,
+        statusLine: String,
+        contentType: String,
+        body: String,
+    ) {
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 ").append(statusLine).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            append("Connection: close\r\n")
+            append("\r\n")
+        }.toByteArray(Charsets.US_ASCII)
+
+        val out = socket.getOutputStream()
+        out.write(headers)
+        out.write(bodyBytes)
+        out.flush()
+        runCatching { socket.shutdownOutput() }
+    }
+
+    companion object {
+        const val CALLBACK_PATH = "/cb"
+        const val HYLO_AUTH_COMPLETE_INTENT_URI =
+            "intent://auth-complete#Intent;scheme=hylo;package=us.snakepit.hylo;end"
+
+        private const val CLIENT_READ_TIMEOUT_MS = 5_000
+        private const val MAX_HEADER_LINES = 64
+        private val MAX_SO_TIMEOUT_MS = Int.MAX_VALUE.toLong()
+
+        internal fun verifyStateConstantTime(
+            expected: String,
+            actual: String?,
+        ): Boolean {
+            if (expected.isEmpty() || actual.isNullOrEmpty()) return false
+            val expectedBytes = expected.toByteArray(Charsets.UTF_8)
+            val actualBytes = actual.toByteArray(Charsets.UTF_8)
+            return MessageDigest.isEqual(expectedBytes, actualBytes)
+        }
+
+        private fun parseQueryParams(rawQuery: String): Map<String, String> {
+            if (rawQuery.isBlank()) return emptyMap()
+            val map = LinkedHashMap<String, String>()
+            for (segment in rawQuery.split('&')) {
+                if (segment.isEmpty()) continue
+                val eq = segment.indexOf('=')
+                val rawKey = if (eq >= 0) segment.substring(0, eq) else segment
+                val rawVal = if (eq >= 0) segment.substring(eq + 1) else ""
+                val key = URLDecoder.decode(rawKey, "UTF-8")
+                val value = URLDecoder.decode(rawVal, "UTF-8")
+                map[key] = value
+            }
+            return map
+        }
+
+        private fun buildBounceHtml(
+            headline: String,
+            detail: String,
+        ): String = """
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <title>Hylo Authentication</title>
+              <style>
+                body { font-family: system-ui, sans-serif; margin: 2rem; text-align: center; background: #121216; color: #F2F2F7; }
+                .btn { display: inline-block; margin-top: 1.25rem; padding: 0.85rem 1.5rem; border-radius: 999px; background: #6246EA; color: #FFFFFF; text-decoration: none; font-weight: 600; }
+              </style>
+              <script>
+                window.location.replace("$HYLO_AUTH_COMPLETE_INTENT_URI");
+              </script>
+            </head>
+            <body>
+              <h1>$headline</h1>
+              <p>$detail</p>
+              <a class="btn" href="$HYLO_AUTH_COMPLETE_INTENT_URI">Return to Hylo</a>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+}
+
+/**
+ * Factory and manager for RFC 8252 loopback PKCE callback sessions (`D8`).
+ */
+@Singleton
+class LoopbackPkceServer(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    @Inject
+    constructor() : this(ioDispatcher = Dispatchers.IO)
+
+    fun start(
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        challenge: PkceChallenge = PkceChallengeGenerator.generate(),
+    ): LoopbackPkceSession {
+        require(timeoutMs > 0L) { "PKCE loopback timeoutMs must be positive" }
+        val loopbackAddr = InetAddress.getByName("127.0.0.1")
+        val serverSocket = ServerSocket(0, LISTEN_BACKLOG, loopbackAddr)
+        return LoopbackPkceSession(
+            serverSocket = serverSocket,
+            challenge = challenge,
+            timeoutMs = timeoutMs,
+            ioDispatcher = ioDispatcher,
+        )
+    }
+
+    companion object {
+        /** 10-minute default PKCE browser completion window (`D8`). */
+        const val DEFAULT_TIMEOUT_MS: Long = 10L * 60L * 1_000L
+        private const val LISTEN_BACKLOG: Int = 8
+    }
+}
