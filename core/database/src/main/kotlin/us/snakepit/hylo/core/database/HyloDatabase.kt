@@ -4,22 +4,32 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import kotlin.coroutines.CoroutineContext
 
 @Database(
     entities = [
         MachineEntity::class,
         AgentProfileEntity::class,
+        SessionSummaryEntity::class,
+        PendingSubmissionEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class HyloDatabase : RoomDatabase() {
@@ -28,8 +38,70 @@ abstract class HyloDatabase : RoomDatabase() {
 
     abstract fun agentProfileDao(): AgentProfileDao
 
+    abstract fun sessionSummaryDao(): SessionSummaryDao
+
+    abstract fun pendingSubmissionDao(): PendingSubmissionDao
+
     companion object {
         const val DATABASE_NAME: String = "hylo.db"
+
+        private val MIGRATION_1_2_STATEMENTS: List<String> = listOf(
+            "CREATE TABLE IF NOT EXISTS `session_summaries` (" +
+                "`machineId` TEXT NOT NULL, " +
+                "`profileName` TEXT NOT NULL, " +
+                "`sessionId` TEXT NOT NULL, " +
+                "`title` TEXT NOT NULL, " +
+                "`preview` TEXT NOT NULL, " +
+                "`lastReply` TEXT NOT NULL, " +
+                "`model` TEXT NOT NULL, " +
+                "`gitBranch` TEXT, " +
+                "`cwd` TEXT, " +
+                "`messageCount` INTEGER NOT NULL, " +
+                "`isRunning` INTEGER NOT NULL, " +
+                "`isPinned` INTEGER NOT NULL, " +
+                "`isArchived` INTEGER NOT NULL, " +
+                "`lastActiveAtEpochMs` INTEGER NOT NULL, " +
+                "`updatedAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`machineId`, `profileName`, `sessionId`), " +
+                "FOREIGN KEY(`machineId`) REFERENCES `machines`(`machineId`) ON UPDATE NO ACTION ON DELETE CASCADE " +
+                ")",
+            "CREATE INDEX IF NOT EXISTS `index_session_summaries_machineId` " +
+                "ON `session_summaries` (`machineId`)",
+            "CREATE INDEX IF NOT EXISTS `index_session_summaries_machineId_profileName_isArchived` " +
+                "ON `session_summaries` (`machineId`, `profileName`, `isArchived`)",
+            "CREATE TABLE IF NOT EXISTS `pending_submissions` (" +
+                "`submissionId` TEXT NOT NULL, " +
+                "`machineId` TEXT NOT NULL, " +
+                "`profileName` TEXT NOT NULL, " +
+                "`sessionId` TEXT NOT NULL, " +
+                "`text` TEXT NOT NULL, " +
+                "`attachmentPathsJson` TEXT NOT NULL, " +
+                "`queued` INTEGER NOT NULL, " +
+                "`status` TEXT NOT NULL, " +
+                "`admissionId` TEXT, " +
+                "`createdAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`submissionId`), " +
+                "FOREIGN KEY(`machineId`) REFERENCES `machines`(`machineId`) ON UPDATE NO ACTION ON DELETE CASCADE " +
+                ")",
+            "CREATE INDEX IF NOT EXISTS `index_pending_submissions_machineId` " +
+                "ON `pending_submissions` (`machineId`)",
+            "CREATE INDEX IF NOT EXISTS `index_pending_submissions_machineId_profileName_sessionId` " +
+                "ON `pending_submissions` (`machineId`, `profileName`, `sessionId`)",
+        )
+
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(connection: SQLiteConnection) {
+                for (sql in MIGRATION_1_2_STATEMENTS) {
+                    connection.execSQL(sql)
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (sql in MIGRATION_1_2_STATEMENTS) {
+                    db.execSQL(sql)
+                }
+            }
+        }
 
         private val isBundledSqliteJniLoadable: Boolean by lazy {
             try {
@@ -58,6 +130,7 @@ abstract class HyloDatabase : RoomDatabase() {
             HyloDatabase::class.java,
             databaseName,
         )
+            .addMigrations(MIGRATION_1_2)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()
@@ -70,6 +143,7 @@ abstract class HyloDatabase : RoomDatabase() {
             context.applicationContext,
             HyloDatabase::class.java,
         )
+            .addMigrations(MIGRATION_1_2)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()

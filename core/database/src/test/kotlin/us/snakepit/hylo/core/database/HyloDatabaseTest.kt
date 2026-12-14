@@ -3,6 +3,7 @@ package us.snakepit.hylo.core.database
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.useReaderConnection
+import androidx.sqlite.execSQL
 import androidx.test.core.app.ApplicationProvider
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -23,14 +25,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
+import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.CanonicalSessionListRow
 import us.snakepit.hylo.core.protocol.ProfileDescriptor
 import java.io.File
 
@@ -43,6 +51,8 @@ class HyloDatabaseTest {
     private lateinit var db: HyloDatabase
     private lateinit var machineDao: MachineDao
     private lateinit var agentProfileDao: AgentProfileDao
+    private lateinit var sessionSummaryDao: SessionSummaryDao
+    private lateinit var pendingSubmissionDao: PendingSubmissionDao
 
     @Before
     fun setUp() {
@@ -50,6 +60,8 @@ class HyloDatabaseTest {
         db = HyloDatabase.buildInMemory(context)
         machineDao = db.machineDao()
         agentProfileDao = db.agentProfileDao()
+        sessionSummaryDao = db.sessionSummaryDao()
+        pendingSubmissionDao = db.pendingSubmissionDao()
     }
 
     @After
@@ -58,10 +70,12 @@ class HyloDatabaseTest {
     }
 
     @Test
-    fun schema_containsExactExpectedTablesAndZeroSecretColumns() = runTest {
+    fun schema_containsExactExpectedV2TablesAndZeroSecretColumns() = runTest {
         val userTables = mutableSetOf<String>()
         val machineColumns = mutableSetOf<String>()
         val profileColumns = mutableSetOf<String>()
+        val sessionSummaryColumns = mutableSetOf<String>()
+        val pendingSubmissionColumns = mutableSetOf<String>()
 
         db.useReaderConnection { transactor ->
             transactor.usePrepared(
@@ -84,9 +98,22 @@ class HyloDatabaseTest {
                     profileColumns.add(stmt.getText(1))
                 }
             }
+            transactor.usePrepared("PRAGMA table_info(`session_summaries`)") { stmt ->
+                while (stmt.step()) {
+                    sessionSummaryColumns.add(stmt.getText(1))
+                }
+            }
+            transactor.usePrepared("PRAGMA table_info(`pending_submissions`)") { stmt ->
+                while (stmt.step()) {
+                    pendingSubmissionColumns.add(stmt.getText(1))
+                }
+            }
         }
 
-        assertEquals(setOf("machines", "agent_profiles"), userTables)
+        assertEquals(
+            setOf("machines", "agent_profiles", "session_summaries", "pending_submissions"),
+            userTables,
+        )
         assertEquals(
             setOf(
                 "machineId",
@@ -117,9 +144,283 @@ class HyloDatabaseTest {
             ),
             profileColumns,
         )
+        assertEquals(
+            setOf(
+                "machineId",
+                "profileName",
+                "sessionId",
+                "title",
+                "preview",
+                "lastReply",
+                "model",
+                "gitBranch",
+                "cwd",
+                "messageCount",
+                "isRunning",
+                "isPinned",
+                "isArchived",
+                "lastActiveAtEpochMs",
+                "updatedAtEpochMs",
+            ),
+            sessionSummaryColumns,
+        )
+        assertEquals(
+            setOf(
+                "submissionId",
+                "machineId",
+                "profileName",
+                "sessionId",
+                "text",
+                "attachmentPathsJson",
+                "queued",
+                "status",
+                "admissionId",
+                "createdAtEpochMs",
+            ),
+            pendingSubmissionColumns,
+        )
 
-        val allColumnsLower = (machineColumns + profileColumns).map { it.lowercase() }
+        val allColumnsLower = (
+            machineColumns +
+                profileColumns +
+                sessionSummaryColumns +
+                pendingSubmissionColumns
+            ).map { it.lowercase() }
         assertTrue(allColumnsLower.none { "token" in it || "secret" in it || "ticket" in it || "verifier" in it })
+    }
+
+    @Test
+    fun migration1To2_preservesV1MachinesAndCustomProfilesAndEnablesSessionSummariesAndOutbox() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = File(tempFolder.newFolder("room-migration"), "hylo-v1-upgrade.db")
+        val driver = HyloDatabase.defaultDriver()
+
+        // 1. Bootstrap an exact Room v1 database file matching schemas/.../1.json and seed v1 rows
+        driver.open(dbFile.absolutePath).use { conn ->
+            conn.execSQL("PRAGMA foreign_keys = ON")
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `machines` (`machineId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `baseUrl` TEXT NOT NULL, `authKind` TEXT NOT NULL, `authProviderName` TEXT NOT NULL, `allowPrivateCleartext` INTEGER NOT NULL, `activeProfileName` TEXT NOT NULL, `isPrimary` INTEGER NOT NULL, `lastConnectedAtEpochMs` INTEGER, `createdAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`))",
+            )
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `agent_profiles` (`machineId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `displayName` TEXT NOT NULL, `description` TEXT NOT NULL, `modelName` TEXT NOT NULL, `providerName` TEXT NOT NULL, `seedColorArgb` INTEGER NOT NULL, `shapeId` TEXT NOT NULL, `isActiveOnHost` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`, `profileName`), FOREIGN KEY(`machineId`) REFERENCES `machines`(`machineId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            conn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_agent_profiles_machineId` ON `agent_profiles` (`machineId`)",
+            )
+            conn.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            conn.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c22e7561903561a57b53cd3df4a56316')",
+            )
+            conn.execSQL(
+                "INSERT INTO `machines` VALUES ('machine-aurora', 'Aurora Studio', 'https://aurora.snakepit.us', 'NATIVE_PKCE', 'nous', 0, 'coder', 1, 1797200000000, 1797100000000)",
+            )
+            conn.execSQL(
+                "INSERT INTO `agent_profiles` VALUES ('machine-aurora', 'coder', 'Software Engineer', 'Builder', 'gemini-4-carbon', 'google-ai-ultra', ${AgentIdentityDefaults.PLUM_EDITORIAL_ARGB}, 'GEM', 1, 1797200000000)",
+            )
+            conn.execSQL("PRAGMA user_version = 1")
+        }
+
+        // 2. Open with Room v2 HyloDatabase.build (runs MIGRATION_1_2 + Room v2 schema validation!)
+        val migratedDb = HyloDatabase.build(
+            context = context,
+            databaseName = dbFile.absolutePath,
+            driver = driver,
+        )
+        try {
+            val machine = migratedDb.machineDao().getMachineById("machine-aurora")
+            assertNotNull("v1 machine must survive 1 -> 2 migration", machine)
+            assertEquals("Aurora Studio", machine?.displayName)
+            assertEquals("coder", machine?.activeProfileName)
+
+            val coderProfile = migratedDb.agentProfileDao().getProfile("machine-aurora", "coder")
+            assertNotNull("v1 customized agent profile must survive 1 -> 2 migration", coderProfile)
+            assertEquals(AgentIdentityDefaults.PLUM_EDITORIAL_ARGB, coderProfile?.seedColorArgb)
+            assertEquals("GEM", coderProfile?.shapeId)
+
+            migratedDb.sessionSummaryDao().upsert(
+                SessionSummaryEntity(
+                    machineId = "machine-aurora",
+                    profileName = "coder",
+                    sessionId = "sess-migrated-1",
+                    title = "Wave 2 Migration Chat",
+                    preview = "Verify Room v2",
+                    lastReply = "Migration succeeded",
+                    model = "gemini-4-carbon",
+                    gitBranch = "main",
+                    cwd = "/var/home/jason/projects/Hylo",
+                    messageCount = 4,
+                    isRunning = true,
+                    isPinned = true,
+                    isArchived = false,
+                    lastActiveAtEpochMs = 1_797_270_000_000L,
+                    updatedAtEpochMs = 1_797_270_001_000L,
+                ),
+            )
+            migratedDb.pendingSubmissionDao().enqueueIdempotent(
+                PendingSubmissionEntity(
+                    submissionId = "sub-migrated-uuid-1",
+                    machineId = "machine-aurora",
+                    profileName = "coder",
+                    sessionId = "sess-migrated-1",
+                    text = "Ship Sub-Wave 2A",
+                    createdAtEpochMs = 1_797_270_002_000L,
+                ),
+            )
+
+            assertEquals(
+                1,
+                migratedDb.sessionSummaryDao().listForProfile("machine-aurora", "coder").size,
+            )
+            assertEquals(
+                1,
+                migratedDb.pendingSubmissionDao().listPendingForMachine("machine-aurora").size,
+            )
+
+            // Verify FK ON DELETE CASCADE applies cleanly on migrated tables too
+            migratedDb.machineDao().deleteById("machine-aurora")
+            assertTrue(migratedDb.sessionSummaryDao().listForProfile("machine-aurora", "coder").isEmpty())
+            assertTrue(migratedDb.pendingSubmissionDao().listPendingForMachine("machine-aurora").isEmpty())
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun sessionSummaryDao_ordersPinnedRunningAndRecentSessionsAndSupportsSearchAndArchive() = runTest {
+        machineDao.upsert(sampleMachine(id = "machine-a", name = "Aurora Studio", isPrimary = true))
+
+        val olderPinned = SessionSummaryEntity.fromCanonicalListRow(
+            machineId = "machine-a",
+            profileName = "default",
+            row = CanonicalSessionListRow(
+                sessionId = "sess-pinned",
+                title = "Architecture Roadmap",
+                preview = "Wave 2 plan",
+                lastReply = "Approved",
+                model = "gemini-4-carbon",
+                gitBranch = "main",
+                messageCount = 20,
+                running = false,
+                pinned = true,
+                lastActiveAt = 1_000.0,
+            ),
+            updatedAtEpochMs = 1_000_000L,
+        )
+        val liveSession = SessionSummaryEntity.fromCanonicalListRow(
+            machineId = "machine-a",
+            profileName = "default",
+            row = CanonicalSessionListRow(
+                sessionId = "sess-live",
+                title = "GenUI Dashboard Build",
+                preview = "Draw KPI sparklines",
+                lastReply = "::blocks{id=\"7f3a09bc\"}",
+                model = "gemini-4-carbon",
+                gitBranch = "feat/genui",
+                messageCount = 6,
+                running = true,
+                pinned = false,
+                lastActiveAt = 2_000.0,
+            ),
+            updatedAtEpochMs = 2_000_000L,
+        )
+        val recentIdle = SessionSummaryEntity.fromCanonicalListRow(
+            machineId = "machine-a",
+            profileName = "default",
+            row = CanonicalSessionListRow(
+                sessionId = "sess-recent",
+                title = "Quick Note",
+                preview = "Check tailscale",
+                lastReply = "All healthy",
+                model = "claude-opus-4-7",
+                messageCount = 2,
+                running = false,
+                pinned = false,
+                lastActiveAt = 3_000.0,
+            ),
+            updatedAtEpochMs = 3_000_000L,
+        )
+        sessionSummaryDao.upsertAll(listOf(recentIdle, liveSession, olderPinned))
+
+        sessionSummaryDao.observeActiveRoster("machine-a", "default").test {
+            val orderedIds = awaitItem().map { it.sessionId }
+            assertEquals(listOf("sess-pinned", "sess-live", "sess-recent"), orderedIds)
+
+            sessionSummaryDao.setArchived("machine-a", "default", "sess-recent", isArchived = true, updatedAtEpochMs = 4_000_000L)
+            assertEquals(listOf("sess-pinned", "sess-live"), awaitItem().map { it.sessionId })
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        sessionSummaryDao.searchActiveRoster("machine-a", "default", "sparklines").test {
+            val matches = awaitItem()
+            assertEquals(listOf("sess-live"), matches.map { it.sessionId })
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        sessionSummaryDao.observeArchivedRoster("machine-a", "default").test {
+            assertEquals(listOf("sess-recent"), awaitItem().map { it.sessionId })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun pendingSubmissionDao_enforcesIdempotentRetryInvariantWithoutResettingAdmittedTurns() = runTest {
+        machineDao.upsert(sampleMachine(id = "machine-a", name = "Aurora Studio", isPrimary = true))
+
+        val initial = PendingSubmissionEntity(
+            submissionId = "sub-fixed-uuid-42",
+            machineId = "machine-a",
+            profileName = "coder",
+            sessionId = "sess-1",
+            text = "Generate GenUI KPI board",
+            attachmentPathsJson = """["/tmp/img1.jpg"]""",
+            queued = false,
+            status = PendingSubmissionStatus.PENDING,
+            admissionId = null,
+            createdAtEpochMs = 10_000L,
+        )
+
+        val enqueuedFirst = pendingSubmissionDao.enqueueIdempotent(initial)
+        assertEquals("sub-fixed-uuid-42", enqueuedFirst.submissionId)
+        assertEquals(PendingSubmissionStatus.PENDING, enqueuedFirst.status)
+
+        // Network drop & reconnect retry reuses the EXACT submissionId: must not duplicate row
+        val retryAttempt = initial.copy(createdAtEpochMs = 25_000L)
+        val enqueuedRetry = pendingSubmissionDao.enqueueIdempotent(retryAttempt)
+        assertEquals("sub-fixed-uuid-42", enqueuedRetry.submissionId)
+        assertEquals("Original createdAtEpochMs must be preserved on retry", 10_000L, enqueuedRetry.createdAtEpochMs)
+        assertEquals(1, pendingSubmissionDao.listForSession("machine-a", "coder", "sess-1").size)
+
+        // Gateway admits prompt -> status transitions to ADMITTED with admissionId
+        pendingSubmissionDao.markAdmitted(submissionId = "sub-fixed-uuid-42", admissionId = "adm-777")
+        val admitted = pendingSubmissionDao.getById("sub-fixed-uuid-42")
+        assertNotNull(admitted)
+        assertEquals(PendingSubmissionStatus.ADMITTED, admitted?.status)
+        assertEquals("adm-777", admitted?.admissionId)
+        assertTrue(pendingSubmissionDao.listPendingForMachine("machine-a").isEmpty())
+
+        // Duplicate enqueueIdempotent call after admission MUST NOT regress ADMITTED back to PENDING!
+        val afterAdmittedRetry = pendingSubmissionDao.enqueueIdempotent(initial.copy(createdAtEpochMs = 30_000L))
+        assertEquals(PendingSubmissionStatus.ADMITTED, afterAdmittedRetry.status)
+        assertEquals("adm-777", afterAdmittedRetry.admissionId)
+
+        // Second submission fails with non-admission error -> marked FAILED_NON_ADMITTED and deletable for draft restore
+        val second = PendingSubmissionEntity(
+            submissionId = "sub-fixed-uuid-43",
+            machineId = "machine-a",
+            profileName = "coder",
+            sessionId = "sess-1",
+            text = "Rejected prompt",
+            createdAtEpochMs = 40_000L,
+        )
+        pendingSubmissionDao.enqueueIdempotent(second)
+        pendingSubmissionDao.markFailedNonAdmitted("sub-fixed-uuid-43")
+        assertEquals(PendingSubmissionStatus.FAILED_NON_ADMITTED, pendingSubmissionDao.getById("sub-fixed-uuid-43")?.status)
+
+        pendingSubmissionDao.deleteById("sub-fixed-uuid-43")
+        assertNull(pendingSubmissionDao.getById("sub-fixed-uuid-43"))
+
+        pendingSubmissionDao.clearSettledForSession("machine-a", "coder", "sess-1")
+        assertTrue(pendingSubmissionDao.listForSession("machine-a", "coder", "sess-1").isEmpty())
     }
 
     @Test
@@ -256,7 +557,7 @@ class HyloDatabaseTest {
     }
 
     @Test
-    fun deletingMachine_cascadesToAgentProfilesWithoutTouchingSiblingMachines() = runTest {
+    fun deletingMachine_cascadesToProfilesSessionsAndOutboxWithoutTouchingSiblingMachines() = runTest {
         machineDao.upsert(sampleMachine(id = "machine-1", name = "Host One", isPrimary = true))
         machineDao.upsert(sampleMachine(id = "machine-2", name = "Host Two", isPrimary = false))
 
@@ -267,13 +568,59 @@ class HyloDatabaseTest {
                 sampleProfile(machineId = "machine-2", profileName = "default"),
             ),
         )
-        assertEquals(2, agentProfileDao.getProfilesForMachine("machine-1").size)
-        assertEquals(1, agentProfileDao.getProfilesForMachine("machine-2").size)
+        sessionSummaryDao.upsertAll(
+            listOf(
+                SessionSummaryEntity(
+                    machineId = "machine-1",
+                    profileName = "default",
+                    sessionId = "s-1",
+                    title = "Host 1 Chat",
+                    preview = "hi",
+                    lastReply = "hello",
+                    model = "gemini-4-carbon",
+                    updatedAtEpochMs = 1_000L,
+                ),
+                SessionSummaryEntity(
+                    machineId = "machine-2",
+                    profileName = "default",
+                    sessionId = "s-2",
+                    title = "Host 2 Chat",
+                    preview = "hi",
+                    lastReply = "hello",
+                    model = "gemini-4-carbon",
+                    updatedAtEpochMs = 1_000L,
+                ),
+            ),
+        )
+        pendingSubmissionDao.enqueueIdempotent(
+            PendingSubmissionEntity(
+                submissionId = "sub-1",
+                machineId = "machine-1",
+                profileName = "default",
+                sessionId = "s-1",
+                text = "pending",
+                createdAtEpochMs = 1_000L,
+            ),
+        )
+        pendingSubmissionDao.enqueueIdempotent(
+            PendingSubmissionEntity(
+                submissionId = "sub-2",
+                machineId = "machine-2",
+                profileName = "default",
+                sessionId = "s-2",
+                text = "pending",
+                createdAtEpochMs = 1_000L,
+            ),
+        )
 
         machineDao.deleteById("machine-1")
 
         assertEquals(emptyList<AgentProfileEntity>(), agentProfileDao.getProfilesForMachine("machine-1"))
         assertEquals(1, agentProfileDao.getProfilesForMachine("machine-2").size)
+        assertTrue(sessionSummaryDao.listForProfile("machine-1", "default").isEmpty())
+        assertEquals(1, sessionSummaryDao.listForProfile("machine-2", "default").size)
+        assertTrue(pendingSubmissionDao.listPendingForMachine("machine-1").isEmpty())
+        assertEquals(1, pendingSubmissionDao.listPendingForMachine("machine-2").size)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

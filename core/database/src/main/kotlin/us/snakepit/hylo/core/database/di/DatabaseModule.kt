@@ -13,6 +13,8 @@ import dagger.hilt.components.SingletonComponent
 import us.snakepit.hylo.core.database.HyloDatabase
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
 import javax.inject.Singleton
 
 @Module
@@ -36,6 +38,16 @@ object DatabaseModule {
     fun provideAgentProfileDao(
         database: HyloDatabase,
     ): AgentProfileDao = database.agentProfileDao()
+
+    @Provides
+    fun provideSessionSummaryDao(
+        database: HyloDatabase,
+    ): SessionSummaryDao = database.sessionSummaryDao()
+
+    @Provides
+    fun providePendingSubmissionDao(
+        database: HyloDatabase,
+    ): PendingSubmissionDao = database.pendingSubmissionDao()
 
     @Provides
     @Singleton
