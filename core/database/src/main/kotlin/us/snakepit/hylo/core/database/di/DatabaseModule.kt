@@ -1,0 +1,47 @@
+package us.snakepit.hylo.core.database.di
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStoreFile
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import us.snakepit.hylo.core.database.HyloDatabase
+import us.snakepit.hylo.core.database.dao.AgentProfileDao
+import us.snakepit.hylo.core.database.dao.MachineDao
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+
+    private const val PREFERENCES_STORE_NAME = "hylo_user_preferences"
+
+    @Provides
+    @Singleton
+    fun provideHyloDatabase(
+        @ApplicationContext context: Context,
+    ): HyloDatabase = HyloDatabase.build(context)
+
+    @Provides
+    fun provideMachineDao(
+        database: HyloDatabase,
+    ): MachineDao = database.machineDao()
+
+    @Provides
+    fun provideAgentProfileDao(
+        database: HyloDatabase,
+    ): AgentProfileDao = database.agentProfileDao()
+
+    @Provides
+    @Singleton
+    fun provideUserPreferencesDataStore(
+        @ApplicationContext context: Context,
+    ): DataStore<Preferences> = PreferenceDataStoreFactory.create(
+        produceFile = { context.preferencesDataStoreFile(PREFERENCES_STORE_NAME) },
+    )
+}

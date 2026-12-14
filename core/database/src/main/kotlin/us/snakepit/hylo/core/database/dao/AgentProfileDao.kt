@@ -1,0 +1,102 @@
+package us.snakepit.hylo.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.protocol.ProfileDescriptor
+
+@Dao
+interface AgentProfileDao {
+
+    @Query(
+        "SELECT * FROM agent_profiles WHERE machineId = :machineId " +
+            "ORDER BY CASE WHEN profileName = 'default' THEN 0 ELSE 1 END, profileName ASC",
+    )
+    fun observeProfilesForMachine(machineId: String): Flow<List<AgentProfileEntity>>
+
+    @Query("SELECT * FROM agent_profiles WHERE machineId = :machineId AND profileName = :profileName LIMIT 1")
+    fun observeProfile(machineId: String, profileName: String): Flow<AgentProfileEntity?>
+
+    @Query(
+        "SELECT * FROM agent_profiles WHERE machineId = :machineId " +
+            "ORDER BY CASE WHEN profileName = 'default' THEN 0 ELSE 1 END, profileName ASC",
+    )
+    suspend fun getProfilesForMachine(machineId: String): List<AgentProfileEntity>
+
+    @Query("SELECT * FROM agent_profiles WHERE machineId = :machineId AND profileName = :profileName LIMIT 1")
+    suspend fun getProfile(machineId: String, profileName: String): AgentProfileEntity?
+
+    @Upsert
+    suspend fun upsert(profile: AgentProfileEntity)
+
+    @Upsert
+    suspend fun upsertAll(profiles: List<AgentProfileEntity>)
+
+    @Query(
+        "UPDATE agent_profiles " +
+            "SET seedColorArgb = :seedColorArgb, shapeId = :shapeId, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName",
+    )
+    suspend fun updateAppearance(
+        machineId: String,
+        profileName: String,
+        seedColorArgb: Int,
+        shapeId: String,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query("DELETE FROM agent_profiles WHERE machineId = :machineId")
+    suspend fun deleteAllForMachine(machineId: String)
+
+    @Query("DELETE FROM agent_profiles WHERE machineId = :machineId AND profileName NOT IN (:keepProfileNames)")
+    suspend fun deleteProfilesNotIn(machineId: String, keepProfileNames: List<String>)
+
+    /**
+     * Atomically replaces cached profiles for [machineId] from a host roster refresh while preserving
+     * any existing per-profile `seedColorArgb` and `shapeId` customizations (`Task 8`).
+     */
+    @Transaction
+    suspend fun replaceForMachine(
+        machineId: String,
+        incoming: List<AgentProfileEntity>,
+    ) {
+        if (incoming.isEmpty()) {
+            deleteAllForMachine(machineId)
+            return
+        }
+        val existingByName = getProfilesForMachine(machineId).associateBy { it.profileName }
+        val merged = incoming.map { fresh ->
+            val previous = existingByName[fresh.profileName]
+            if (previous != null) {
+                fresh.copy(
+                    machineId = machineId,
+                    seedColorArgb = previous.seedColorArgb,
+                    shapeId = previous.shapeId,
+                )
+            } else {
+                fresh.copy(machineId = machineId)
+            }
+        }
+        deleteProfilesNotIn(machineId, merged.map { it.profileName })
+        upsertAll(merged)
+    }
+
+    @Transaction
+    suspend fun syncDescriptorsForMachine(
+        machineId: String,
+        descriptors: List<ProfileDescriptor>,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    ) {
+        val entities = descriptors.map { descriptor ->
+            AgentProfileEntity.fromProtocolDescriptor(
+                machineId = machineId,
+                descriptor = descriptor,
+                updatedAtEpochMs = updatedAtEpochMs,
+            )
+        }
+        replaceForMachine(machineId = machineId, incoming = entities)
+    }
+}
