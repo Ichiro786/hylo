@@ -247,6 +247,51 @@ class EndpointSecurityValidator(
         is EndpointValidationResult.Invalid -> throw EndpointSecurityException(result.reason, result.message)
     }
 
+    /**
+     * Resolves [host] via [dnsResolver] and, when [isCleartext] is `true`, enforces both
+     * [allowPrivateCleartext] opt-in and that **every** resolved [InetAddress] satisfies
+     * [isPermittedCleartextAddress] (`D11`).
+     *
+     * Used at OkHttp connect-time DNS resolution to close DNS-rebinding TOCTOU windows between
+     * pre-flight validation and socket connection.
+     */
+    @Throws(UnknownHostException::class, EndpointSecurityException::class)
+    fun resolveForConnect(
+        host: String,
+        isCleartext: Boolean,
+        allowPrivateCleartext: Boolean,
+    ): List<InetAddress> {
+        val unbracketedHost = host.trim().lowercase(Locale.ROOT).removeSurrounding("[", "]")
+        if (unbracketedHost.isEmpty()) {
+            throw UnknownHostException("Gateway hostname is empty.")
+        }
+        if (isCleartext && !allowPrivateCleartext) {
+            throw EndpointSecurityException(
+                reason = EndpointRejectionReason.CLEARTEXT_NOT_OPTED_IN,
+                message = "HTTPS is required unless 'Allow private LAN or Tailscale HTTP' is enabled.",
+            )
+        }
+        val resolvedAddresses = try {
+            dnsResolver.lookup(unbracketedHost)
+        } catch (unknownHost: UnknownHostException) {
+            throw unknownHost
+        } catch (securityEx: SecurityException) {
+            throw UnknownHostException("DNS resolution blocked while verifying '$unbracketedHost'.").apply {
+                initCause(securityEx)
+            }
+        }
+        if (resolvedAddresses.isEmpty()) {
+            throw UnknownHostException("No IP addresses resolved for '$unbracketedHost'.")
+        }
+        if (isCleartext && !resolvedAddresses.all { isPermittedCleartextAddress(it) }) {
+            throw EndpointSecurityException(
+                reason = EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN,
+                message = "Cleartext HTTP is permitted only on loopback, RFC1918 private LAN, IPv6 ULA (fc00::/7), or Tailscale CGNAT (100.64.0.0/10).",
+            )
+        }
+        return resolvedAddresses
+    }
+
     companion object {
         private fun isDefaultPort(scheme: String, port: Int): Boolean =
             (scheme == "https" && port == 443) || (scheme == "http" && port == 80)

@@ -8,9 +8,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
-import java.io.InputStreamReader
+import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -65,6 +67,7 @@ class LoopbackPkceSession internal constructor(
     val challenge: PkceChallenge,
     private val timeoutMs: Long,
     private val ioDispatcher: CoroutineDispatcher,
+    private val clientReadTimeoutMs: Int = DEFAULT_CLIENT_READ_TIMEOUT_MS,
 ) : Closeable {
 
     private val closed = AtomicBoolean(false)
@@ -109,8 +112,11 @@ class LoopbackPkceSession internal constructor(
                     val clientSocket = try {
                         serverSocket.accept()
                     } catch (_: SocketTimeoutException) {
-                        close()
-                        throw LoopbackPkceTimeoutException()
+                        if (deadlineNanos - System.nanoTime() <= 0L) {
+                            close()
+                            throw LoopbackPkceTimeoutException()
+                        }
+                        continue
                     } catch (e: SocketException) {
                         if (!isActive || closed.get()) {
                             ensureActive()
@@ -119,10 +125,26 @@ class LoopbackPkceSession internal constructor(
                         throw e
                     }
 
-                    val outcome = clientSocket.use { handleClientConnection(it) }
+                    val postAcceptRemainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                    if (postAcceptRemainingMs <= 0L) {
+                        runCatching { clientSocket.close() }
+                        close()
+                        throw LoopbackPkceTimeoutException()
+                    }
+                    val effectiveReadTimeoutMs = minOf(
+                        clientReadTimeoutMs.toLong(),
+                        postAcceptRemainingMs,
+                    ).coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
+
+                    val outcome = try {
+                        clientSocket.use { handleClientConnection(it, effectiveReadTimeoutMs) }
+                    } catch (_: IOException) {
+                        // Ignore speculative browser TCP preconnects or aborted local probes and keep listening.
+                        null
+                    }
                     if (outcome != null) {
                         close()
-                        return@withContext outcome.getOrThrow()
+                        return@withContext outcome
                     }
                 }
                 ensureActive()
@@ -140,34 +162,64 @@ class LoopbackPkceSession internal constructor(
         }
     }
 
-    private fun handleClientConnection(socket: Socket): Result<LoopbackCallbackResult>? {
-        socket.soTimeout = CLIENT_READ_TIMEOUT_MS
-        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
-        val requestLine = reader.readLine() ?: return null
+    private fun handleClientConnection(
+        socket: Socket,
+        readTimeoutMs: Int,
+    ): LoopbackCallbackResult? {
+        socket.soTimeout = readTimeoutMs
+        val input = BufferedInputStream(socket.getInputStream(), 4_096)
 
-        // Drain request headers up to CRLF blank line so closing the socket never triggers TCP RST.
+        val requestLine = when (val firstLine = readBoundedAsciiLine(input, MAX_LINE_BYTES)) {
+            BoundedLineResult.Eof -> return null
+            BoundedLineResult.TooLong -> {
+                writeHttpResponseSafe(
+                    socket = socket,
+                    statusLine = "400 Bad Request",
+                    contentType = "text/plain; charset=utf-8",
+                    body = "Request line exceeds maximum length.",
+                )
+                return null
+            }
+            is BoundedLineResult.Line -> firstLine.text
+        }
+        if (requestLine.isBlank()) return null
+
+        // Drain request headers up to CRLF blank line with per-line length bound so closing avoids TCP RST.
         var headerCount = 0
         while (headerCount < MAX_HEADER_LINES) {
-            val line = reader.readLine() ?: break
-            if (line.isEmpty()) break
-            headerCount++
+            when (val headerLine = readBoundedAsciiLine(input, MAX_LINE_BYTES)) {
+                BoundedLineResult.Eof -> break
+                BoundedLineResult.TooLong -> {
+                    writeHttpResponseSafe(
+                        socket = socket,
+                        statusLine = "400 Bad Request",
+                        contentType = "text/plain; charset=utf-8",
+                        body = "Header line exceeds maximum length.",
+                    )
+                    return null
+                }
+                is BoundedLineResult.Line -> {
+                    if (headerLine.text.isEmpty()) break
+                    headerCount++
+                }
+            }
         }
 
         val parts = requestLine.split(' ')
         if (parts.size < 2) {
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "400 Bad Request",
                 contentType = "text/plain; charset=utf-8",
                 body = "Malformed HTTP request",
             )
-            return Result.failure(LoopbackPkceException("Malformed loopback HTTP request line"))
+            return null
         }
 
         val method = parts[0]
         val rawTarget = parts[1]
         if (method != "GET") {
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "405 Method Not Allowed",
                 contentType = "text/plain; charset=utf-8",
@@ -178,7 +230,7 @@ class LoopbackPkceSession internal constructor(
 
         val path = rawTarget.substringBefore('?')
         if (path != CALLBACK_PATH) {
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "404 Not Found",
                 contentType = "text/plain; charset=utf-8",
@@ -188,23 +240,32 @@ class LoopbackPkceSession internal constructor(
         }
 
         val rawQuery = rawTarget.substringAfter('?', missingDelimiterValue = "")
-        val queryParams = parseQueryParams(rawQuery)
+        val queryParams = parseQueryParamsOrNull(rawQuery)
+        if (queryParams == null) {
+            writeHttpResponseSafe(
+                socket = socket,
+                statusLine = "400 Bad Request",
+                contentType = "text/plain; charset=utf-8",
+                body = "Malformed OAuth callback query parameters.",
+            )
+            return null
+        }
         val receivedState = queryParams["state"]
 
         if (!verifyStateConstantTime(expected = challenge.state, actual = receivedState)) {
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "400 Bad Request",
                 contentType = "text/plain; charset=utf-8",
                 body = "Invalid OAuth state (CSRF verification failed).",
             )
-            return Result.failure(PkceStateMismatchException())
+            return null
         }
 
         val oauthError = queryParams["error"]
         if (!oauthError.isNullOrBlank()) {
             val description = queryParams["error_description"]
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "400 Bad Request",
                 contentType = "text/html; charset=utf-8",
@@ -213,26 +274,24 @@ class LoopbackPkceSession internal constructor(
                     detail = "You can return to Hylo and retry.",
                 ),
             )
-            return Result.success(
-                LoopbackCallbackResult.OAuthError(
-                    error = oauthError,
-                    errorDescription = description,
-                ),
+            return LoopbackCallbackResult.OAuthError(
+                error = oauthError,
+                errorDescription = description,
             )
         }
 
         val code = queryParams["code"]
         if (code.isNullOrBlank()) {
-            writeHttpResponse(
+            writeHttpResponseSafe(
                 socket = socket,
                 statusLine = "400 Bad Request",
                 contentType = "text/plain; charset=utf-8",
                 body = "Missing authorization code.",
             )
-            return Result.failure(LoopbackPkceException("Missing authorization code on loopback callback"))
+            return null
         }
 
-        writeHttpResponse(
+        writeHttpResponseSafe(
             socket = socket,
             statusLine = "200 OK",
             contentType = "text/html; charset=utf-8",
@@ -241,13 +300,27 @@ class LoopbackPkceSession internal constructor(
                 detail = "Returning to Hylo...",
             ),
         )
-        return Result.success(
-            LoopbackCallbackResult.Authorized(
-                code = code,
-                codeVerifier = challenge.codeVerifier,
-                redirectUri = redirectUri,
-            ),
+        return LoopbackCallbackResult.Authorized(
+            code = code,
+            codeVerifier = challenge.codeVerifier,
+            redirectUri = redirectUri,
         )
+    }
+
+    private fun writeHttpResponseSafe(
+        socket: Socket,
+        statusLine: String,
+        contentType: String,
+        body: String,
+    ) {
+        runCatching {
+            writeHttpResponse(
+                socket = socket,
+                statusLine = statusLine,
+                contentType = contentType,
+                body = body,
+            )
+        }
     }
 
     private fun writeHttpResponse(
@@ -278,9 +351,45 @@ class LoopbackPkceSession internal constructor(
         const val HYLO_AUTH_COMPLETE_INTENT_URI =
             "intent://auth-complete#Intent;scheme=hylo;package=us.snakepit.hylo;end"
 
-        private const val CLIENT_READ_TIMEOUT_MS = 5_000
+        const val DEFAULT_CLIENT_READ_TIMEOUT_MS = 5_000
+        const val MAX_LINE_BYTES = 8_192
         private const val MAX_HEADER_LINES = 64
         private val MAX_SO_TIMEOUT_MS = Int.MAX_VALUE.toLong()
+
+        private sealed interface BoundedLineResult {
+            data object Eof : BoundedLineResult
+            data object TooLong : BoundedLineResult
+            data class Line(val text: String) : BoundedLineResult
+        }
+
+        private fun readBoundedAsciiLine(
+            input: InputStream,
+            maxBytes: Int,
+        ): BoundedLineResult {
+            val buffer = ByteArrayOutputStream(minOf(256, maxBytes))
+            var sawAnyByte = false
+            while (true) {
+                val byteVal = input.read()
+                if (byteVal == -1) {
+                    return if (!sawAnyByte) {
+                        BoundedLineResult.Eof
+                    } else {
+                        BoundedLineResult.Line(buffer.toString(Charsets.US_ASCII.name()))
+                    }
+                }
+                sawAnyByte = true
+                if (byteVal == '\n'.code) {
+                    return BoundedLineResult.Line(buffer.toString(Charsets.US_ASCII.name()))
+                }
+                if (byteVal == '\r'.code) {
+                    continue
+                }
+                if (buffer.size() >= maxBytes) {
+                    return BoundedLineResult.TooLong
+                }
+                buffer.write(byteVal)
+            }
+        }
 
         internal fun verifyStateConstantTime(
             expected: String,
@@ -292,19 +401,23 @@ class LoopbackPkceSession internal constructor(
             return MessageDigest.isEqual(expectedBytes, actualBytes)
         }
 
-        private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        private fun parseQueryParamsOrNull(rawQuery: String): Map<String, String>? {
             if (rawQuery.isBlank()) return emptyMap()
-            val map = LinkedHashMap<String, String>()
-            for (segment in rawQuery.split('&')) {
-                if (segment.isEmpty()) continue
-                val eq = segment.indexOf('=')
-                val rawKey = if (eq >= 0) segment.substring(0, eq) else segment
-                val rawVal = if (eq >= 0) segment.substring(eq + 1) else ""
-                val key = URLDecoder.decode(rawKey, "UTF-8")
-                val value = URLDecoder.decode(rawVal, "UTF-8")
-                map[key] = value
+            return try {
+                val map = LinkedHashMap<String, String>()
+                for (segment in rawQuery.split('&')) {
+                    if (segment.isEmpty()) continue
+                    val eq = segment.indexOf('=')
+                    val rawKey = if (eq >= 0) segment.substring(0, eq) else segment
+                    val rawVal = if (eq >= 0) segment.substring(eq + 1) else ""
+                    val key = URLDecoder.decode(rawKey, "UTF-8")
+                    val value = URLDecoder.decode(rawVal, "UTF-8")
+                    map[key] = value
+                }
+                map
+            } catch (_: IllegalArgumentException) {
+                null
             }
-            return map
         }
 
         private fun buildBounceHtml(
@@ -348,8 +461,10 @@ class LoopbackPkceServer(
     fun start(
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         challenge: PkceChallenge = PkceChallengeGenerator.generate(),
+        clientReadTimeoutMs: Int = LoopbackPkceSession.DEFAULT_CLIENT_READ_TIMEOUT_MS,
     ): LoopbackPkceSession {
         require(timeoutMs > 0L) { "PKCE loopback timeoutMs must be positive" }
+        require(clientReadTimeoutMs > 0) { "PKCE clientReadTimeoutMs must be positive" }
         val loopbackAddr = InetAddress.getByName("127.0.0.1")
         val serverSocket = ServerSocket(0, LISTEN_BACKLOG, loopbackAddr)
         return LoopbackPkceSession(
@@ -357,6 +472,7 @@ class LoopbackPkceServer(
             challenge = challenge,
             timeoutMs = timeoutMs,
             ioDispatcher = ioDispatcher,
+            clientReadTimeoutMs = clientReadTimeoutMs,
         )
     }
 

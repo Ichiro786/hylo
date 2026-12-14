@@ -14,6 +14,7 @@ import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
+import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import java.util.concurrent.TimeUnit
@@ -30,7 +31,10 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    fun provideOkHttpClient(
+        endpointSecurityValidator: EndpointSecurityValidator,
+    ): OkHttpClient = OkHttpClient.Builder()
+        .enforceCleartextEndpointSecurity(endpointSecurityValidator)
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)

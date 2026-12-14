@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -18,10 +19,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import us.snakepit.hylo.core.network.di.NetworkModule
 import us.snakepit.hylo.core.security.EndpointRejectionReason
+import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
+import java.io.IOException
 import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -541,5 +546,163 @@ class HermesGatewayRestClientTest {
         )
         assertEquals("local", authMe.userId)
         assertEquals("valid_deploy_tok", credentialVault.getCredentials(machineId)?.sessionToken)
+    }
+
+    @Test
+    fun sharedOkHttpAndCleartextDns_blocksDnsRebindingToPublicIpAndUnoptedCleartextAtConnectTime() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"version":"0.9.4","gateway_running":true,"gateway_state":"ready"}""")
+        }
+
+        // 1. Direct CleartextEnforcingDns lookup fails closed if hostname resolves to a public IP
+        val publicDns = CleartextEnforcingDns(
+            EndpointSecurityValidator {
+                listOf(InetAddress.getByAddress(byteArrayOf(203.toByte(), 0, 113, 42)))
+            },
+        )
+        try {
+            publicDns.lookup("rebind.example.test")
+            fail("Expected CleartextEnforcingDns to fail closed on public IP")
+        } catch (expected: UnknownHostException) {
+            val cause = expected.cause as? EndpointSecurityException
+            assertNotNull("Expected EndpointSecurityException cause", cause)
+            assertEquals(EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN, cause?.reason)
+        }
+
+        // 2. DNS-rebinding TOCTOU: lookup #1 (pre-flight) resolves private LAN IP 192.168.1.10,
+        //    lookup #2 (OkHttp connect-time Dns) flips to public IP 203.0.113.42 -> MUST fail closed!
+        val lookupCallCount = AtomicInteger(0)
+        val rebindingValidator = EndpointSecurityValidator { host ->
+            assertEquals("rebind.lan", host)
+            val attempt = lookupCallCount.incrementAndGet()
+            if (attempt == 1) {
+                listOf(InetAddress.getByAddress("rebind.lan", byteArrayOf(192.toByte(), 168.toByte(), 1, 10)))
+            } else {
+                listOf(InetAddress.getByAddress("rebind.lan", byteArrayOf(203.toByte(), 0, 113, 42)))
+            }
+        }
+        val sharedRebindOkHttp = NetworkModule.provideOkHttpClient(rebindingValidator)
+        val rebindRefresh = TokenRefreshCoordinator(
+            okHttpClient = sharedRebindOkHttp,
+            credentialVault = credentialVault,
+            endpointSecurityValidator = rebindingValidator,
+        )
+        val rebindRestClient = HermesGatewayRestClient(
+            okHttpClient = sharedRebindOkHttp,
+            credentialVault = credentialVault,
+            endpointSecurityValidator = rebindingValidator,
+            tokenRefreshCoordinator = rebindRefresh,
+        )
+
+        try {
+            rebindRestClient.probeStatus(
+                baseUrl = "http://rebind.lan:${server.port}",
+                allowPrivateCleartext = true,
+            )
+            fail("Expected DNS-rebinding TOCTOU flip to public IP to fail closed at connect time")
+        } catch (expected: GatewayNetworkException) {
+            val err = expected.error
+            assertTrue("Expected EndpointRejected on DNS rebinding, got $err", err is GatewayNetworkError.EndpointRejected)
+            assertEquals(
+                EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN,
+                (err as GatewayNetworkError.EndpointRejected).reason,
+            )
+        }
+        assertEquals("Pre-flight + connect-time DNS must both run", 2, lookupCallCount.get())
+        assertEquals("Zero TCP/HTTP requests may reach server on DNS-rebinding block", 0, server.requestCount)
+
+        // 3. Shared NetworkModule OkHttpClient fails closed on untagged cleartext even to 127.0.0.1,
+        //    and succeeds when tagged with CleartextRequestPolicy(allowPrivateCleartext = true)
+        val sharedLocalOkHttp = NetworkModule.provideOkHttpClient(validator)
+        try {
+            sharedLocalOkHttp.newCall(
+                Request.Builder()
+                    .url("${baseUrl()}/api/status")
+                    .get()
+                    .build(),
+            ).execute().close()
+            fail("Expected untagged cleartext request on shared OkHttpClient to fail closed")
+        } catch (expected: IOException) {
+            val cause = findEndpointSecurityCause(expected)
+            assertNotNull("Expected EndpointSecurityException cause", cause)
+            assertEquals(EndpointRejectionReason.CLEARTEXT_NOT_OPTED_IN, cause?.reason)
+        }
+        assertEquals(0, server.requestCount)
+
+        sharedLocalOkHttp.newCall(
+            Request.Builder()
+                .url("${baseUrl()}/api/status")
+                .withCleartextPolicy(allowPrivateCleartext = true)
+                .get()
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun refresh400NarrowedClearing_preservesTokensOnMalformed400AndClearsOnlyOnInvalidGrantOrSessionExpired() = runTest {
+        val machineId = "machine-narrow-400"
+        credentialVault.saveCustomHeaders(
+            machineId = machineId,
+            customHeaders = mapOf("CF-Access-Client-Id" to "cf-survives"),
+        )
+        credentialVault.saveNativeTokens(
+            machineId = machineId,
+            accessToken = "at_keep_on_malformed_400",
+            refreshToken = "rt_keep_on_malformed_400",
+            provider = "nous",
+        )
+
+        val refreshBodyRef = java.util.concurrent.atomic.AtomicReference(
+            """{"detail":"Malformed JSON payload from proxy"}""",
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/auth/native/refresh" -> MockResponse()
+                    .setResponseCode(400)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(refreshBodyRef.get())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        // 1. Plain / malformed 400 MUST preserve stored tokens
+        val malformedOutcome = refreshCoordinator.refresh(
+            machineId = machineId,
+            baseUrl = baseUrl(),
+            allowPrivateCleartext = true,
+            failedAccessToken = "at_keep_on_malformed_400",
+        )
+        assertTrue(
+            "Expected TransientFailure on plain 400, got $malformedOutcome",
+            malformedOutcome is AuthRefreshOutcome.TransientFailure,
+        )
+        val preserved = credentialVault.getCredentials(machineId)
+        assertEquals("at_keep_on_malformed_400", preserved?.accessToken)
+        assertEquals("rt_keep_on_malformed_400", preserved?.refreshToken)
+
+        // 2. Explicit 400 with error=invalid_grant MUST clear auth tokens and preserve custom headers
+        refreshBodyRef.set("""{"error":"invalid_grant","detail":"Refresh grant expired"}""")
+        val invalidGrantOutcome = refreshCoordinator.refresh(
+            machineId = machineId,
+            baseUrl = baseUrl(),
+            allowPrivateCleartext = true,
+            failedAccessToken = "at_keep_on_malformed_400",
+        )
+        assertTrue(
+            "Expected SessionExpired on 400 invalid_grant, got $invalidGrantOutcome",
+            invalidGrantOutcome is AuthRefreshOutcome.SessionExpired,
+        )
+        assertEquals("invalid_grant", (invalidGrantOutcome as AuthRefreshOutcome.SessionExpired).error)
+        val afterGrantClear = credentialVault.getCredentials(machineId)
+        assertNull(afterGrantClear?.accessToken)
+        assertNull(afterGrantClear?.refreshToken)
+        assertEquals("cf-survives", afterGrantClear?.customHeaders?.get("CF-Access-Client-Id"))
     }
 }

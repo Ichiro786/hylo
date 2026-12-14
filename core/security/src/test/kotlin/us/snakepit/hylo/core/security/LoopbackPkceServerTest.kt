@@ -111,30 +111,74 @@ class LoopbackPkceServerTest {
         }
     }
 
-    @Test(timeout = 10_000)
-    fun loopbackServer_rejectsMismatchedStateWith400AndFailsClosed() = runBlocking {
+    @Test(timeout = 15_000)
+    fun loopbackServer_survivesIdlePreconnectOversizedMalformedAndMismatchedStateThenCompletesValidCallback() = runBlocking {
         val server = LoopbackPkceServer()
-        server.start().use { session ->
+        server.start(clientReadTimeoutMs = 150).use { session ->
             val callbackDeferred = async(Dispatchers.IO) {
-                runCatching { session.awaitCallback() }
+                session.awaitCallback()
             }
 
-            val forgedUrl = URL("http://127.0.0.1:${session.port}/cb?code=gw_attacker&state=forged_wrong_state")
-            val conn = (forgedUrl.openConnection() as HttpURLConnection).apply {
+            // 1. Speculative idle browser TCP preconnect (never writes bytes, triggers SocketTimeoutException)
+            Socket().use { idlePreconnect ->
+                idlePreconnect.connect(InetSocketAddress("127.0.0.1", session.port), 2_000)
+                Thread.sleep(220)
+            }
+            assertFalse("Idle preconnect timeout must not close PKCE listener", session.isClosed)
+
+            // 2. Oversized request line (> 8192 bytes) must be capped, rejected with 400, and keep listening
+            Socket().use { oversizedSock ->
+                oversizedSock.connect(InetSocketAddress("127.0.0.1", session.port), 2_000)
+                oversizedSock.soTimeout = 3_000
+                val hugePath = "/cb?pad=" + "A".repeat(LoopbackPkceSession.MAX_LINE_BYTES + 256)
+                oversizedSock.getOutputStream().apply {
+                    write("GET $hugePath HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                val statusLine = oversizedSock.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+                assertTrue("Expected 400 on oversized line, got '$statusLine'", statusLine.contains("400"))
+            }
+            assertFalse("Oversized probe must not close PKCE listener", session.isClosed)
+
+            // 3. Malformed / missing-code request returns 400 and keeps listening
+            val missingCodeUrl = URL("http://127.0.0.1:${session.port}/cb?state=${session.challenge.state}")
+            val missingCodeConn = (missingCodeUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = false
                 connectTimeout = 3_000
                 readTimeout = 3_000
             }
-            assertEquals(400, conn.responseCode)
-            conn.disconnect()
+            assertEquals(400, missingCodeConn.responseCode)
+            missingCodeConn.disconnect()
+            assertFalse("Missing-code 400 must not close PKCE listener", session.isClosed)
 
-            val outcome = withTimeout(3_000) { callbackDeferred.await() }
-            assertTrue("Expected awaitCallback to fail on state mismatch", outcome.isFailure)
-            assertTrue(
-                "Expected PkceStateMismatchException, got ${outcome.exceptionOrNull()}",
-                outcome.exceptionOrNull() is PkceStateMismatchException,
-            )
+            // 4. Forged / mismatched OAuth state returns 400 and keeps listening (anti-local-DoS)
+            val forgedUrl = URL("http://127.0.0.1:${session.port}/cb?code=gw_attacker&state=forged_wrong_state")
+            val forgedConn = (forgedUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 3_000
+                readTimeout = 3_000
+            }
+            assertEquals(400, forgedConn.responseCode)
+            forgedConn.disconnect()
+            assertFalse("State-mismatch 400 must keep listener open for genuine callback", session.isClosed)
+
+            // 5. Subsequent valid callback on the SAME listener succeeds with 200 OK
+            val validUrl = URL("http://127.0.0.1:${session.port}/cb?code=gw_legit_after_probes&state=${session.challenge.state}")
+            val validConn = (validUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 3_000
+                readTimeout = 3_000
+            }
+            assertEquals(200, validConn.responseCode)
+            validConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            validConn.disconnect()
+
+            val result = withTimeout(3_000) { callbackDeferred.await() }
+            assertTrue("Expected Authorized after probes, got $result", result is LoopbackCallbackResult.Authorized)
+            assertEquals("gw_legit_after_probes", (result as LoopbackCallbackResult.Authorized).code)
             assertTrue(session.isClosed)
         }
     }

@@ -242,6 +242,17 @@ class HyloDatabaseTest {
         assertTrue(refreshedCoder.isActiveOnHost)
         assertEquals("Custom seedColorArgb must survive host sync", customColor, refreshedCoder.seedColorArgb)
         assertEquals("Custom shapeId must survive host sync", customShape, refreshedCoder.shapeId)
+
+        // Empty host roster guard: must NOT wipe cached profiles or user customizations
+        agentProfileDao.syncDescriptorsForMachine(
+            machineId = "machine-a",
+            descriptors = emptyList(),
+            updatedAtEpochMs = 4_000L,
+        )
+        val afterEmptyRoster = agentProfileDao.getProfilesForMachine("machine-a").associateBy { it.profileName }
+        assertEquals(setOf("default", "coder", "researcher"), afterEmptyRoster.keys)
+        assertEquals(customColor, afterEmptyRoster.getValue("coder").seedColorArgb)
+        assertEquals(customShape, afterEmptyRoster.getValue("coder").shapeId)
     }
 
     @Test

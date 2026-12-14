@@ -285,7 +285,7 @@ class OnboardingViewModel @Inject constructor(
                             current.copy(
                                 isAuthenticating = false,
                                 activeAuthProvider = null,
-                                statusNotice = SIGN_IN_CANCELLED_COPY,
+                                statusNotice = formatOAuthErrorNotice(callback),
                             )
                         }
                     }
@@ -504,6 +504,20 @@ class OnboardingViewModel @Inject constructor(
         const val SIGN_IN_CANCELLED_COPY: String =
             "Sign-in cancelled. No credentials were saved."
         private const val SESSION_TOKEN_PROVIDER_NAME: String = "session-token"
+
+        internal fun formatOAuthErrorNotice(callback: LoopbackCallbackResult.OAuthError): String {
+            val errorCode = callback.error.trim().ifBlank { "oauth_error" }
+            val description = callback.errorDescription
+                ?.trim()
+                ?.replace(Regex("\\s+"), " ")
+                ?.take(120)
+                ?.takeIf { it.isNotBlank() }
+            return if (description != null) {
+                "Sign-in declined: $errorCode ($description)"
+            } else {
+                "Sign-in declined: $errorCode"
+            }
+        }
 
         internal fun deriveDisplayName(normalizedBaseUrl: String): String {
             val host = runCatching { URI(normalizedBaseUrl).host }.getOrNull()

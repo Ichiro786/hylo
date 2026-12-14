@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!--
+        Android Network Security Config lacks CIDR syntax for RFC1918, IPv6 ULA (fc00::/7),
+        or Tailscale CGNAT (100.64.0.0/10) IP literals, and OkHttp 4.12 checks
+        Platform.isCleartextTrafficPermitted on every socket. Base cleartext is enabled at the
+        OS layer so opt-in private-LAN/Tailscale HTTP hosts connect on device, while Hylo's
+        shared OkHttp stack (EndpointSecurityValidator + CleartextEnforcingInterceptor +
+        CleartextEnforcingDns + CleartextPeerVerificationInterceptor) fails closed on unopted
+        cleartext and on any public IP at both pre-flight and connect-time DNS resolution (D11).
+    -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="true">local</domain>
-        <domain includeSubdomains="true">ts.net</domain>
-    </domain-config>
 </network-security-config>

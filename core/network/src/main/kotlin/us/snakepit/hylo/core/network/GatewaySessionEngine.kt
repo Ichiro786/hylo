@@ -7,9 +7,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,7 +46,6 @@ import us.snakepit.hylo.core.protocol.IncomingRpcFrame
 import us.snakepit.hylo.core.protocol.JsonRpcError
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.JsonRpcRequest
-import us.snakepit.hylo.core.protocol.PingResult
 import us.snakepit.hylo.core.protocol.ProfilesListParams
 import us.snakepit.hylo.core.protocol.ProfilesListResult
 import us.snakepit.hylo.core.protocol.RuntimeDescribeResult
@@ -101,6 +102,7 @@ class GatewaySessionEngine(
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val wsHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .enforceCleartextEndpointSecurity(endpointSecurityValidator)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -288,6 +290,7 @@ class GatewaySessionEngine(
             val wsUrl = validEndpoint.toWebSocketUrl("/api/ws")
             val upgradeRequest = Request.Builder()
                 .url(wsUrl)
+                .withCleartextPolicy(allowPrivateCleartext = machine.allowPrivateCleartext)
                 .applyCustomHeaders(customHeaders, allowAuthorization = false)
                 .header("Sec-WebSocket-Protocol", buildSubprotocolHeaderValue(ticketResponse.ticket))
                 .build()
@@ -302,6 +305,7 @@ class GatewaySessionEngine(
                 }
                 val handshakeOutcome = performAuthorityHandshake(
                     machine = machine,
+                    normalizedBaseUrl = validEndpoint.normalizedBaseUrl,
                     webSocket = webSocket,
                     socketContext = socketContext,
                     readyPayload = readyPayload,
@@ -406,6 +410,7 @@ class GatewaySessionEngine(
 
     private suspend fun performAuthorityHandshake(
         machine: MachineEntity,
+        normalizedBaseUrl: String,
         webSocket: WebSocket,
         socketContext: ActiveSocketContext,
         readyPayload: GatewayReadyPayload,
@@ -498,28 +503,41 @@ class GatewaySessionEngine(
                     paramsSerializer = ProfilesListParams.serializer(),
                 )
                 val err = resp.error
-                when {
+                val rpcProfiles = when {
                     err == null && resp.result != null ->
                         json.decodeFromJsonElement(ProfilesListResult.serializer(), resp.result!!)
                     err != null && err.code == JsonRpcErrorCodes.METHOD_NOT_FOUND -> null
                     err != null -> throw GatewayRpcException(GatewayMethods.PROFILES_LIST, err)
                     else -> null
                 }
+                if (rpcProfiles != null && rpcProfiles.profiles.isNotEmpty()) {
+                    rpcProfiles
+                } else {
+                    try {
+                        restClient.listProfiles(
+                            machineId = machine.machineId,
+                            baseUrl = normalizedBaseUrl,
+                            allowPrivateCleartext = machine.allowPrivateCleartext,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        rpcProfiles
+                    }
+                }
             }
 
             val runtimeResult = runtimeDeferred.await()
             val profilesResult = profilesDeferred.await()
 
-            if (profilesResult != null) {
+            if (profilesResult != null && profilesResult.profiles.isNotEmpty()) {
                 withContext(ioDispatcher) {
                     agentProfileDao.syncDescriptorsForMachine(
                         machineId = machine.machineId,
                         descriptors = profilesResult.profiles,
                         updatedAtEpochMs = clockEpochMs(),
                     )
-                    if (profilesResult.profiles.isNotEmpty() &&
-                        profilesResult.profiles.none { it.name == machine.activeProfileName }
-                    ) {
+                    if (profilesResult.profiles.none { it.name == machine.activeProfileName }) {
                         val fallbackProfile = profilesResult.profiles.firstOrNull { it.isDefault }?.name
                             ?: profilesResult.profiles.first().name
                         machineDao.updateActiveProfile(machine.machineId, fallbackProfile)
@@ -568,14 +586,20 @@ class GatewaySessionEngine(
                 delay(pingIntervalMs)
                 if (socketContext.disconnectDeferred.isCompleted) break
                 try {
-                    sendTypedRpc(
+                    val pingResponse = sendRawRpc(
                         webSocket = webSocket,
                         socketContext = socketContext,
                         method = GatewayMethods.PING,
                         params = EmptyRpcParams(),
                         paramsSerializer = EmptyRpcParams.serializer(),
-                        resultSerializer = PingResult.serializer(),
                     )
+                    val err = pingResponse.error
+                    if (err != null && err.code != JsonRpcErrorCodes.METHOD_NOT_FOUND) {
+                        throw GatewayRpcException(GatewayMethods.PING, err)
+                    }
+                    if (err == null && pingResponse.result == null) {
+                        throw IOException("JSON-RPC response for '${GatewayMethods.PING}' omitted result.")
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (pingFailure: Throwable) {
@@ -660,8 +684,13 @@ class GatewaySessionEngine(
         timeoutMs: Long,
         block: suspend () -> T,
     ): T = withContext(ioDispatcher) {
-        withTimeout(timeoutMs) {
-            block()
+        try {
+            withTimeout(timeoutMs) {
+                block()
+            }
+        } catch (_: TimeoutCancellationException) {
+            ensureActive()
+            throw IOException("RPC timeout")
         }
     }
 
@@ -715,7 +744,7 @@ class GatewaySessionEngine(
         val readyDeferred = CompletableDeferred<GatewayReadyPayload>()
         val disconnectDeferred = CompletableDeferred<SocketDisconnect>()
         private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<IncomingRpcFrame.Response>>()
-        private val answeredServerRequestIds = ConcurrentHashMap.newKeySet<String>()
+        private val answeredServerRequestIds = LinkedHashSet<String>()
         private val closedFlag = AtomicReference<SocketDisconnect?>(null)
 
         fun currentDisconnectOrNull(): SocketDisconnect? = closedFlag.get()
@@ -740,7 +769,21 @@ class GatewaySessionEngine(
             idString: String,
             rawId: JsonPrimitive,
         ) {
-            if (answeredServerRequestIds.add(idString)) {
+            val shouldReply = synchronized(answeredServerRequestIds) {
+                if (!answeredServerRequestIds.add(idString)) {
+                    false
+                } else {
+                    if (answeredServerRequestIds.size > MAX_ANSWERED_SERVER_REQUEST_IDS) {
+                        val iterator = answeredServerRequestIds.iterator()
+                        if (iterator.hasNext()) {
+                            iterator.next()
+                            iterator.remove()
+                        }
+                    }
+                    true
+                }
+            }
+            if (shouldReply) {
                 webSocket.send(
                     buildMethodNotFoundResponse(
                         id = rawId,
@@ -833,6 +876,7 @@ class GatewaySessionEngine(
         const val WS_CLOSE_AUTH_REJECTED: Int = 4401
         private const val NORMAL_CLOSE_CODE: Int = 1000
         private const val PROTOCOL_RETRY_CLOSE_CODE: Int = 4000
+        private const val MAX_ANSWERED_SERVER_REQUEST_IDS: Int = 256
 
         /**
          * Computes capped exponential reconnect backoff (`500ms` -> `30s`) with bounded jitter (`D14`).

@@ -82,6 +82,7 @@ class TokenRefreshCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val httpClient: OkHttpClient = okHttpClient.newBuilder()
+        .enforceCleartextEndpointSecurity(endpointSecurityValidator)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -167,6 +168,7 @@ class TokenRefreshCoordinator(
 
             val requestBuilder = Request.Builder()
                 .url("${validEndpoint.normalizedBaseUrl}/auth/native/refresh")
+                .withCleartextPolicy(allowPrivateCleartext = allowPrivateCleartext)
                 .header("Accept", "application/json")
                 .applyCustomHeaders(current.customHeaders, allowAuthorization = false)
                 .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
@@ -224,7 +226,7 @@ class TokenRefreshCoordinator(
                         )
                     }
 
-                    resp.code == 401 || resp.code == 400 -> {
+                    resp.code == 401 -> {
                         val parsedErr = parseAuthError(rawBody, json)
                         val errCode = parsedErr?.error?.ifBlank { "session_expired" } ?: "session_expired"
                         val errDetail = parsedErr?.detail?.ifBlank {
@@ -236,6 +238,30 @@ class TokenRefreshCoordinator(
                             error = errCode,
                             detail = errDetail,
                         )
+                    }
+
+                    resp.code == 400 -> {
+                        val parsedErr = parseAuthError(rawBody, json)
+                        val normalizedErrCode = parsedErr?.error?.trim()?.lowercase()
+                        if (normalizedErrCode != null && normalizedErrCode in TERMINAL_REFRESH_400_ERRORS) {
+                            val errDetail = parsedErr.detail.ifBlank {
+                                "Refresh token expired or invalid; start a new sign-in."
+                            }
+                            credentialVault.clearAuthTokens(machineId)
+                            emitSessionExpired(
+                                machineId = machineId,
+                                error = normalizedErrCode,
+                                detail = errDetail,
+                            )
+                        } else {
+                            val detail = extractErrorDetail(rawBody, resp.code, json)
+                            AuthRefreshOutcome.TransientFailure(
+                                GatewayNetworkError.HttpStatus(
+                                    statusCode = resp.code,
+                                    detail = detail,
+                                ),
+                            )
+                        }
                     }
 
                     resp.code in 300..399 -> {
@@ -295,6 +321,7 @@ class TokenRefreshCoordinator(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val TERMINAL_REFRESH_400_ERRORS = setOf("invalid_grant", "session_expired")
     }
 }
 
@@ -356,29 +383,38 @@ internal fun extractErrorDetail(rawBody: String, statusCode: Int, json: Json): S
 internal fun mapThrowableToNetworkError(
     throwable: Throwable,
     host: String,
-): GatewayNetworkError = when (throwable) {
-    is GatewayNetworkException -> throwable.error
-    is EndpointSecurityException -> GatewayNetworkError.EndpointRejected(
-        reason = throwable.reason,
-        message = throwable.message,
-    )
-    is UnknownHostException -> GatewayNetworkError.DnsFailure(
-        host = host,
-        message = "Unable to resolve '$host'. Check the hostname or network connection.",
-    )
-    is SSLException -> GatewayNetworkError.TlsFailure(
-        message = "TLS connection to '$host' failed. Verify the server certificate and HTTPS port.",
-    )
-    is SocketTimeoutException -> GatewayNetworkError.Timeout(
-        message = "Timed out waiting for '$host'.",
-    )
-    is ConnectException -> GatewayNetworkError.Unreachable(
-        message = "Could not connect to '$host'. Verify the Hermes Gateway Webapp is running.",
-    )
-    is SerializationException -> GatewayNetworkError.MalformedResponse(
-        message = "Gateway at '$host' returned an unexpected JSON payload.",
-    )
-    else -> GatewayNetworkError.Unreachable(
-        message = "Unable to reach '$host' (${throwable::class.java.simpleName}).",
-    )
+): GatewayNetworkError {
+    val securityCause = findEndpointSecurityCause(throwable)
+    if (securityCause != null) {
+        return GatewayNetworkError.EndpointRejected(
+            reason = securityCause.reason,
+            message = securityCause.message,
+        )
+    }
+    return when (throwable) {
+        is GatewayNetworkException -> throwable.error
+        is EndpointSecurityException -> GatewayNetworkError.EndpointRejected(
+            reason = throwable.reason,
+            message = throwable.message,
+        )
+        is UnknownHostException -> GatewayNetworkError.DnsFailure(
+            host = host,
+            message = "Unable to resolve '$host'. Check the hostname or network connection.",
+        )
+        is SSLException -> GatewayNetworkError.TlsFailure(
+            message = "TLS connection to '$host' failed. Verify the server certificate and HTTPS port.",
+        )
+        is SocketTimeoutException -> GatewayNetworkError.Timeout(
+            message = "Timed out waiting for '$host'.",
+        )
+        is ConnectException -> GatewayNetworkError.Unreachable(
+            message = "Could not connect to '$host'. Verify the Hermes Gateway Webapp is running.",
+        )
+        is SerializationException -> GatewayNetworkError.MalformedResponse(
+            message = "Gateway at '$host' returned an unexpected JSON payload.",
+        )
+        else -> GatewayNetworkError.Unreachable(
+            message = "Unable to reach '$host' (${throwable::class.java.simpleName}).",
+        )
+    }
 }

@@ -57,6 +57,9 @@ interface AgentProfileDao {
     /**
      * Atomically replaces cached profiles for [machineId] from a host roster refresh while preserving
      * any existing per-profile `seedColorArgb` and `shapeId` customizations (`Task 8`).
+     *
+     * Guards against an empty remote list so transient host startup or misconfiguration never wipes
+     * cached user-customized agent identities.
      */
     @Transaction
     suspend fun replaceForMachine(
@@ -64,7 +67,6 @@ interface AgentProfileDao {
         incoming: List<AgentProfileEntity>,
     ) {
         if (incoming.isEmpty()) {
-            deleteAllForMachine(machineId)
             return
         }
         val existingByName = getProfilesForMachine(machineId).associateBy { it.profileName }

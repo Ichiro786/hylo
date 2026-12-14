@@ -106,6 +106,7 @@ class HermesGatewayRestClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val httpClient: OkHttpClient = okHttpClient.newBuilder()
+        .enforceCleartextEndpointSecurity(endpointSecurityValidator)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -253,6 +254,7 @@ class HermesGatewayRestClient(
         try {
             executeRawJsonCall(
                 endpoint = valid,
+                allowPrivateCleartext = allowPrivateCleartext,
                 path = "/api/auth/me",
                 method = "GET",
                 body = null,
@@ -327,6 +329,7 @@ class HermesGatewayRestClient(
         val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
         executeRawJsonCall(
             endpoint = valid,
+            allowPrivateCleartext = allowPrivateCleartext,
             path = path,
             method = method,
             body = body,
@@ -354,6 +357,7 @@ class HermesGatewayRestClient(
         try {
             executeRawJsonCall(
                 endpoint = valid,
+                allowPrivateCleartext = allowPrivateCleartext,
                 path = path,
                 method = method,
                 body = bodyFactory(),
@@ -380,6 +384,7 @@ class HermesGatewayRestClient(
                     try {
                         executeRawJsonCall(
                             endpoint = valid,
+                            allowPrivateCleartext = allowPrivateCleartext,
                             path = path,
                             method = method,
                             body = bodyFactory(),
@@ -419,6 +424,7 @@ class HermesGatewayRestClient(
 
     private suspend fun <T> executeRawJsonCall(
         endpoint: EndpointValidationResult.Valid,
+        allowPrivateCleartext: Boolean,
         path: String,
         method: String,
         body: RequestBody?,
@@ -428,6 +434,7 @@ class HermesGatewayRestClient(
     ): T {
         val requestBuilder = Request.Builder()
             .url("${endpoint.normalizedBaseUrl}$path")
+            .withCleartextPolicy(allowPrivateCleartext = allowPrivateCleartext)
             .header("Accept", "application/json")
             .applyCustomHeaders(customHeaders, allowAuthorization = false)
 

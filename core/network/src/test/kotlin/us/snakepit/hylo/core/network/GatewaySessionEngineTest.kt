@@ -49,7 +49,9 @@ import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -606,7 +608,10 @@ class GatewaySessionEngineTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        // Server pushes an unhandled Wave 1 server->client request
+        // Server pushes an unhandled Wave 1 server->client request (plus duplicate ID -> answered once)
+        activeServerSockets.single().send(
+            """{"jsonrpc":"2.0","id":"srq-9","method":"window.read","params":{}}""",
+        )
         activeServerSockets.single().send(
             """{"jsonrpc":"2.0","id":"srq-9","method":"window.read","params":{}}""",
         )
@@ -616,6 +621,15 @@ class GatewaySessionEngineTest {
         assertEquals("srq-9", errorReply["id"]?.jsonPrimitive?.content)
         val errObj = errorReply["error"]!!.jsonObject
         assertEquals(JsonRpcErrorCodes.METHOD_NOT_FOUND, errObj["code"]?.jsonPrimitive?.intOrNull)
+
+        // Verify bounded FIFO ring (> 256 distinct server requests complete cleanly)
+        for (i in 1..260) {
+            activeServerSockets.single().send(
+                """{"jsonrpc":"2.0","id":"srq-bulk-$i","method":"window.read","params":{}}""",
+            )
+            val reply = serverReplies.receiveRealTime()
+            assertEquals("srq-bulk-$i", reply["id"]?.jsonPrimitive?.content)
+        }
 
         engine.disconnect()
     }
@@ -955,6 +969,371 @@ class GatewaySessionEngineTest {
 
             val reauth = awaitItem()
             assertTrue("Expected live engine to transition to ReauthRequired, got $reauth", reauth is ConnectionStatus.ReauthRequired)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        engine.disconnect()
+    }
+
+    @Test
+    fun missingGatewayReady_timesOutInAwaitOnIoTransitionsToReconnectingAndRedialsWithFreshTicket() = runTest {
+        val machine = seedMachine()
+        val mintedTickets = CopyOnWriteArrayList<String>()
+        val upgradedProtocols = CopyOnWriteArrayList<String>()
+        val wsUpgrades = AtomicInteger(0)
+
+        val serverSocketListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                val attempt = wsUpgrades.incrementAndGet()
+                if (attempt >= 2) {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                    )
+                }
+                // Attempt 1 intentionally omits gateway.ready to trigger rpcTimeoutMs inside awaitOnIo!
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"capabilities_result":{"server_requests":[]},"skin_etag":"","per_session_replay":[],"open_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-ready-timeout","profile_id":"default","authority_epoch":3,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}],"bot_mode_protocol":true,"install_id":"inst-ready-timeout"}}""",
+                    )
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> {
+                    val ticket = "wst_ready_${mintedTickets.size + 1}"
+                    mintedTickets.add(ticket)
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ticket":"$ticket","ttl_seconds":30}""")
+                }
+                "/api/ws" -> {
+                    upgradedProtocols.add(request.getHeader("Sec-WebSocket-Protocol").orEmpty())
+                    MockResponse()
+                        .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                        .withWebSocketUpgrade(serverSocketListener)
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = backgroundScope,
+            rpcTimeoutMs = 150L,
+            initialBackoffMs = 100L,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        engine.connectionState.test(timeout = 2.seconds) {
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+            engine.connect(machine.machineId)
+            assertTrue(awaitItem() is ConnectionStatus.Connecting)
+
+            // TimeoutCancellationException in awaitOnIo MUST convert to IOException -> Reconnecting!
+            val reconnecting = awaitItem()
+            assertTrue("Expected Reconnecting after missing gateway.ready, got $reconnecting", reconnecting is ConnectionStatus.Reconnecting)
+            assertEquals(1, (reconnecting as ConnectionStatus.Reconnecting).attempt)
+            assertEquals("RPC timeout", reconnecting.lastError)
+
+            advanceTimeBy(100L)
+            runCurrent()
+
+            val connected = awaitItem()
+            assertTrue("Expected Connected on second upgrade, got $connected", connected is ConnectionStatus.Connected)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(listOf("wst_ready_1", "wst_ready_2"), mintedTickets.toList())
+        assertEquals(
+            listOf(
+                "hermes-gateway-v1, hermes-gateway-ticket.wst_ready_1",
+                "hermes-gateway-v1, hermes-gateway-ticket.wst_ready_2",
+            ),
+            upgradedProtocols.toList(),
+        )
+        assertEquals(2, wsUpgrades.get())
+
+        engine.disconnect()
+    }
+
+    @Test
+    fun ignoredPingOnHalfOpenSocket_closesSocketAndRedialsWithFreshTicket_whilePing32601StaysConnected() = runTest {
+        val machine = seedMachine()
+        val mintedTickets = CopyOnWriteArrayList<String>()
+        val upgradedProtocols = CopyOnWriteArrayList<String>()
+        val firstSocketClosedByClient = Channel<Int>(Channel.BUFFERED)
+        val secondSocketPings = Channel<JsonObject>(Channel.UNLIMITED)
+        val socketSeq = AtomicInteger(0)
+
+        val serverSocketListener = object : ServerWsListener() {
+            private val mySocketNumber = AtomicInteger(0)
+
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                mySocketNumber.set(socketSeq.incrementAndGet())
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"capabilities_result":{"server_requests":[]},"skin_etag":"","per_session_replay":[],"open_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-ping-timeout","profile_id":"default","authority_epoch":4,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}],"bot_mode_protocol":true,"install_id":"inst-ping-timeout"}}""",
+                    )
+                    GatewayMethods.PING -> {
+                        if (widgetSocketIndex(webSocket) == 1) {
+                            // Half-open socket #1: deliberately ignore ping so awaitOnIo times out!
+                        } else {
+                            // Socket #2: gateway returns -32601 Method not found -> must be treated as alive!
+                            secondSocketPings.trySend(frame)
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","error":{"code":-32601,"message":"Method not found: ping"}}""",
+                            )
+                        }
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (widgetSocketIndex(webSocket) == 1) {
+                    firstSocketClosedByClient.trySend(code)
+                }
+                super.onClosing(webSocket, code, reason)
+            }
+
+            private fun widgetSocketIndex(webSocket: WebSocket): Int =
+                trackedServerSockets.indexOf(webSocket) + 1
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> {
+                    val ticket = "wst_ping_${mintedTickets.size + 1}"
+                    mintedTickets.add(ticket)
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"ticket":"$ticket","ttl_seconds":30}""")
+                }
+                "/api/ws" -> {
+                    upgradedProtocols.add(request.getHeader("Sec-WebSocket-Protocol").orEmpty())
+                    MockResponse()
+                        .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                        .withWebSocketUpgrade(serverSocketListener)
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = backgroundScope,
+            pingIntervalMs = 200L,
+            rpcTimeoutMs = 150L,
+            initialBackoffMs = 100L,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        engine.connectionState.test(timeout = 2.seconds) {
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+            engine.connect(machine.machineId)
+            assertTrue(awaitItem() is ConnectionStatus.Connecting)
+            assertTrue(awaitItem() is ConnectionStatus.Connected)
+
+            // Trigger ping #1 on half-open socket #1 -> server ignores -> client closes & transitions to Reconnecting
+            advanceTimeBy(200L)
+            runCurrent()
+
+            val closeCode = firstSocketClosedByClient.receiveRealTime(2_000L)
+            assertEquals(4000, closeCode)
+
+            val reconnecting = awaitItem()
+            assertTrue("Expected Reconnecting after ignored ping, got $reconnecting", reconnecting is ConnectionStatus.Reconnecting)
+
+            advanceTimeBy(100L)
+            runCurrent()
+
+            val reconnected = awaitItem()
+            assertTrue("Expected Connected after redial with fresh ticket, got $reconnected", reconnected is ConnectionStatus.Connected)
+
+            // Trigger ping on socket #2 where server answers -32601 -> socket MUST stay Connected!
+            advanceTimeBy(200L)
+            runCurrent()
+            val pingOnSecond = secondSocketPings.receiveRealTime(2_000L)
+            assertEquals(GatewayMethods.PING, pingOnSecond["method"]?.jsonPrimitive?.content)
+            expectNoEvents()
+            assertTrue(engine.connectionState.value is ConnectionStatus.Connected)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(listOf("wst_ping_1", "wst_ping_2"), mintedTickets.toList())
+        assertEquals(
+            listOf(
+                "hermes-gateway-v1, hermes-gateway-ticket.wst_ping_1",
+                "hermes-gateway-v1, hermes-gateway-ticket.wst_ping_2",
+            ),
+            upgradedProtocols.toList(),
+        )
+
+        engine.disconnect()
+    }
+
+    @Test
+    fun profilesHydrationGuard_fallsBackToRestOn32601AndPreservesCachedProfilesOnEmptyRoster() = runTest {
+        val machine = seedMachine()
+        agentProfileDao.syncDescriptorsForMachine(
+            machineId = machine.machineId,
+            descriptors = listOf(
+                ProfileDescriptor(
+                    name = "coder",
+                    displayName = "Cached Coder",
+                    model = "cached-model",
+                    provider = "google",
+                ),
+            ),
+            updatedAtEpochMs = 1_000L,
+        )
+        agentProfileDao.updateAppearance(
+            machineId = machine.machineId,
+            profileName = "coder",
+            seedColorArgb = AgentIdentityDefaults.PLUM_EDITORIAL_ARGB,
+            shapeId = "GEM",
+            updatedAtEpochMs = 2_000L,
+        )
+
+        val returnEmptyRoster = AtomicBoolean(false)
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
+
+        val serverSocketListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                serverSockets.add(webSocket)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":false}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_CAPABILITIES -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-guard","profile_id":"default","authority_epoch":1,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> {
+                        if (returnEmptyRoster.get()) {
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"profiles":[]}}""")
+                        } else {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","error":{"code":-32601,"message":"Method not found"}}""",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_guard","ttl_seconds":30}""")
+                "/api/profiles" -> {
+                    val body = if (returnEmptyRoster.get()) {
+                        """{"profiles":[]}"""
+                    } else {
+                        """{"profiles":[{"name":"default","display_name":"Hermes","is_default":true},{"name":"coder","display_name":"Coder via REST","model":"gemini-4-carbon","provider":"google"}]}"""
+                    }
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(body)
+                }
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(serverSocketListener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = backgroundScope,
+            initialBackoffMs = 100L,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        engine.connectionState.test {
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+            engine.connect(machine.machineId)
+            assertTrue(awaitItem() is ConnectionStatus.Connecting)
+            assertTrue(awaitItem() is ConnectionStatus.Connected)
+
+            // 1. REST fallback hydrated roster while preserving custom appearance
+            val afterRestFallback = agentProfileDao.getProfilesForMachine(machine.machineId).associateBy { it.profileName }
+            assertEquals(setOf("default", "coder"), afterRestFallback.keys)
+            assertEquals("Coder via REST", afterRestFallback.getValue("coder").displayName)
+            assertEquals(AgentIdentityDefaults.PLUM_EDITORIAL_ARGB, afterRestFallback.getValue("coder").seedColorArgb)
+            assertEquals("GEM", afterRestFallback.getValue("coder").shapeId)
+
+            // 2. Reconnect when both RPC and REST return empty profiles -> cached profiles MUST remain intact!
+            returnEmptyRoster.set(true)
+            serverSockets.first().close(1012, "restart")
+            assertTrue(awaitItem() is ConnectionStatus.Reconnecting)
+            advanceTimeBy(100L)
+            runCurrent()
+            assertTrue(awaitItem() is ConnectionStatus.Connected)
+
+            val afterEmptySync = agentProfileDao.getProfilesForMachine(machine.machineId).associateBy { it.profileName }
+            assertEquals(setOf("default", "coder"), afterEmptySync.keys)
+            assertEquals(AgentIdentityDefaults.PLUM_EDITORIAL_ARGB, afterEmptySync.getValue("coder").seedColorArgb)
+            assertEquals("GEM", afterEmptySync.getValue("coder").shapeId)
             cancelAndIgnoreRemainingEvents()
         }
 

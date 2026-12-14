@@ -107,6 +107,18 @@ class HyloTypographyTest {
         val bytes = context.assets.open(HyloTypography.GOOGLE_SANS_FLEX_ASSET_PATH).use { it.readBytes() }
         assertTrue("Expected bundled GoogleSansFlex.ttf > 1MB, was ${bytes.size}", bytes.size > 1_000_000)
 
+        val googleOfl = context.assets.open("fonts/OFL-GoogleSansFlex.txt").bufferedReader(Charsets.UTF_8).use {
+            it.readText()
+        }
+        assertTrue(googleOfl.contains("Copyright 2015 Google LLC"))
+        assertTrue(googleOfl.contains("SIL OPEN FONT LICENSE Version 1.1"))
+
+        val jetBrainsOfl = context.assets.open("fonts/OFL-JetBrainsMono.txt").bufferedReader(Charsets.UTF_8).use {
+            it.readText()
+        }
+        assertTrue(jetBrainsOfl.contains("JetBrains Mono Project Authors"))
+        assertTrue(jetBrainsOfl.contains("SIL OPEN FONT LICENSE Version 1.1"))
+
         val monoFamily = HyloMonoFontFamily as FontListFontFamily
         val weights = monoFamily.fonts.filterIsInstance<ResourceFont>().map { it.weight }.toSet()
         assertEquals(setOf(FontWeight.Normal, FontWeight.Medium), weights)

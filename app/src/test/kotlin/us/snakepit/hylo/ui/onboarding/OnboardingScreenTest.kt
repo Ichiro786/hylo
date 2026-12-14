@@ -624,4 +624,75 @@ class OnboardingScreenTest {
             assertTrue(database.machineDao().listMachines().isEmpty())
         }
     }
+
+    @Test
+    fun oauthErrorCallback_surfacesDistinctSignInDeclinedCopyInsteadOfCancelled() {
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return when (request.path?.substringBefore('?')) {
+                        "/api/status" -> MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"version":"0.9.4","gateway_running":true,"gateway_state":"ready","auth_required":true}""")
+                        "/api/auth/providers" -> MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"providers":[{"name":"nous","display_name":"Nous","supports_password":false}]}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
+        mockWebServer = server
+        val baseUrl = "http://127.0.0.1:${server.port}"
+
+        val decliningBrowserLauncher = NativeAuthTabLauncher { _, authorizeUrl ->
+            val parsed = authorizeUrl.toHttpUrl()
+            val redirectUri = parsed.queryParameter("redirect_uri")!!
+            val state = parsed.queryParameter("state")!!
+            Thread {
+                val callbackUrl = "$redirectUri?error=access_denied&state=$state"
+                OkHttpClient().newCall(Request.Builder().url(callbackUrl).get().build()).execute().close()
+            }.start()
+        }
+
+        val viewModel = buildViewModel()
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                OnboardingScreen(
+                    viewModel = viewModel,
+                    onOnboardingComplete = {},
+                    authTabLauncher = decliningBrowserLauncher,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(OnboardingTestTags.ADVANCED_NETWORK_TOGGLE).performScrollTo().performClick()
+        composeTestRule.onNodeWithTag(OnboardingTestTags.ALLOW_CLEARTEXT_SWITCH).performScrollTo().performClick()
+        composeTestRule.onNodeWithTag(OnboardingTestTags.URL_INPUT).performScrollTo().performTextInput(baseUrl)
+        composeTestRule.onNodeWithTag(OnboardingTestTags.CHECK_HOST_BUTTON).performScrollTo().performClick()
+
+        awaitMainLooperCondition(description = { viewModel.uiState.value.toString() }) {
+            viewModel.uiState.value.probedHost != null && !viewModel.uiState.value.isProbing
+        }
+
+        composeTestRule
+            .onNodeWithTag("${OnboardingTestTags.PROVIDER_CARD_PREFIX}nous")
+            .performScrollTo()
+            .performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            !viewModel.uiState.value.isAuthenticating &&
+                composeTestRule
+                    .onAllNodes(androidx.compose.ui.test.hasText("Sign-in declined: access_denied"))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Sign-in declined: access_denied").assertIsDisplayed()
+        composeTestRule.onNodeWithText(OnboardingViewModel.SIGN_IN_CANCELLED_COPY).assertDoesNotExist()
+    }
 }
