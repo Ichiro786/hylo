@@ -25,7 +25,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.serializer
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -34,11 +40,15 @@ import okhttp3.WebSocketListener
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
+import us.snakepit.hylo.core.protocol.CanonicalEventsParams
+import us.snakepit.hylo.core.protocol.CanonicalEventsResult
 import us.snakepit.hylo.core.protocol.ClientCapabilitiesParams
 import us.snakepit.hylo.core.protocol.ClientCapabilitiesResult
 import us.snakepit.hylo.core.protocol.ClientHelloParams
 import us.snakepit.hylo.core.protocol.EmptyRpcParams
 import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
 import us.snakepit.hylo.core.protocol.GatewayMethods
 import us.snakepit.hylo.core.protocol.GatewayReadyPayload
 import us.snakepit.hylo.core.protocol.HyloJson
@@ -46,13 +56,18 @@ import us.snakepit.hylo.core.protocol.IncomingRpcFrame
 import us.snakepit.hylo.core.protocol.JsonRpcError
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.JsonRpcRequest
+import us.snakepit.hylo.core.protocol.OpenRequestEntry
 import us.snakepit.hylo.core.protocol.ProfilesListParams
 import us.snakepit.hylo.core.protocol.ProfilesListResult
 import us.snakepit.hylo.core.protocol.RuntimeDescribeResult
 import us.snakepit.hylo.core.protocol.ServerRequestFrame
+import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionResumedResult
-import us.snakepit.hylo.core.protocol.buildMethodNotFoundResponse
+import us.snakepit.hylo.core.protocol.buildJsonRpcErrorResponse
+import us.snakepit.hylo.core.protocol.buildJsonRpcSuccessResponse
 import us.snakepit.hylo.core.protocol.buildSubprotocolHeaderValue
+import us.snakepit.hylo.core.protocol.decodeGatewayEvent
+import us.snakepit.hylo.core.protocol.decodeServerRequestPayload
 import us.snakepit.hylo.core.protocol.parseIncomingRpcFrame
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointSecurityException
@@ -64,22 +79,40 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlin.random.Random
 
+data class ReplayWatermark(
+    val replayEpoch: String = "",
+    val lastSequence: Long = 0L,
+    val authorityEpoch: Long? = null,
+    val profileName: String? = null,
+)
+
+data class SessionReloadSignal(
+    val machineId: String,
+    val sessionId: String,
+    val reason: String,
+)
+
+data class SessionCatchUpOutcome(
+    val sessionId: String,
+    val eventsResult: CanonicalEventsResult?,
+    val replayEpochChanged: Boolean,
+    val transcriptReloadRequired: Boolean,
+)
+
+data class PendingServerRequest(
+    val id: String,
+    val rawId: JsonPrimitive,
+    val machineId: String,
+    val sessionId: String,
+    val method: String,
+    val payload: ServerRequestPayload,
+    val isReplayed: Boolean = false,
+    val receivedAtEpochMs: Long,
+)
+
 /**
- * Canonical Hermes Gateway Webapp `/api/ws` (`hermes-gateway-v1`) connection & authority handshake
- * engine (`D1`, `D10`, `D11`, `D13`, `D14`).
- *
- * - Mints a fresh 30-second single-use ticket via `POST /api/auth/ws-ticket` before every dial and reconnect.
- * - Upgrades `/api/ws` carrying `Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.<ticket>`
- *   with zero credentials in the URL query string or `Authorization` header.
- * - Executes `client.hello` (`capabilities = {server_requests = true}`, `watermarks`, `session_epochs`)
- *   when `gateway.ready.resumed_handshake == true`, falling back automatically on `-32601` to
- *   `client.capabilities({server_requests = true})` on the same WebSocket.
- * - Fetches `runtime.describe` + `profiles.list` immediately to hydrate [AgentProfileDao] while
- *   preserving user-customized seed colors and polygon shapes.
- * - Answers any incoming Wave 1 `server_request` immediately with JSON-RPC `-32601` (`Method not found`)
- *   so the agent never blocks waiting for an interactive UI handler.
- * - Maintains liveness via `ping` every [pingIntervalMs] (`25s`), reconnects with capped exponential
- *   backoff (`500ms` -> `30s` + `±20%` jitter), and triggers singleflight refresh on WebSocket close `4401`.
+ * Canonical Hermes Gateway Webapp `/api/ws` (`hermes-gateway-v1`) multiplexed RPC, event catch-up,
+ * and selective `server_requests` routing engine (`D1`, `D10`, `D11`, `D13`, `D14`, `W2-D2`, `W2-D4`, `W2-D8`).
  */
 class GatewaySessionEngine(
     okHttpClient: OkHttpClient,
@@ -100,6 +133,8 @@ class GatewaySessionEngine(
         Random.Default.nextDouble(-DEFAULT_JITTER_RATIO, DEFAULT_JITTER_RATIO)
     },
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    private val clientIdentity: CanonicalClientIdentity = CanonicalClientIdentity.hylo(),
+    private val deltaDeduplicator: StreamDeltaDeduplicator = StreamDeltaDeduplicator(),
 ) {
     private val wsHttpClient: OkHttpClient = okHttpClient.newBuilder()
         .enforceCleartextEndpointSecurity(endpointSecurityValidator)
@@ -113,19 +148,26 @@ class GatewaySessionEngine(
     private val _activeMachineId = MutableStateFlow<String?>(null)
     val activeMachineId: StateFlow<String?> = _activeMachineId.asStateFlow()
 
-    private val _events = MutableSharedFlow<GatewayEvent>(extraBufferCapacity = 64)
-    val events: SharedFlow<GatewayEvent> = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<GatewayEventEnvelope>(extraBufferCapacity = 256)
+    val events: SharedFlow<GatewayEventEnvelope> = _events.asSharedFlow()
+
+    private val _snapshotReloadRequired = MutableSharedFlow<SessionReloadSignal>(extraBufferCapacity = 32)
+    val snapshotReloadRequired: SharedFlow<SessionReloadSignal> = _snapshotReloadRequired.asSharedFlow()
+
+    private val _pendingServerRequests = MutableStateFlow<List<PendingServerRequest>>(emptyList())
+    val pendingServerRequests: StateFlow<List<PendingServerRequest>> = _pendingServerRequests.asStateFlow()
 
     private val requestIdCounter = AtomicLong(0L)
     private val activeWebSocketRef = AtomicReference<WebSocket?>(null)
+    private val connectedSessionRef = AtomicReference<ConnectedSocketSession?>(null)
     private val stateLock = Any()
     private var connectionJob: Job? = null
 
-    private val perMachineWatermarks = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
-    private val perMachineSessionEpochs = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    private val perMachineWatermarks = ConcurrentHashMap<String, ConcurrentHashMap<String, ReplayWatermark>>()
 
     private val rootExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         val machineId = _activeMachineId.value.orEmpty()
+        connectedSessionRef.set(null)
         closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "engine error")
         _connectionState.value = if (machineId.isNotEmpty()) {
             ConnectionStatus.Reconnecting(
@@ -139,18 +181,186 @@ class GatewaySessionEngine(
         }
     }
 
+    fun getSessionWatermark(
+        machineId: String,
+        sessionId: String,
+    ): ReplayWatermark? = perMachineWatermarks[machineId]?.get(sessionId)
+
     fun updateSessionCursor(
         machineId: String,
         sessionId: String,
         seq: Long,
         epoch: String? = null,
+        authorityEpoch: Long? = null,
+        profileName: String? = null,
     ) {
-        perMachineWatermarks
-            .computeIfAbsent(machineId) { ConcurrentHashMap() }[sessionId] = seq
-        if (!epoch.isNullOrBlank()) {
-            perMachineSessionEpochs
-                .computeIfAbsent(machineId) { ConcurrentHashMap() }[sessionId] = epoch
+        if (machineId.isBlank() || sessionId.isBlank()) return
+        val sessionMap = perMachineWatermarks.computeIfAbsent(machineId) { ConcurrentHashMap() }
+        sessionMap.compute(sessionId) { _, existing ->
+            val incomingEpoch = epoch?.takeIf { it.isNotBlank() }
+            val epochChanged = incomingEpoch != null &&
+                existing != null &&
+                existing.replayEpoch.isNotBlank() &&
+                existing.replayEpoch != incomingEpoch
+            val nextSeq = when {
+                existing == null || epochChanged -> seq
+                else -> maxOf(existing.lastSequence, seq)
+            }
+            ReplayWatermark(
+                replayEpoch = incomingEpoch ?: existing?.replayEpoch.orEmpty(),
+                lastSequence = nextSeq,
+                authorityEpoch = authorityEpoch ?: existing?.authorityEpoch,
+                profileName = profileName?.takeIf { it.isNotBlank() } ?: existing?.profileName,
+            )
         }
+    }
+
+    fun removeSessionCursor(
+        machineId: String,
+        sessionId: String,
+    ) {
+        perMachineWatermarks[machineId]?.remove(sessionId)
+        deltaDeduplicator.resetSession(machineId, sessionId)
+    }
+
+    /**
+     * Sends a typed JSON-RPC 2.0 request over the active multiplexed WebSocket for [machineId] (`W2-D4`).
+     * Automatically hydrates `open_requests` and session watermarks before returning the decoded result.
+     */
+    suspend fun <Req, Res> sendRpc(
+        machineId: String,
+        method: String,
+        params: Req,
+        paramsSerializer: KSerializer<Req>,
+        resultSerializer: KSerializer<Res>,
+        timeoutMs: Long = rpcTimeoutMs,
+    ): Res {
+        val activeSession = connectedSessionRef.get()
+        if (activeSession == null || activeSession.machineId != machineId) {
+            throw IOException("Gateway WebSocket is not connected for machine '$machineId'.")
+        }
+        return sendTypedRpc(
+            machineId = machineId,
+            webSocket = activeSession.webSocket,
+            socketContext = activeSession.socketContext,
+            method = method,
+            params = params,
+            paramsSerializer = paramsSerializer,
+            resultSerializer = resultSerializer,
+            timeoutMs = timeoutMs,
+        )
+    }
+
+    /**
+     * Replays events missed after the tracked watermark for [sessionId] via `session.events.since` (`W2-D4`),
+     * flagging `transcriptReloadRequired` whenever `snapshot_required`, `truncated`, or a `replay_epoch`
+     * rotation occurs.
+     */
+    suspend fun catchUpSessionEvents(
+        machineId: String,
+        sessionId: String,
+        profile: String? = null,
+    ): SessionCatchUpOutcome {
+        val previousWatermark = getSessionWatermark(machineId, sessionId)
+        val params = CanonicalEventsParams(
+            sessionId = sessionId,
+            profile = profile?.takeIf { it.isNotBlank() } ?: previousWatermark?.profileName,
+            lastSequence = previousWatermark?.lastSequence ?: 0L,
+            lastSeen = previousWatermark?.lastSequence ?: 0L,
+            replayEpoch = previousWatermark?.replayEpoch?.takeIf { it.isNotBlank() },
+        )
+        return try {
+            val result = sendRpc(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_EVENTS_SINCE,
+                params = params,
+                paramsSerializer = CanonicalEventsParams.serializer(),
+                resultSerializer = CanonicalEventsResult.serializer(),
+            )
+            applyEventsSinceOutcome(
+                machineId = machineId,
+                sessionId = sessionId,
+                previousWatermark = previousWatermark,
+                profileName = params.profile,
+                result = result,
+            )
+        } catch (rpcEx: GatewayRpcException) {
+            if (rpcEx.rpcError.message.contains("not_found", ignoreCase = true)) {
+                removeSessionCursor(machineId, sessionId)
+            }
+            throw rpcEx
+        }
+    }
+
+    /**
+     * Answers an open `server_request` (`approval`, `clarify`, `sudo`, `secret`, `vault.*`) over the active
+     * WebSocket (`W2-D8`) and removes it from [pendingServerRequests]. Returns `false` without dropping the
+     * card if no live socket is currently bound.
+     */
+    fun respondServerRequest(
+        id: String,
+        resultJson: JsonElement,
+    ): Boolean {
+        val activeSession = connectedSessionRef.get() ?: return false
+        val existingEntry = _pendingServerRequests.value.firstOrNull { it.id == id }
+        val rawId = existingEntry?.rawId ?: JsonPrimitive(id)
+
+        if (activeSession.socketContext.isServerRequestSettled(id)) {
+            _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
+            return true
+        }
+
+        val encoded = buildJsonRpcSuccessResponse(
+            id = rawId,
+            result = resultJson,
+            json = json,
+        )
+        if (!activeSession.webSocket.send(encoded)) {
+            return false
+        }
+        activeSession.socketContext.markServerRequestSettled(id)
+        _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
+        return true
+    }
+
+    fun <T> respondServerRequest(
+        id: String,
+        result: T,
+        serializer: KSerializer<T>,
+    ): Boolean = respondServerRequest(
+        id = id,
+        resultJson = json.encodeToJsonElement(serializer, result),
+    )
+
+    /**
+     * Sends a JSON-RPC error response for an open `server_request` (`W2-D8`) and removes it from [pendingServerRequests].
+     */
+    fun rejectServerRequest(
+        id: String,
+        code: Int = JsonRpcErrorCodes.METHOD_NOT_FOUND,
+        message: String = "Request declined",
+    ): Boolean {
+        val activeSession = connectedSessionRef.get() ?: return false
+        val existingEntry = _pendingServerRequests.value.firstOrNull { it.id == id }
+        val rawId = existingEntry?.rawId ?: JsonPrimitive(id)
+
+        if (activeSession.socketContext.isServerRequestSettled(id)) {
+            _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
+            return true
+        }
+
+        val encoded = buildJsonRpcErrorResponse(
+            id = rawId,
+            code = code,
+            message = message,
+            json = json,
+        )
+        if (!activeSession.webSocket.send(encoded)) {
+            return false
+        }
+        activeSession.socketContext.markServerRequestSettled(id)
+        _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
+        return true
     }
 
     fun connect(machineId: String, force: Boolean = false) {
@@ -166,7 +376,13 @@ class GatewaySessionEngine(
                 return
             }
 
+            val previousMachine = _activeMachineId.value
+            if (previousMachine != null && previousMachine != machineId) {
+                _pendingServerRequests.update { list -> list.filterNot { it.machineId == previousMachine } }
+            }
+
             connectionJob?.cancel()
+            connectedSessionRef.set(null)
             closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "switching session")
             _activeMachineId.value = machineId
             _connectionState.value = ConnectionStatus.Connecting(machineId = machineId)
@@ -196,6 +412,8 @@ class GatewaySessionEngine(
             connectionJob?.cancel()
             connectionJob = null
             _activeMachineId.value = null
+            connectedSessionRef.set(null)
+            _pendingServerRequests.value = emptyList()
             closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "client disconnect")
             _connectionState.value = ConnectionStatus.Disconnected
         }
@@ -205,6 +423,7 @@ class GatewaySessionEngine(
         val expiryWatcher = launch {
             tokenRefreshCoordinator.sessionExpiredEvents.collect { expired ->
                 if (expired.machineId == machineId) {
+                    connectedSessionRef.set(null)
                     closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "session expired")
                     _connectionState.value = ConnectionStatus.ReauthRequired(
                         machineId = machineId,
@@ -239,7 +458,7 @@ class GatewaySessionEngine(
                         allowPrivateCleartext = machine.allowPrivateCleartext,
                     )
                 }
-            } catch (securityEx: EndpointSecurityException) {
+            } catch (_: EndpointSecurityException) {
                 _connectionState.value = ConnectionStatus.Disconnected
                 return
             }
@@ -298,6 +517,7 @@ class GatewaySessionEngine(
             val socketContext = ActiveSocketContext(machineId = machineId)
             val webSocket = wsHttpClient.newWebSocket(upgradeRequest, socketContext.listener)
             activeWebSocketRef.set(webSocket)
+            var currentSessionHandle: ConnectedSocketSession? = null
 
             val disconnectOutcome: SocketDisconnect = try {
                 val readyPayload = awaitOnIo(rpcTimeoutMs) {
@@ -317,6 +537,16 @@ class GatewaySessionEngine(
                     machineDao.updateLastConnected(machineId, clockEpochMs())
                 }
 
+                // Publish connected session handle BEFORE ConnectionStatus.Connected so observers
+                // reacting to Connected can immediately call sendRpc without racing a null ref.
+                val publishedSession = ConnectedSocketSession(
+                    machineId = machineId,
+                    webSocket = webSocket,
+                    socketContext = socketContext,
+                )
+                currentSessionHandle = publishedSession
+                connectedSessionRef.set(publishedSession)
+
                 _connectionState.value = ConnectionStatus.Connected(
                     machineId = machineId,
                     runtime = handshakeOutcome.runtime,
@@ -330,6 +560,9 @@ class GatewaySessionEngine(
                 )
             } catch (cancelled: CancellationException) {
                 runCatching { webSocket.close(NORMAL_CLOSE_CODE, "cancelled") }
+                if (currentSessionHandle != null) {
+                    connectedSessionRef.compareAndSet(currentSessionHandle, null)
+                }
                 activeWebSocketRef.compareAndSet(webSocket, null)
                 throw cancelled
             } catch (earlyClose: SocketClosedException) {
@@ -338,6 +571,9 @@ class GatewaySessionEngine(
                 runCatching { webSocket.close(PROTOCOL_RETRY_CLOSE_CODE, "handshake retry") }
                 SocketDisconnect.Failed(handshakeError, httpCode = null)
             } finally {
+                if (currentSessionHandle != null) {
+                    connectedSessionRef.compareAndSet(currentSessionHandle, null)
+                }
                 activeWebSocketRef.compareAndSet(webSocket, null)
             }
 
@@ -415,16 +651,28 @@ class GatewaySessionEngine(
         socketContext: ActiveSocketContext,
         readyPayload: GatewayReadyPayload,
     ): HandshakeOutcome {
-        val capabilities = ClientCapabilitiesParams(serverRequests = true)
+        val normalizedIdentity = clientIdentity.normalizedForGateway()
+        val capabilities = ClientCapabilitiesParams(
+            serverRequests = true,
+            client = normalizedIdentity,
+        )
         var usedClientHello = false
+        val trackedSnapshot = perMachineWatermarks[machine.machineId]?.toMap().orEmpty()
 
         if (readyPayload.resumedHandshake == true) {
-            val watermarksSnapshot = perMachineWatermarks[machine.machineId]?.toMap().orEmpty()
-            val epochsSnapshot = perMachineSessionEpochs[machine.machineId]?.toMap().orEmpty()
+            val watermarksMap = trackedSnapshot.mapValues { it.value.lastSequence }
+            val epochsMap = trackedSnapshot
+                .mapNotNull { (sid, wm) -> wm.replayEpoch.takeIf { it.isNotBlank() }?.let { sid to it } }
+                .toMap()
+            val profilesMap = trackedSnapshot
+                .mapNotNull { (sid, wm) -> wm.profileName?.takeIf { it.isNotBlank() }?.let { sid to it } }
+                .toMap()
+
             val helloParams = ClientHelloParams(
                 capabilities = capabilities,
-                watermarks = watermarksSnapshot,
-                sessionEpochs = epochsSnapshot,
+                watermarks = watermarksMap,
+                sessionEpochs = epochsMap,
+                sessionProfiles = profilesMap.takeIf { it.isNotEmpty() },
             )
             val helloResponse = sendRawRpc(
                 webSocket = webSocket,
@@ -436,14 +684,17 @@ class GatewaySessionEngine(
             val helloErr = helloResponse.error
             if (helloErr != null) {
                 if (helloErr.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
-                    // Fallback on the SAME socket to client.capabilities (D14)
-                    sendTypedRpc(
+                    sendClientCapabilitiesWithFallback(
+                        machineId = machine.machineId,
                         webSocket = webSocket,
                         socketContext = socketContext,
-                        method = GatewayMethods.CLIENT_CAPABILITIES,
-                        params = capabilities,
-                        paramsSerializer = ClientCapabilitiesParams.serializer(),
-                        resultSerializer = ClientCapabilitiesResult.serializer(),
+                        capabilities = capabilities,
+                    )
+                    replayTrackedSessionsFallback(
+                        machineId = machine.machineId,
+                        webSocket = webSocket,
+                        socketContext = socketContext,
+                        tracked = trackedSnapshot,
                     )
                     usedClientHello = false
                 } else {
@@ -453,24 +704,27 @@ class GatewaySessionEngine(
                 val resultElement = helloResponse.result
                     ?: throw IOException("client.hello response omitted result")
                 val resumed = json.decodeFromJsonElement(SessionResumedResult.serializer(), resultElement)
-                applyReplayWatermarks(machine.machineId, resumed)
-                for (openReq in resumed.openRequests) {
-                    socketContext.replyMethodNotFoundOnce(
-                        webSocket = webSocket,
-                        idString = openReq.id,
-                        rawId = JsonPrimitive(openReq.id),
-                    )
-                }
+                applyClientHelloReplay(
+                    machineId = machine.machineId,
+                    previousWatermarks = trackedSnapshot,
+                    resumed = resumed,
+                    webSocket = webSocket,
+                    socketContext = socketContext,
+                )
                 usedClientHello = true
             }
         } else {
-            sendTypedRpc(
+            sendClientCapabilitiesWithFallback(
+                machineId = machine.machineId,
                 webSocket = webSocket,
                 socketContext = socketContext,
-                method = GatewayMethods.CLIENT_CAPABILITIES,
-                params = capabilities,
-                paramsSerializer = ClientCapabilitiesParams.serializer(),
-                resultSerializer = ClientCapabilitiesResult.serializer(),
+                capabilities = capabilities,
+            )
+            replayTrackedSessionsFallback(
+                machineId = machine.machineId,
+                webSocket = webSocket,
+                socketContext = socketContext,
+                tracked = trackedSnapshot,
             )
             usedClientHello = false
         }
@@ -552,27 +806,453 @@ class GatewaySessionEngine(
         }
     }
 
-    private fun applyReplayWatermarks(
+    private suspend fun sendClientCapabilitiesWithFallback(
         machineId: String,
-        resumed: SessionResumedResult,
+        webSocket: WebSocket,
+        socketContext: ActiveSocketContext,
+        capabilities: ClientCapabilitiesParams,
     ) {
-        val watermarks = perMachineWatermarks.computeIfAbsent(machineId) { ConcurrentHashMap() }
-        val epochs = perMachineSessionEpochs.computeIfAbsent(machineId) { ConcurrentHashMap() }
+        val firstResp = sendRawRpc(
+            webSocket = webSocket,
+            socketContext = socketContext,
+            method = GatewayMethods.CLIENT_CAPABILITIES,
+            params = capabilities,
+            paramsSerializer = ClientCapabilitiesParams.serializer(),
+        )
+        val err = firstResp.error
+        if (err != null) {
+            if (capabilities.client != null && (err.code == JsonRpcErrorCodes.INVALID_PARAMS || err.code == 4000 || err.code == 4001)) {
+                sendTypedRpc(
+                    machineId = machineId,
+                    webSocket = webSocket,
+                    socketContext = socketContext,
+                    method = GatewayMethods.CLIENT_CAPABILITIES,
+                    params = ClientCapabilitiesParams(serverRequests = capabilities.serverRequests),
+                    paramsSerializer = ClientCapabilitiesParams.serializer(),
+                    resultSerializer = ClientCapabilitiesResult.serializer(),
+                )
+            } else {
+                throw GatewayRpcException(GatewayMethods.CLIENT_CAPABILITIES, err)
+            }
+        } else {
+            val resultElement = firstResp.result
+                ?: throw IOException("JSON-RPC response for '${GatewayMethods.CLIENT_CAPABILITIES}' omitted result.")
+            json.decodeFromJsonElement(ClientCapabilitiesResult.serializer(), resultElement)
+        }
+    }
+
+    private suspend fun replayTrackedSessionsFallback(
+        machineId: String,
+        webSocket: WebSocket,
+        socketContext: ActiveSocketContext,
+        tracked: Map<String, ReplayWatermark>,
+    ) {
+        for ((sessionId, previousWatermark) in tracked) {
+            val resp = sendRawRpc(
+                webSocket = webSocket,
+                socketContext = socketContext,
+                method = GatewayMethods.SESSION_EVENTS_SINCE,
+                params = CanonicalEventsParams(
+                    sessionId = sessionId,
+                    profile = previousWatermark.profileName,
+                    lastSequence = previousWatermark.lastSequence,
+                    lastSeen = previousWatermark.lastSequence,
+                    replayEpoch = previousWatermark.replayEpoch.takeIf { it.isNotBlank() },
+                ),
+                paramsSerializer = CanonicalEventsParams.serializer(),
+            )
+            if (resp.error == null && resp.result != null) {
+                hydrateOpenRequestsFromJson(
+                    machineId = machineId,
+                    webSocket = webSocket,
+                    socketContext = socketContext,
+                    resultElement = resp.result!!,
+                )
+                val decoded = runCatching {
+                    json.decodeFromJsonElement(CanonicalEventsResult.serializer(), resp.result!!)
+                }.getOrNull()
+                if (decoded != null) {
+                    applyEventsSinceOutcome(
+                        machineId = machineId,
+                        sessionId = sessionId,
+                        previousWatermark = previousWatermark,
+                        profileName = previousWatermark.profileName,
+                        result = decoded,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyClientHelloReplay(
+        machineId: String,
+        previousWatermarks: Map<String, ReplayWatermark>,
+        resumed: SessionResumedResult,
+        webSocket: WebSocket,
+        socketContext: ActiveSocketContext,
+    ) {
+        val activeOpenIds = resumed.openRequests.map { it.id }.toSet()
+        _pendingServerRequests.update { existing ->
+            existing.filter { req -> req.machineId != machineId || req.id in activeOpenIds }
+        }
+
+        for (openReq in resumed.openRequests) {
+            handleIncomingServerRequest(
+                machineId = machineId,
+                webSocket = webSocket,
+                socketContext = socketContext,
+                id = openReq.id,
+                rawId = JsonPrimitive(openReq.id),
+                method = openReq.method,
+                params = openReq.params,
+                isReplayed = true,
+            )
+        }
+
         for (snapshot in resumed.perSessionReplay) {
             if (snapshot.error == "not_found") {
-                watermarks.remove(snapshot.sessionId)
-                epochs.remove(snapshot.sessionId)
+                removeSessionCursor(machineId, snapshot.sessionId)
                 continue
             }
-            if (snapshot.error == null) {
-                val seq = maxOf(snapshot.latestSeq, snapshot.lastSequence)
-                if (seq > 0L) {
-                    watermarks[snapshot.sessionId] = seq
+            if (snapshot.error != null) {
+                continue
+            }
+            val previous = previousWatermarks[snapshot.sessionId]
+            val resolvedEpoch = snapshot.replayEpoch.ifBlank { snapshot.epoch }
+            val epochChanged = previous != null &&
+                previous.replayEpoch.isNotBlank() &&
+                resolvedEpoch.isNotBlank() &&
+                previous.replayEpoch != resolvedEpoch
+
+            val maxEventSeq = snapshot.events.maxOfOrNull { it.seq } ?: 0L
+            val resolvedSeq = maxOf(snapshot.latestSeq, snapshot.lastSequence, maxEventSeq)
+            if (resolvedSeq > 0L || resolvedEpoch.isNotBlank()) {
+                updateSessionCursor(
+                    machineId = machineId,
+                    sessionId = snapshot.sessionId,
+                    seq = resolvedSeq,
+                    epoch = resolvedEpoch,
+                    profileName = previous?.profileName,
+                )
+            }
+
+            for (replayEvt in snapshot.events) {
+                val decodedEvent = decodeGatewayEvent(replayEvt.type, replayEvt.payload, json)
+                processAndEmitEvent(
+                    machineId = machineId,
+                    envelope = GatewayEventEnvelope(
+                        event = decodedEvent,
+                        sessionId = replayEvt.sessionId.ifBlank { snapshot.sessionId },
+                        seq = replayEvt.seq,
+                        replayEpoch = replayEvt.replayEpoch.ifBlank { resolvedEpoch }.takeIf { it.isNotBlank() },
+                        authorityEpoch = replayEvt.authorityEpoch,
+                        executionGeneration = replayEvt.executionGeneration,
+                        admissionId = replayEvt.admissionId,
+                        isReplay = true,
+                    ),
+                    socketContext = socketContext,
+                )
+            }
+
+            if (snapshot.snapshotRequired || snapshot.truncated || epochChanged) {
+                deltaDeduplicator.resetSession(machineId, snapshot.sessionId)
+                val reason = when {
+                    snapshot.snapshotRequired -> "snapshot_required"
+                    snapshot.truncated -> "truncated"
+                    else -> "replay_epoch_changed"
                 }
-                val resolvedEpoch = snapshot.epoch.ifBlank { snapshot.replayEpoch }
-                if (resolvedEpoch.isNotBlank()) {
-                    epochs[snapshot.sessionId] = resolvedEpoch
+                _snapshotReloadRequired.tryEmit(
+                    SessionReloadSignal(
+                        machineId = machineId,
+                        sessionId = snapshot.sessionId,
+                        reason = reason,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun applyEventsSinceOutcome(
+        machineId: String,
+        sessionId: String,
+        previousWatermark: ReplayWatermark?,
+        profileName: String?,
+        result: CanonicalEventsResult,
+    ): SessionCatchUpOutcome {
+        val resolvedEpoch = result.replayEpoch.ifBlank { result.epoch }
+        val epochChanged = previousWatermark != null &&
+            previousWatermark.replayEpoch.isNotBlank() &&
+            resolvedEpoch.isNotBlank() &&
+            previousWatermark.replayEpoch != resolvedEpoch
+
+        val maxEventSeq = result.events.maxOfOrNull { it.seq } ?: 0L
+        val resolvedSeq = maxOf(result.latestSeq, result.lastSequence, maxEventSeq)
+        if (resolvedSeq > 0L || resolvedEpoch.isNotBlank()) {
+            updateSessionCursor(
+                machineId = machineId,
+                sessionId = sessionId,
+                seq = resolvedSeq,
+                epoch = resolvedEpoch,
+                profileName = profileName ?: previousWatermark?.profileName,
+            )
+        }
+
+        val currentSocketCtx = connectedSessionRef.get()?.socketContext
+        for (replayEvt in result.events) {
+            val decodedEvent = decodeGatewayEvent(replayEvt.type, replayEvt.payload, json)
+            processAndEmitEvent(
+                machineId = machineId,
+                envelope = GatewayEventEnvelope(
+                    event = decodedEvent,
+                    sessionId = replayEvt.sessionId.ifBlank { sessionId },
+                    seq = replayEvt.seq,
+                    replayEpoch = replayEvt.replayEpoch.ifBlank { resolvedEpoch }.takeIf { it.isNotBlank() },
+                    authorityEpoch = replayEvt.authorityEpoch,
+                    executionGeneration = replayEvt.executionGeneration,
+                    admissionId = replayEvt.admissionId,
+                    isReplay = true,
+                ),
+                socketContext = currentSocketCtx,
+            )
+        }
+
+        val reloadRequired = result.snapshotRequired || result.truncated || epochChanged
+        if (reloadRequired) {
+            deltaDeduplicator.resetSession(machineId, sessionId)
+            val reason = when {
+                result.snapshotRequired -> "snapshot_required"
+                result.truncated -> "truncated"
+                else -> "replay_epoch_changed"
+            }
+            _snapshotReloadRequired.tryEmit(
+                SessionReloadSignal(
+                    machineId = machineId,
+                    sessionId = sessionId,
+                    reason = reason,
+                ),
+            )
+        }
+
+        return SessionCatchUpOutcome(
+            sessionId = sessionId,
+            eventsResult = result,
+            replayEpochChanged = epochChanged,
+            transcriptReloadRequired = reloadRequired,
+        )
+    }
+
+    private fun processAndEmitEvent(
+        machineId: String,
+        envelope: GatewayEventEnvelope,
+        socketContext: ActiveSocketContext?,
+    ) {
+        val sessionId = envelope.sessionId?.takeIf { it.isNotBlank() }
+        if (sessionId != null && (envelope.seq != null || !envelope.replayEpoch.isNullOrBlank())) {
+            updateSessionCursor(
+                machineId = machineId,
+                sessionId = sessionId,
+                seq = envelope.seq ?: (getSessionWatermark(machineId, sessionId)?.lastSequence ?: 0L),
+                epoch = envelope.replayEpoch,
+                authorityEpoch = envelope.authorityEpoch,
+            )
+        }
+
+        val filteredEvent = deltaDeduplicator.filterEvent(
+            machineId = machineId,
+            sessionId = sessionId,
+            event = envelope.event,
+        ) ?: return
+
+        when (filteredEvent) {
+            is GatewayEvent.GatewayReady -> {
+                socketContext?.readyDeferred?.complete(filteredEvent.payload)
+            }
+            is GatewayEvent.SkinChanged -> {
+                _connectionState.update { current ->
+                    if (current is ConnectionStatus.Connected && current.machineId == machineId) {
+                        current.copy(skin = filteredEvent.payload)
+                    } else {
+                        current
+                    }
                 }
+            }
+            is GatewayEvent.RequestCancel -> {
+                val cancelledId = filteredEvent.payload.id
+                if (cancelledId.isNotBlank()) {
+                    socketContext?.markServerRequestSettled(cancelledId)
+                    _pendingServerRequests.update { list -> list.filterNot { it.id == cancelledId } }
+                }
+            }
+            else -> Unit
+        }
+
+        _events.tryEmit(envelope.copy(event = filteredEvent))
+    }
+
+    private fun handleIncomingServerRequest(
+        machineId: String,
+        webSocket: WebSocket,
+        socketContext: ActiveSocketContext,
+        id: String,
+        rawId: JsonPrimitive,
+        method: String,
+        params: JsonObject,
+        isReplayed: Boolean,
+    ) {
+        if (id.isBlank() || socketContext.isServerRequestSettled(id)) {
+            return
+        }
+
+        val payload = decodeServerRequestPayload(
+            method = method,
+            params = params,
+            json = json,
+        )
+        when (payload) {
+            is ServerRequestPayload.Unsupported -> {
+                socketContext.replyErrorOnce(
+                    webSocket = webSocket,
+                    idString = id,
+                    rawId = rawId,
+                    code = JsonRpcErrorCodes.METHOD_NOT_FOUND,
+                    message = "not implemented yet",
+                )
+            }
+
+            is ServerRequestPayload.Approval -> {
+                if (!payload.params.hasRequiredTarget()) {
+                    socketContext.replyErrorOnce(
+                        webSocket = webSocket,
+                        idString = id,
+                        rawId = rawId,
+                        code = JsonRpcErrorCodes.INVALID_PARAMS,
+                        message = "approval request missing required path or host",
+                    )
+                } else {
+                    enqueuePendingServerRequest(
+                        machineId = machineId,
+                        id = id,
+                        rawId = rawId,
+                        method = method,
+                        payload = payload,
+                        isReplayed = isReplayed,
+                    )
+                }
+            }
+
+            is ServerRequestPayload.Clarify,
+            is ServerRequestPayload.Sudo,
+            is ServerRequestPayload.Secret,
+            is ServerRequestPayload.VaultCode,
+            is ServerRequestPayload.VaultUnlock,
+            is ServerRequestPayload.VaultSaveLogin,
+            -> {
+                enqueuePendingServerRequest(
+                    machineId = machineId,
+                    id = id,
+                    rawId = rawId,
+                    method = method,
+                    payload = payload,
+                    isReplayed = isReplayed,
+                )
+            }
+        }
+    }
+
+    private fun enqueuePendingServerRequest(
+        machineId: String,
+        id: String,
+        rawId: JsonPrimitive,
+        method: String,
+        payload: ServerRequestPayload,
+        isReplayed: Boolean,
+    ) {
+        val candidate = PendingServerRequest(
+            id = id,
+            rawId = rawId,
+            machineId = machineId,
+            sessionId = payload.sessionId,
+            method = method,
+            payload = payload,
+            isReplayed = isReplayed,
+            receivedAtEpochMs = clockEpochMs(),
+        )
+        _pendingServerRequests.update { current ->
+            val existingIndex = current.indexOfFirst { it.id == id }
+            if (existingIndex >= 0) {
+                current.toMutableList().apply {
+                    this[existingIndex] = candidate.copy(
+                        receivedAtEpochMs = current[existingIndex].receivedAtEpochMs,
+                    )
+                }
+            } else {
+                current + candidate
+            }
+        }
+    }
+
+    private fun hydrateOpenRequestsFromJson(
+        machineId: String,
+        webSocket: WebSocket,
+        socketContext: ActiveSocketContext,
+        resultElement: JsonElement,
+    ) {
+        val resultObj = resultElement as? JsonObject ?: return
+        val openArray = resultObj["open_requests"] as? JsonArray ?: return
+        for (entryElement in openArray) {
+            val openEntry = runCatching {
+                json.decodeFromJsonElement(OpenRequestEntry.serializer(), entryElement)
+            }.getOrNull() ?: continue
+            handleIncomingServerRequest(
+                machineId = machineId,
+                webSocket = webSocket,
+                socketContext = socketContext,
+                id = openEntry.id,
+                rawId = JsonPrimitive(openEntry.id),
+                method = openEntry.method,
+                params = openEntry.params,
+                isReplayed = true,
+            )
+        }
+    }
+
+    private fun hydrateSnapshotWatermarkIfPresent(
+        machineId: String,
+        method: String,
+        resultElement: JsonElement,
+    ) {
+        if (method != GatewayMethods.SESSION_CREATE && method != GatewayMethods.SESSION_RESUME) {
+            return
+        }
+        val obj = resultElement as? JsonObject ?: return
+        val runtimeSessionId = (obj["session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val storedSessionId = (obj["stored_session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val primaryId = runtimeSessionId.ifBlank { storedSessionId }
+        if (primaryId.isBlank()) return
+
+        val lastSeq = (obj["last_sequence"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val replayEpoch = (obj["replay_epoch"] as? JsonPrimitive)?.contentOrNull
+        val authorityEpoch = (obj["authority_epoch"] as? JsonPrimitive)?.longOrNull
+        val profileName = ((obj["info"] as? JsonObject)?.get("profile_name") as? JsonPrimitive)?.contentOrNull
+
+        if (lastSeq > 0L || !replayEpoch.isNullOrBlank()) {
+            updateSessionCursor(
+                machineId = machineId,
+                sessionId = primaryId,
+                seq = lastSeq,
+                epoch = replayEpoch,
+                authorityEpoch = authorityEpoch,
+                profileName = profileName,
+            )
+            if (storedSessionId.isNotBlank() && storedSessionId != primaryId) {
+                updateSessionCursor(
+                    machineId = machineId,
+                    sessionId = storedSessionId,
+                    seq = lastSeq,
+                    epoch = replayEpoch,
+                    authorityEpoch = authorityEpoch,
+                    profileName = profileName,
+                )
             }
         }
     }
@@ -618,12 +1298,14 @@ class GatewaySessionEngine(
     }
 
     private suspend fun <P, R> sendTypedRpc(
+        machineId: String,
         webSocket: WebSocket,
         socketContext: ActiveSocketContext,
         method: String,
         params: P,
         paramsSerializer: KSerializer<P>,
         resultSerializer: KSerializer<R>,
+        timeoutMs: Long = rpcTimeoutMs,
     ): R {
         val response = sendRawRpc(
             webSocket = webSocket,
@@ -631,6 +1313,7 @@ class GatewaySessionEngine(
             method = method,
             params = params,
             paramsSerializer = paramsSerializer,
+            timeoutMs = timeoutMs,
         )
         val err = response.error
         if (err != null) {
@@ -638,6 +1321,20 @@ class GatewaySessionEngine(
         }
         val resultElement = response.result
             ?: throw IOException("JSON-RPC response for '$method' omitted result.")
+
+        // Re-deliver open_requests and update watermarks BEFORE returning result to caller (W2-D4, W2-D8)
+        hydrateOpenRequestsFromJson(
+            machineId = machineId,
+            webSocket = webSocket,
+            socketContext = socketContext,
+            resultElement = resultElement,
+        )
+        hydrateSnapshotWatermarkIfPresent(
+            machineId = machineId,
+            method = method,
+            resultElement = resultElement,
+        )
+
         return json.decodeFromJsonElement(resultSerializer, resultElement)
     }
 
@@ -647,6 +1344,7 @@ class GatewaySessionEngine(
         method: String,
         params: P,
         paramsSerializer: KSerializer<P>,
+        timeoutMs: Long = rpcTimeoutMs,
     ): IncomingRpcFrame.Response {
         val id = "hylo-${requestIdCounter.incrementAndGet()}"
         val responseDeferred = CompletableDeferred<IncomingRpcFrame.Response>()
@@ -672,7 +1370,7 @@ class GatewaySessionEngine(
         }
 
         return try {
-            awaitOnIo(rpcTimeoutMs) {
+            awaitOnIo(timeoutMs) {
                 responseDeferred.await()
             }
         } finally {
@@ -719,6 +1417,12 @@ class GatewaySessionEngine(
         runCatching { existing.close(code, reason) }
     }
 
+    private data class ConnectedSocketSession(
+        val machineId: String,
+        val webSocket: WebSocket,
+        val socketContext: ActiveSocketContext,
+    )
+
     private data class HandshakeOutcome(
         val runtime: RuntimeDescribeResult?,
         val usedClientHello: Boolean,
@@ -744,7 +1448,7 @@ class GatewaySessionEngine(
         val readyDeferred = CompletableDeferred<GatewayReadyPayload>()
         val disconnectDeferred = CompletableDeferred<SocketDisconnect>()
         private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<IncomingRpcFrame.Response>>()
-        private val answeredServerRequestIds = LinkedHashSet<String>()
+        private val settledServerRequestIds = LinkedHashSet<String>()
         private val closedFlag = AtomicReference<SocketDisconnect?>(null)
 
         fun currentDisconnectOrNull(): SocketDisconnect? = closedFlag.get()
@@ -764,17 +1468,16 @@ class GatewaySessionEngine(
             pendingRpc.remove(id)
         }
 
-        fun replyMethodNotFoundOnce(
-            webSocket: WebSocket,
-            idString: String,
-            rawId: JsonPrimitive,
-        ) {
-            val shouldReply = synchronized(answeredServerRequestIds) {
-                if (!answeredServerRequestIds.add(idString)) {
+        fun isServerRequestSettled(idString: String): Boolean =
+            synchronized(settledServerRequestIds) { idString in settledServerRequestIds }
+
+        fun markServerRequestSettled(idString: String): Boolean =
+            synchronized(settledServerRequestIds) {
+                if (!settledServerRequestIds.add(idString)) {
                     false
                 } else {
-                    if (answeredServerRequestIds.size > MAX_ANSWERED_SERVER_REQUEST_IDS) {
-                        val iterator = answeredServerRequestIds.iterator()
+                    if (settledServerRequestIds.size > MAX_ANSWERED_SERVER_REQUEST_IDS) {
+                        val iterator = settledServerRequestIds.iterator()
                         if (iterator.hasNext()) {
                             iterator.next()
                             iterator.remove()
@@ -783,10 +1486,20 @@ class GatewaySessionEngine(
                     true
                 }
             }
-            if (shouldReply) {
+
+        fun replyErrorOnce(
+            webSocket: WebSocket,
+            idString: String,
+            rawId: JsonPrimitive,
+            code: Int,
+            message: String,
+        ) {
+            if (markServerRequestSettled(idString)) {
                 webSocket.send(
-                    buildMethodNotFoundResponse(
+                    buildJsonRpcErrorResponse(
                         id = rawId,
+                        code = code,
+                        message = message,
                         json = json,
                     ),
                 )
@@ -810,10 +1523,15 @@ class GatewaySessionEngine(
                 val parsed = runCatching { parseIncomingRpcFrame(text, json) }.getOrNull() ?: return
                 when (parsed) {
                     is ServerRequestFrame -> {
-                        replyMethodNotFoundOnce(
+                        handleIncomingServerRequest(
+                            machineId = machineId,
                             webSocket = webSocket,
-                            idString = parsed.id,
+                            socketContext = this@ActiveSocketContext,
+                            id = parsed.id,
                             rawId = parsed.rawId,
+                            method = parsed.method,
+                            params = parsed.params,
+                            isReplayed = false,
                         )
                     }
 
@@ -823,29 +1541,11 @@ class GatewaySessionEngine(
                     }
 
                     is IncomingRpcFrame.EventNotification -> {
-                        if (!parsed.sessionId.isNullOrBlank() && parsed.seq != null) {
-                            updateSessionCursor(
-                                machineId = machineId,
-                                sessionId = parsed.sessionId!!,
-                                seq = parsed.seq!!,
-                            )
-                        }
-                        _events.tryEmit(parsed.event)
-                        when (val event = parsed.event) {
-                            is GatewayEvent.GatewayReady -> {
-                                readyDeferred.complete(event.payload)
-                            }
-                            is GatewayEvent.SkinChanged -> {
-                                _connectionState.update { current ->
-                                    if (current is ConnectionStatus.Connected && current.machineId == machineId) {
-                                        current.copy(skin = event.payload)
-                                    } else {
-                                        current
-                                    }
-                                }
-                            }
-                            is GatewayEvent.Unknown -> Unit
-                        }
+                        processAndEmitEvent(
+                            machineId = machineId,
+                            envelope = parsed.toEnvelope(isReplay = false),
+                            socketContext = this@ActiveSocketContext,
+                        )
                     }
                 }
             }
@@ -895,3 +1595,17 @@ class GatewaySessionEngine(
         }
     }
 }
+
+suspend inline fun <reified Req, reified Res> GatewaySessionEngine.sendRpc(
+    machineId: String,
+    method: String,
+    params: Req,
+    timeoutMs: Long = GatewaySessionEngine.DEFAULT_RPC_TIMEOUT_MS,
+): Res = sendRpc(
+    machineId = machineId,
+    method = method,
+    params = params,
+    paramsSerializer = serializer(),
+    resultSerializer = serializer(),
+    timeoutMs = timeoutMs,
+)

@@ -7,16 +7,23 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.AuthMeResponse
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
 import us.snakepit.hylo.core.protocol.AuthProvidersResponse
 import us.snakepit.hylo.core.protocol.GatewayStatusResponse
+import us.snakepit.hylo.core.protocol.GenUiAckResponse
+import us.snakepit.hylo.core.protocol.GenUiBoardResponse
+import us.snakepit.hylo.core.protocol.GenUiBoardStatePayload
+import us.snakepit.hylo.core.protocol.GenUiMarkdownResponse
+import us.snakepit.hylo.core.protocol.GenUiVersionsResponse
 import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.NativeTokenRequest
 import us.snakepit.hylo.core.protocol.NativeTokenResponse
@@ -89,7 +96,7 @@ data class GatewayHostProbe(
 )
 
 /**
- * Canonical Hermes Gateway Webapp REST client (`D1`, `D7`, `D8`, `D9`, `D10`, `D11`).
+ * Canonical Hermes Gateway Webapp REST client (`D1`, `D7`, `D8`, `D9`, `D10`, `D11`, `W2-D7`).
  *
  * - Enforces [EndpointSecurityValidator] pre-flight before opening any HTTP connection.
  * - Disables HTTP and SSL redirects (`followRedirects(false)`, `followSslRedirects(false)`) so
@@ -300,6 +307,250 @@ class HermesGatewayRestClient(
         serializer = ProfilesListResult.serializer(),
     )
 
+    // ── Authenticated Hermes GenUI Board, State, Version & Markdown Endpoints (`W2-D7`) ─────────
+
+    suspend fun getGenUiBoard(
+        machine: MachineEntity,
+        blockId: String,
+        version: Int? = null,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiBoardResponse = getGenUiBoard(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        version = version,
+        profile = profile,
+    )
+
+    suspend fun getGenUiBoard(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        blockId: String,
+        version: Int? = null,
+        profile: String? = null,
+    ): GenUiBoardResponse = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = buildGenUiBlockPath(
+            blockId = blockId,
+            version = version,
+            profile = profile,
+        ),
+        method = "GET",
+        bodyFactory = { null },
+        serializer = GenUiBoardResponse.serializer(),
+    )
+
+    suspend fun getGenUiBoardState(
+        machine: MachineEntity,
+        blockId: String,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiBoardStatePayload = getGenUiBoardState(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        profile = profile,
+    )
+
+    suspend fun getGenUiBoardState(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        blockId: String,
+        profile: String? = null,
+    ): GenUiBoardStatePayload = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = buildGenUiBlockPath(
+            blockId = blockId,
+            suffix = "/state",
+            profile = profile,
+        ),
+        method = "GET",
+        bodyFactory = { null },
+        serializer = GenUiBoardStatePayload.serializer(),
+    )
+
+    suspend fun putGenUiBoardState(
+        machine: MachineEntity,
+        blockId: String,
+        state: JsonObject,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiAckResponse = putGenUiBoardState(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        payload = GenUiBoardStatePayload(state = state),
+        profile = profile,
+    )
+
+    suspend fun putGenUiBoardState(
+        machine: MachineEntity,
+        blockId: String,
+        payload: GenUiBoardStatePayload,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiAckResponse = putGenUiBoardState(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        payload = payload,
+        profile = profile,
+    )
+
+    suspend fun putGenUiBoardState(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        blockId: String,
+        payload: GenUiBoardStatePayload,
+        profile: String? = null,
+    ): GenUiAckResponse {
+        val path = buildGenUiBlockPath(
+            blockId = blockId,
+            suffix = "/state",
+            profile = profile,
+        )
+        val encodedStateBytes = json.encodeToString(JsonObject.serializer(), payload.state)
+            .toByteArray(Charsets.UTF_8)
+            .size
+        if (encodedStateBytes > MAX_GENUI_STATE_BYTES) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.HttpStatus(
+                    statusCode = 413,
+                    detail = "GenUI board state exceeds 20 KB limit ($encodedStateBytes bytes).",
+                ),
+            )
+        }
+        val encodedBody = json.encodeToString(GenUiBoardStatePayload.serializer(), payload)
+        return executeAuthenticatedJson(
+            machineId = machineId,
+            baseUrl = baseUrl,
+            allowPrivateCleartext = allowPrivateCleartext,
+            path = path,
+            method = "PUT",
+            bodyFactory = { encodedBody.toRequestBody(JSON_MEDIA_TYPE) },
+            serializer = GenUiAckResponse.serializer(),
+        )
+    }
+
+    suspend fun getGenUiBoardVersions(
+        machine: MachineEntity,
+        blockId: String,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiVersionsResponse = getGenUiBoardVersions(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        profile = profile,
+    )
+
+    suspend fun getGenUiBoardVersions(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        blockId: String,
+        profile: String? = null,
+    ): GenUiVersionsResponse = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = buildGenUiBlockPath(
+            blockId = blockId,
+            suffix = "/versions",
+            profile = profile,
+        ),
+        method = "GET",
+        bodyFactory = { null },
+        serializer = GenUiVersionsResponse.serializer(),
+    )
+
+    suspend fun getGenUiBoardMarkdown(
+        machine: MachineEntity,
+        blockId: String,
+        version: Int? = null,
+        profile: String? = machine.activeProfileName.takeIf { it.isNotBlank() },
+    ): GenUiMarkdownResponse = getGenUiBoardMarkdown(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        blockId = blockId,
+        version = version,
+        profile = profile,
+    )
+
+    suspend fun getGenUiBoardMarkdown(
+        machineId: String,
+        baseUrl: String,
+        allowPrivateCleartext: Boolean,
+        blockId: String,
+        version: Int? = null,
+        profile: String? = null,
+    ): GenUiMarkdownResponse = executeAuthenticatedJson(
+        machineId = machineId,
+        baseUrl = baseUrl,
+        allowPrivateCleartext = allowPrivateCleartext,
+        path = buildGenUiBlockPath(
+            blockId = blockId,
+            suffix = "/markdown",
+            version = version,
+            profile = profile,
+        ),
+        method = "GET",
+        bodyFactory = { null },
+        serializer = GenUiMarkdownResponse.serializer(),
+    )
+
+    private fun buildGenUiBlockPath(
+        blockId: String,
+        suffix: String = "",
+        version: Int? = null,
+        profile: String? = null,
+    ): String {
+        val normalizedId = blockId.trim().lowercase()
+        if (!GENUI_BLOCK_ID_REGEX.matches(normalizedId)) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.HttpStatus(
+                    statusCode = 400,
+                    detail = "Invalid GenUI block id.",
+                ),
+            )
+        }
+        if (version != null && version < 1) {
+            throw GatewayNetworkException(
+                GatewayNetworkError.HttpStatus(
+                    statusCode = 400,
+                    detail = "GenUI version must be >= 1.",
+                ),
+            )
+        }
+        val builtUrl = "https://genui.invalid/api/plugins/hermes-genui/blocks/$normalizedId$suffix"
+            .toHttpUrl()
+            .newBuilder()
+            .apply {
+                if (version != null) {
+                    addQueryParameter("version", version.toString())
+                }
+                if (!profile.isNullOrBlank()) {
+                    addQueryParameter("profile", profile)
+                }
+            }
+            .build()
+        val encodedQuery = builtUrl.encodedQuery
+        return if (encodedQuery.isNullOrEmpty()) {
+            builtUrl.encodedPath
+        } else {
+            "${builtUrl.encodedPath}?$encodedQuery"
+        }
+    }
+
     private suspend fun validatePreFlight(
         baseUrl: String,
         allowPrivateCleartext: Boolean,
@@ -493,6 +744,8 @@ class HermesGatewayRestClient(
     }
 
     companion object {
+        const val MAX_GENUI_STATE_BYTES: Int = 20 * 1024
+        private val GENUI_BLOCK_ID_REGEX = Regex("^[0-9a-f]{8}$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_REQUEST_BODY: RequestBody = ByteArray(0).toRequestBody(null)
     }

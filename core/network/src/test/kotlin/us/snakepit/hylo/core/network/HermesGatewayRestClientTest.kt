@@ -5,6 +5,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
@@ -19,7 +26,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.network.di.NetworkModule
+import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.GenUiBoardStatePayload
 import us.snakepit.hylo.core.security.EndpointRejectionReason
 import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
@@ -704,5 +714,239 @@ class HermesGatewayRestClientTest {
         assertNull(afterGrantClear?.accessToken)
         assertNull(afterGrantClear?.refreshToken)
         assertEquals("cf-survives", afterGrantClear?.customHeaders?.get("CF-Access-Client-Id"))
+    }
+
+    @Test
+    fun genUiEndpoints_fetchBoardStateVersionsMarkdownWithQueryParamsAndEnforce20KbPutCapAndBlockIdValidation() = runTest {
+        val machine = MachineEntity(
+            machineId = "machine-genui",
+            displayName = "Aurora Studio",
+            baseUrl = baseUrl(),
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = true,
+            activeProfileName = "coder",
+            isPrimary = true,
+            createdAtEpochMs = 1_000L,
+        )
+        credentialVault.saveNativeTokens(
+            machineId = machine.machineId,
+            accessToken = "at_genui_1",
+            refreshToken = "rt_genui_1",
+            provider = "nous",
+        )
+
+        val observedPaths = CopyOnWriteArrayList<String>()
+        val observedPutBodies = CopyOnWriteArrayList<String>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("Authorization") != "Bearer at_genui_1") {
+                    return MockResponse().setResponseCode(401)
+                }
+                val fullPath = request.path.orEmpty()
+                observedPaths.add("${request.method} $fullPath")
+                return when (fullPath.substringBefore('?')) {
+                    "/api/plugins/hermes-genui/blocks/7f3a09bc" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "blocks": [{"type": "heading", "text": "Sprint Metrics"}],
+                              "version": 2,
+                              "updated_at": "2026-12-14T15:00:00+00:00",
+                              "links": [{"id": "aabbccdd", "note": "Prior sprint"}],
+                              "follow_ups": [{"label": "Refresh", "run": "Update sprint metrics"}]
+                            }
+                            """.trimIndent(),
+                        )
+                    "/api/plugins/hermes-genui/blocks/7f3a09bc/state" -> {
+                        if (request.method == "PUT") {
+                            observedPutBodies.add(request.body.readUtf8())
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"ok":true}""")
+                        } else {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"state":{"0":[0,2]}}""")
+                        }
+                    }
+                    "/api/plugins/hermes-genui/blocks/7f3a09bc/versions" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"versions":[{"version":2,"updated_at":"2026-12-14T15:00:00+00:00","current":true},{"version":1,"saved_at":"2026-12-14T14:00:00+00:00","current":false}]}""")
+                    "/api/plugins/hermes-genui/blocks/7f3a09bc/markdown" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"markdown":"# Sprint Metrics\n- [x] Done"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val board = restClient.getGenUiBoard(
+            machine = machine,
+            blockId = "7f3a09bc",
+            version = 2,
+            profile = "coder",
+        )
+        assertEquals(1, board.blocks.size)
+        assertEquals(2, board.version)
+        assertEquals("aabbccdd", board.links?.single()?.id)
+        assertEquals("Refresh", board.followUps?.single()?.label)
+
+        val stateResp = restClient.getGenUiBoardState(
+            machine = machine,
+            blockId = "7f3a09bc",
+        )
+        assertEquals(listOf(0, 2), stateResp.state["0"]?.jsonArray?.map { it.jsonPrimitive.int })
+
+        val putAck = restClient.putGenUiBoardState(
+            machine = machine,
+            blockId = "7f3a09bc",
+            payload = GenUiBoardStatePayload(
+                state = buildJsonObject {
+                    put("0", buildJsonArray { add(JsonPrimitive(1)) })
+                },
+            ),
+        )
+        assertTrue(putAck.ok)
+        assertEquals("""{"state":{"0":[1]}}""", observedPutBodies.single())
+
+        val versions = restClient.getGenUiBoardVersions(
+            machine = machine,
+            blockId = "7f3a09bc",
+        )
+        assertEquals(2, versions.versions.size)
+        assertTrue(versions.versions.first().current)
+
+        val markdown = restClient.getGenUiBoardMarkdown(
+            machine = machine,
+            blockId = "7f3a09bc",
+            version = 1,
+        )
+        assertTrue(markdown.markdown.contains("Sprint Metrics"))
+
+        assertEquals(
+            listOf(
+                "GET /api/plugins/hermes-genui/blocks/7f3a09bc?version=2&profile=coder",
+                "GET /api/plugins/hermes-genui/blocks/7f3a09bc/state?profile=coder",
+                "PUT /api/plugins/hermes-genui/blocks/7f3a09bc/state?profile=coder",
+                "GET /api/plugins/hermes-genui/blocks/7f3a09bc/versions?profile=coder",
+                "GET /api/plugins/hermes-genui/blocks/7f3a09bc/markdown?version=1&profile=coder",
+            ),
+            observedPaths.toList(),
+        )
+
+        // Verify > 20 KB state guard fails fast client-side with 413 without sending network call
+        val countBeforeOversized = observedPaths.size
+        val hugeState = buildJsonObject {
+            put("0", "x".repeat(21_000))
+        }
+        try {
+            restClient.putGenUiBoardState(
+                machine = machine,
+                blockId = "7f3a09bc",
+                state = hugeState,
+            )
+            fail("Expected > 20 KB GenUI state payload to be rejected")
+        } catch (expected: GatewayNetworkException) {
+            val err = expected.error as GatewayNetworkError.HttpStatus
+            assertEquals(413, err.statusCode)
+        }
+        assertEquals(countBeforeOversized, observedPaths.size)
+
+        // Verify path-traversal / malformed blockId fails closed before opening any socket
+        for (badId in listOf("../auth/me", "7f3a09bc/../../status", "not8hex", "1234567z")) {
+            try {
+                restClient.getGenUiBoard(machine = machine, blockId = badId)
+                fail("Expected invalid blockId '$badId' to be rejected")
+            } catch (expected: GatewayNetworkException) {
+                val err = expected.error as GatewayNetworkError.HttpStatus
+                assertEquals(400, err.statusCode)
+            }
+        }
+        assertEquals(countBeforeOversized, observedPaths.size)
+    }
+
+    @Test
+    fun genUiEndpoints_participateInSingleflight401TokenRefreshAndRefuseRedirects() = runTest {
+        val machine = MachineEntity(
+            machineId = "machine-genui-auth",
+            displayName = "Aurora Studio",
+            baseUrl = baseUrl(),
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = true,
+            activeProfileName = "default",
+            isPrimary = true,
+            createdAtEpochMs = 1_000L,
+        )
+        credentialVault.saveNativeTokens(
+            machineId = machine.machineId,
+            accessToken = "at_expired_genui",
+            refreshToken = "rt_valid_genui",
+            provider = "nous",
+        )
+
+        val refreshCalls = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val pathOnly = request.path?.substringBefore('?')
+                return when (pathOnly) {
+                    "/api/plugins/hermes-genui/blocks/deadbeef" -> {
+                        when (request.getHeader("Authorization")) {
+                            "Bearer at_expired_genui" -> MockResponse()
+                                .setResponseCode(401)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"detail":"Expired"}""")
+                            "Bearer at_fresh_genui" -> MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"blocks":[{"type":"divider"}],"version":1}""")
+                            else -> MockResponse().setResponseCode(401)
+                        }
+                    }
+                    "/api/plugins/hermes-genui/blocks/c0ffee00" -> MockResponse()
+                        .setResponseCode(302)
+                        .setHeader("Location", "https://evil.example.test/steal")
+                    "/auth/native/refresh" -> {
+                        refreshCalls.incrementAndGet()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """
+                                {
+                                  "access_token": "at_fresh_genui",
+                                  "refresh_token": "rt_fresh_genui",
+                                  "token_type": "Bearer",
+                                  "expires_at": 1797400000.0,
+                                  "provider": "nous",
+                                  "user_id": "jason"
+                                }
+                                """.trimIndent(),
+                            )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val refreshedBoard = restClient.getGenUiBoard(machine = machine, blockId = "deadbeef")
+        assertEquals(1, refreshCalls.get())
+        assertEquals(1, refreshedBoard.blocks.size)
+        assertEquals("at_fresh_genui", credentialVault.getCredentials(machine.machineId)?.accessToken)
+
+        try {
+            restClient.getGenUiBoard(machine = machine, blockId = "c0ffee00")
+            fail("Expected 302 redirect on GenUI endpoint to be refused")
+        } catch (expected: GatewayNetworkException) {
+            assertTrue(expected.error is GatewayNetworkError.RedirectRefused)
+        }
     }
 }
