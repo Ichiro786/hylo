@@ -4,6 +4,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 data class SkinPayload(
@@ -33,6 +36,293 @@ data class GatewayReadyPayload(
     @SerialName("resumed_handshake") val resumedHandshake: Boolean? = null,
 )
 
+@Serializable
+data class MessageStartPayload(
+    @SerialName("display_kind") val displayKind: String? = null,
+    @SerialName("display_text") val displayText: String? = null,
+    @SerialName("notification_category") val notificationCategory: String? = null,
+    val text: String? = null,
+    @SerialName("turn_id") val turnId: String? = null,
+)
+
+@Serializable
+data class StreamDeltaPayload(
+    val text: String = "",
+    val rendered: String? = null,
+    val verbose: Boolean? = null,
+)
+
+@Serializable
+data class MessageDeltaPayload(
+    val text: String? = null,
+    val rendered: String? = null,
+    val verbose: Boolean? = null,
+    @SerialName("turn_id") val turnId: String? = null,
+    val segment: Int? = null,
+    val offset: Int? = null,
+)
+
+@Serializable
+data class MessageInterimPayload(
+    val text: String = "",
+    @SerialName("already_streamed") val alreadyStreamed: Boolean = false,
+    @SerialName("turn_id") val turnId: String? = null,
+    val segment: Int? = null,
+)
+
+@Serializable
+data class ToolGeneratingPayload(
+    val name: String = "",
+)
+
+@Serializable
+data class ToolStartPayload(
+    @SerialName("tool_id") val toolId: String = "",
+    val name: String = "",
+    val context: String? = null,
+    val args: JsonObject? = null,
+    @SerialName("args_text") val argsText: String? = null,
+    val preview: String? = null,
+    val labels: List<ToolLabel>? = null,
+)
+
+@Serializable
+data class ToolProgressPayload(
+    @SerialName("tool_id") val toolId: String = "",
+    val name: String = "",
+    val progress: Double = 0.0,
+    val total: Double? = null,
+    val percent: Int? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class ToolCompletePayload(
+    @SerialName("tool_id") val toolId: String = "",
+    val name: String = "",
+    val args: JsonObject? = null,
+    @SerialName("duration_s") val durationSeconds: Double? = null,
+    val result: JsonElement? = null,
+    val summary: String? = null,
+    @SerialName("result_text") val resultText: String? = null,
+    @SerialName("inline_diff") val inlineDiff: String? = null,
+    val todos: List<JsonElement>? = null,
+    val revision: Long? = null,
+    val labels: List<ToolLabel>? = null,
+    @SerialName("image_path") val imagePath: String? = null,
+)
+
+@Serializable
+data class UsageLimitSuggestion(
+    val model: String = "",
+    val label: String = "",
+    val note: String = "",
+    val provider: String = "nous",
+)
+
+@Serializable
+data class UsageLimitCredits(
+    val action: String = "",
+)
+
+@Serializable
+data class UsageLimit(
+    @SerialName("gauge_id") val gaugeId: String = "",
+    val scope: String = "",
+    @SerialName("limit_name") val limitName: String = "",
+    @SerialName("resets_at_ms") val resetsAtMs: Long? = null,
+    val message: String = "",
+    val suggestions: List<UsageLimitSuggestion> = emptyList(),
+    val credits: UsageLimitCredits? = null,
+    @SerialName("current_model") val currentModel: String = "",
+)
+
+@Serializable
+data class ErrorSurface(
+    val layer: String = "",
+    val code: String = "",
+    val retryable: Boolean = false,
+    val provider: String? = null,
+    val model: String? = null,
+    @SerialName("resets_at") val resetsAt: Double? = null,
+    @SerialName("billing_url") val billingUrl: String? = null,
+    @SerialName("org_id") val orgId: String? = null,
+    @SerialName("usage_limit") val usageLimit: UsageLimit? = null,
+)
+
+@Serializable
+data class BillingBlock(
+    val provider: String = "",
+    @SerialName("provider_label") val providerLabel: String = "",
+    val model: String = "",
+    @SerialName("billing_url") val billingUrl: String? = null,
+    @SerialName("is_nous") val isNous: Boolean = false,
+    val message: String = "",
+    val unverified: Boolean? = null,
+)
+
+@Serializable
+data class PersistedTurn(
+    @SerialName("row_ids") val rowIds: List<Long> = emptyList(),
+    val complete: Boolean = false,
+    @SerialName("user_row_id") val userRowId: Long? = null,
+    @SerialName("final_assistant_row_id") val finalAssistantRowId: Long? = null,
+    @SerialName("user_row_ids") val userRowIds: List<Long>? = null,
+    @SerialName("submission_id") val submissionId: String? = null,
+)
+
+@Serializable
+data class MessageCompletePayload(
+    @SerialName("text") val rawText: JsonElement? = null,
+    val usage: Usage? = null,
+    val status: String? = null,
+    val reasoning: String? = null,
+    val warning: String? = null,
+    @SerialName("response_previewed") val responsePreviewed: Boolean? = null,
+    @SerialName("response_reused") val responseReused: Boolean? = null,
+    @SerialName("response_transformed") val responseTransformed: Boolean? = null,
+    val billing: BillingBlock? = null,
+    @SerialName("failure_reason") val failureReason: String? = null,
+    val rendered: String? = null,
+    val error: String? = null,
+    val recoverable: Boolean? = null,
+    @SerialName("error_surface") val errorSurface: ErrorSurface? = null,
+    val partial: Boolean? = null,
+    @SerialName("persisted_turn") val persistedTurn: PersistedTurn? = null,
+    val paused: Boolean? = null,
+) {
+    val text: String
+        get() = when (val element = rawText) {
+            null, is JsonNull -> ""
+            is JsonPrimitive -> element.content
+            else -> element.toString()
+        }
+
+    constructor(
+        text: String,
+        usage: Usage? = null,
+        status: String? = null,
+        reasoning: String? = null,
+        responseReused: Boolean? = null,
+        error: String? = null,
+        persistedTurn: PersistedTurn? = null,
+    ) : this(
+        rawText = JsonPrimitive(text),
+        usage = usage,
+        status = status,
+        reasoning = reasoning,
+        responseReused = responseReused,
+        error = error,
+        persistedTurn = persistedTurn,
+    )
+}
+
+@Serializable
+data class SessionTitlePayload(
+    @SerialName("session_id") val sessionId: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class SessionUsagePayload(
+    val usage: Usage? = null,
+    @SerialName("input_tokens") val inputTokens: Long? = null,
+    @SerialName("output_tokens") val outputTokens: Long? = null,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long? = null,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long? = null,
+    @SerialName("prompt_tokens") val promptTokens: Long? = null,
+    @SerialName("completion_tokens") val completionTokens: Long? = null,
+    @SerialName("total_tokens") val totalTokens: Long? = null,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long? = null,
+    @SerialName("api_calls") val apiCalls: Int? = null,
+    @SerialName("last_prompt_tokens") val lastPromptTokens: Long? = null,
+    @SerialName("context_tokens") val contextTokens: Long? = null,
+    @SerialName("context_length") val contextLength: Long? = null,
+    @SerialName("config_context_length") val configContextLength: Long? = null,
+    @SerialName("context_source") val contextSource: String? = null,
+    @SerialName("compression_count") val compressionCount: Int? = null,
+    @SerialName("avg_latency_s") val avgLatencySeconds: Double? = null,
+    @SerialName("tokens_per_s") val tokensPerSecond: Double? = null,
+    @SerialName("last_turn_tokens") val lastTurnTokens: Long? = null,
+    @SerialName("active_subagents") val activeSubagents: Int? = null,
+    val model: String? = null,
+    val provider: String? = null,
+    @SerialName("fallback_model") val fallbackModel: String? = null,
+    @SerialName("plan_gauge") val planGauge: PlanGauge? = null,
+    @SerialName("prompt_cache_warm_until") val promptCacheWarmUntil: Double? = null,
+)
+
+@Serializable
+data class StatusUpdatePayload(
+    val kind: String = "",
+    val text: String = "",
+)
+
+@Serializable
+data class PluginCardDirectivePayload(
+    val name: String = "",
+    val attrs: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class PluginCardPayload(
+    @SerialName("plugin_id") val pluginId: String = "",
+    @SerialName("card_id") val cardId: String = "",
+    val text: String = "",
+    val directive: PluginCardDirectivePayload? = null,
+)
+
+@Serializable
+data class RequestCancelPayload(
+    val id: String = "",
+    val method: String = "",
+    val reason: String = "",
+)
+
+@Serializable
+data class ProfileSessionsChangePayload(
+    val profile: String = "",
+    val seq: Long = 0L,
+    @SerialName("session_ids") val sessionIds: List<String>? = null,
+    @SerialName("deleted_ids") val deletedIds: List<String>? = null,
+    @SerialName("full_refresh") val fullRefresh: Boolean = false,
+    @SerialName("tree_changed") val treeChanged: Boolean = false,
+)
+
+@Serializable
+data class SessionsChangedPayload(
+    val profiles: List<String>? = null,
+    val changes: List<ProfileSessionsChangePayload>? = null,
+    @SerialName("full_refresh") val fullRefresh: Boolean? = null,
+    @SerialName("broadcast_id") val broadcastId: String? = null,
+)
+
+@Serializable
+data class ErrorPayload(
+    val message: String = "",
+    val code: String? = null,
+    @SerialName("error_surface") val errorSurface: ErrorSurface? = null,
+)
+
+@Serializable
+data class NoticePayload(
+    val message: String = "",
+)
+
+/**
+ * Typed envelope carrying canonical sequence and turn-authority metadata alongside a decoded [GatewayEvent] (`W2-D4`).
+ */
+data class GatewayEventEnvelope(
+    val event: GatewayEvent,
+    val sessionId: String? = null,
+    val seq: Long? = null,
+    val replayEpoch: String? = null,
+    val authorityEpoch: Long? = null,
+    val executionGeneration: Long? = null,
+    val admissionId: String? = null,
+    val isReplay: Boolean = false,
+)
+
 sealed interface GatewayEvent {
     val eventName: String
 
@@ -48,6 +338,120 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_SKIN_CHANGED
     }
 
+    data class MessageStart(
+        val payload: MessageStartPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_MESSAGE_START
+    }
+
+    data class MessageDelta(
+        val payload: MessageDeltaPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_MESSAGE_DELTA
+    }
+
+    data class MessageInterim(
+        val payload: MessageInterimPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_MESSAGE_INTERIM
+    }
+
+    data class ReasoningDelta(
+        val payload: StreamDeltaPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_REASONING_DELTA
+    }
+
+    data class ReasoningAvailable(
+        val payload: StreamDeltaPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_REASONING_AVAILABLE
+    }
+
+    data class ThinkingDelta(
+        val payload: StreamDeltaPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_THINKING_DELTA
+    }
+
+    data class ToolGenerating(
+        val payload: ToolGeneratingPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TOOL_GENERATING
+    }
+
+    data class ToolStart(
+        val payload: ToolStartPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TOOL_START
+    }
+
+    data class ToolProgress(
+        val payload: ToolProgressPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TOOL_PROGRESS
+    }
+
+    data class ToolComplete(
+        val payload: ToolCompletePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TOOL_COMPLETE
+    }
+
+    data class MessageComplete(
+        val payload: MessageCompletePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_MESSAGE_COMPLETE
+    }
+
+    data class SessionTitle(
+        val payload: SessionTitlePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_SESSION_TITLE
+    }
+
+    data class SessionUsage(
+        val payload: SessionUsagePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_SESSION_USAGE
+    }
+
+    data class StatusUpdate(
+        val payload: StatusUpdatePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_STATUS_UPDATE
+    }
+
+    data class PluginCard(
+        val payload: PluginCardPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_PLUGIN_CARD
+    }
+
+    data class RequestCancel(
+        val payload: RequestCancelPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_REQUEST_CANCEL
+    }
+
+    data class SessionsChanged(
+        val payload: SessionsChangedPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_SESSIONS_CHANGED
+    }
+
+    data class Error(
+        val payload: ErrorPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_ERROR
+    }
+
+    data class Notice(
+        val payload: NoticePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_NOTICE
+    }
+
     data class Unknown(
         val name: String,
         val rawPayload: JsonElement,
@@ -59,6 +463,25 @@ sealed interface GatewayEvent {
     companion object {
         const val EVENT_GATEWAY_READY: String = "gateway.ready"
         const val EVENT_SKIN_CHANGED: String = "skin.changed"
+        const val EVENT_MESSAGE_START: String = "message.start"
+        const val EVENT_MESSAGE_DELTA: String = "message.delta"
+        const val EVENT_MESSAGE_INTERIM: String = "message.interim"
+        const val EVENT_REASONING_DELTA: String = "reasoning.delta"
+        const val EVENT_REASONING_AVAILABLE: String = "reasoning.available"
+        const val EVENT_THINKING_DELTA: String = "thinking.delta"
+        const val EVENT_TOOL_GENERATING: String = "tool.generating"
+        const val EVENT_TOOL_START: String = "tool.start"
+        const val EVENT_TOOL_PROGRESS: String = "tool.progress"
+        const val EVENT_TOOL_COMPLETE: String = "tool.complete"
+        const val EVENT_MESSAGE_COMPLETE: String = "message.complete"
+        const val EVENT_SESSION_TITLE: String = "session.title"
+        const val EVENT_SESSION_USAGE: String = "session.usage"
+        const val EVENT_STATUS_UPDATE: String = "status.update"
+        const val EVENT_PLUGIN_CARD: String = "plugin.card"
+        const val EVENT_REQUEST_CANCEL: String = "request.cancel"
+        const val EVENT_SESSIONS_CHANGED: String = "sessions.changed"
+        const val EVENT_ERROR: String = "error"
+        const val EVENT_NOTICE: String = "notice"
     }
 }
 
@@ -66,14 +489,78 @@ fun decodeGatewayEvent(
     eventName: String,
     payloadElement: JsonElement,
     json: Json = HyloJson,
-): GatewayEvent = when (eventName) {
-    GatewayEvent.EVENT_GATEWAY_READY -> GatewayEvent.GatewayReady(
-        payload = json.decodeFromJsonElement(GatewayReadyPayload.serializer(), payloadElement),
-    )
-    GatewayEvent.EVENT_SKIN_CHANGED -> GatewayEvent.SkinChanged(
-        payload = json.decodeFromJsonElement(SkinPayload.serializer(), payloadElement),
-    )
-    else -> GatewayEvent.Unknown(
+): GatewayEvent = runCatching {
+    when (eventName) {
+        GatewayEvent.EVENT_GATEWAY_READY -> GatewayEvent.GatewayReady(
+            payload = json.decodeFromJsonElement(GatewayReadyPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_SKIN_CHANGED -> GatewayEvent.SkinChanged(
+            payload = json.decodeFromJsonElement(SkinPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_MESSAGE_START -> GatewayEvent.MessageStart(
+            payload = json.decodeFromJsonElement(MessageStartPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_MESSAGE_DELTA -> GatewayEvent.MessageDelta(
+            payload = json.decodeFromJsonElement(MessageDeltaPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_MESSAGE_INTERIM -> GatewayEvent.MessageInterim(
+            payload = json.decodeFromJsonElement(MessageInterimPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_REASONING_DELTA -> GatewayEvent.ReasoningDelta(
+            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_REASONING_AVAILABLE -> GatewayEvent.ReasoningAvailable(
+            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_THINKING_DELTA -> GatewayEvent.ThinkingDelta(
+            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TOOL_GENERATING -> GatewayEvent.ToolGenerating(
+            payload = json.decodeFromJsonElement(ToolGeneratingPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TOOL_START -> GatewayEvent.ToolStart(
+            payload = json.decodeFromJsonElement(ToolStartPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TOOL_PROGRESS -> GatewayEvent.ToolProgress(
+            payload = json.decodeFromJsonElement(ToolProgressPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TOOL_COMPLETE -> GatewayEvent.ToolComplete(
+            payload = json.decodeFromJsonElement(ToolCompletePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_MESSAGE_COMPLETE -> GatewayEvent.MessageComplete(
+            payload = json.decodeFromJsonElement(MessageCompletePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_SESSION_TITLE -> GatewayEvent.SessionTitle(
+            payload = json.decodeFromJsonElement(SessionTitlePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_SESSION_USAGE -> GatewayEvent.SessionUsage(
+            payload = json.decodeFromJsonElement(SessionUsagePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_STATUS_UPDATE -> GatewayEvent.StatusUpdate(
+            payload = json.decodeFromJsonElement(StatusUpdatePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_PLUGIN_CARD -> GatewayEvent.PluginCard(
+            payload = json.decodeFromJsonElement(PluginCardPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_REQUEST_CANCEL -> GatewayEvent.RequestCancel(
+            payload = json.decodeFromJsonElement(RequestCancelPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_SESSIONS_CHANGED -> GatewayEvent.SessionsChanged(
+            payload = json.decodeFromJsonElement(SessionsChangedPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
+            payload = json.decodeFromJsonElement(ErrorPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_NOTICE -> GatewayEvent.Notice(
+            payload = json.decodeFromJsonElement(NoticePayload.serializer(), payloadElement),
+        )
+        else -> GatewayEvent.Unknown(
+            name = eventName,
+            rawPayload = payloadElement,
+        )
+    }
+}.getOrElse {
+    GatewayEvent.Unknown(
         name = eventName,
         rawPayload = payloadElement,
     )

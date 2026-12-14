@@ -6,10 +6,47 @@ import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class CanonicalClientIdentity(
-    val name: String,
+    val name: String = DEFAULT_NAME,
     val version: String? = null,
     val kind: String? = null,
-)
+) {
+    /**
+     * Normalizes this identity to satisfy `gateway/session_client.py`'s strict wire regex
+     * (`name` matches `[a-z0-9][a-z0-9._-]{0,63}`, `version` is 1-64 printable non-whitespace ASCII).
+     */
+    fun normalizedForGateway(): CanonicalClientIdentity {
+        val cleanedName = name.trim()
+            .lowercase()
+            .replace(Regex("[^a-z0-9._-]"), "-")
+            .trimStart('.', '_', '-')
+            .take(64)
+            .ifBlank { DEFAULT_NAME }
+        val cleanedVersion = version?.trim()
+            ?.takeIf { candidate ->
+                candidate.length in 1..64 && candidate.all { ch -> ch.code in 0x21..0x7E }
+            }
+        val cleanedKind = kind?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+        return CanonicalClientIdentity(
+            name = cleanedName,
+            version = cleanedVersion,
+            kind = cleanedKind,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_NAME: String = "hylo"
+        const val DEFAULT_KIND: String = "webapp"
+
+        fun hylo(
+            version: String? = null,
+            kind: String = DEFAULT_KIND,
+        ): CanonicalClientIdentity = CanonicalClientIdentity(
+            name = DEFAULT_NAME,
+            version = version,
+            kind = kind,
+        ).normalizedForGateway()
+    }
+}
 
 @Serializable
 data class ClientCapabilitiesParams(

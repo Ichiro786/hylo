@@ -1,0 +1,309 @@
+package us.snakepit.hylo.core.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+object ServerRequestMethods {
+    const val APPROVAL: String = "approval"
+    const val CLARIFY: String = "clarify"
+    const val SUDO: String = "sudo"
+    const val SECRET: String = "secret"
+    const val VAULT_CODE: String = "vault.code"
+    const val VAULT_UNLOCK: String = "vault.unlock_prompt"
+    const val VAULT_SAVE_LOGIN: String = "vault.save_login"
+
+    val SUPPORTED_WAVE2_METHODS: Set<String> = setOf(
+        APPROVAL,
+        CLARIFY,
+        SUDO,
+        SECRET,
+        VAULT_CODE,
+        VAULT_UNLOCK,
+        VAULT_SAVE_LOGIN,
+    )
+}
+
+@Serializable
+enum class ApprovalChoice {
+    @SerialName("once")
+    ONCE,
+
+    @SerialName("session")
+    SESSION,
+
+    @SerialName("always")
+    ALWAYS,
+
+    @SerialName("deny")
+    DENY,
+}
+
+@Serializable
+enum class ApprovalKind {
+    @SerialName("command")
+    COMMAND,
+
+    @SerialName("access")
+    ACCESS,
+
+    @SerialName("network")
+    NETWORK,
+}
+
+@Serializable
+enum class ApprovalAccessLevel {
+    @SerialName("read")
+    READ,
+
+    @SerialName("read_write")
+    READ_WRITE,
+}
+
+@Serializable
+data class ApprovalRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("request_id") val requestId: String = "",
+    val command: String = "",
+    val description: String = "",
+    val choices: List<ApprovalChoice> = emptyList(),
+    @SerialName("allow_permanent") val allowPermanent: Boolean? = null,
+    @SerialName("allow_session") val allowSession: Boolean? = null,
+    @SerialName("smart_denied") val smartDenied: Boolean? = null,
+    @SerialName("tool_name") val toolName: String? = null,
+    @SerialName("gateway_session_id") val sessionIdHint: String? = null,
+    val kind: ApprovalKind? = null,
+    val path: String? = null,
+    val access: ApprovalAccessLevel? = null,
+    val host: String? = null,
+    val label: String? = null,
+    val risk: String? = null,
+) {
+    /**
+     * Per `server_requests.py::ApprovalRequestParams._names_its_folder_or_site`, an `access`
+     * request without a `path` or a `network` request without a `host` must be rejected by the
+     * client with an error instead of showing an invalid card.
+     */
+    fun hasRequiredTarget(): Boolean = when (kind) {
+        ApprovalKind.ACCESS -> !path.isNullOrBlank()
+        ApprovalKind.NETWORK -> !host.isNullOrBlank()
+        ApprovalKind.COMMAND, null -> true
+    }
+}
+
+@Serializable
+data class ApprovalResult(
+    val choice: ApprovalChoice,
+    val all: Boolean? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class ClarifyQuestion(
+    val qid: String,
+    val question: String,
+    val choices: List<String>? = null,
+    @SerialName("multi_select") val multiSelect: Boolean = false,
+)
+
+@Serializable
+data class ClarifyRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    val questions: List<ClarifyQuestion> = emptyList(),
+    val answers: Map<String, String?>? = null,
+    val owner: String? = null,
+)
+
+@Serializable
+data class ClarifyResult(
+    val answers: Map<String, String?>? = null,
+    val outcome: String? = null,
+)
+
+@Serializable
+data class SudoRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    val command: String = "",
+)
+
+@Serializable
+data class SecretRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("env_var") val envVar: String = "",
+    val prompt: String = "",
+    val metadata: JsonObject? = null,
+)
+
+@Serializable
+data class VaultCodeRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    val site: String? = null,
+    val hint: String? = null,
+)
+
+@Serializable
+data class VaultUnlockRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    val backend: String = "",
+    @SerialName("display_name") val displayName: String = "",
+)
+
+@Serializable
+data class VaultSaveLoginRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    val origin: String = "",
+    val site: String = "",
+)
+
+/**
+ * Answer payload for one-string `sudo`, `secret`, and `vault.*` prompts (`W2-D8`, `W2-D10`).
+ * `toString()` always masks `value` to `[REDACTED]`.
+ */
+@Serializable
+data class ValueResult(
+    val value: String,
+) {
+    override fun toString(): String = "ValueResult(value=[REDACTED])"
+}
+
+/**
+ * Structured `{identifier, password}` answer encoded inside [ValueResult] for `vault.save_login` (`W2-D8`, `W2-D10`).
+ * Both credentials are masked to `[REDACTED]` in `toString()`.
+ */
+@Serializable
+data class VaultSaveLoginAnswer(
+    val identifier: String,
+    val password: String,
+) {
+    fun toValueResult(json: Json = HyloJson): ValueResult =
+        ValueResult(value = json.encodeToString(serializer(), this))
+
+    override fun toString(): String =
+        "VaultSaveLoginAnswer(identifier=[REDACTED], password=[REDACTED])"
+}
+
+@Serializable
+data class RequestAnswerParams(
+    val id: String,
+    val result: JsonObject,
+    val profile: String? = null,
+)
+
+@Serializable
+data class RequestAnswerResult(
+    val status: String = "ok",
+)
+
+sealed interface ServerRequestPayload {
+    val method: String
+    val sessionId: String
+
+    data class Approval(
+        val params: ApprovalRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.APPROVAL
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class Clarify(
+        val params: ClarifyRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.CLARIFY
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class Sudo(
+        val params: SudoRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.SUDO
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class Secret(
+        val params: SecretRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.SECRET
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class VaultCode(
+        val params: VaultCodeRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.VAULT_CODE
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class VaultUnlock(
+        val params: VaultUnlockRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.VAULT_UNLOCK
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class VaultSaveLogin(
+        val params: VaultSaveLoginRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.VAULT_SAVE_LOGIN
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
+    data class Unsupported(
+        override val method: String,
+        override val sessionId: String = "",
+        val rawParams: JsonObject = JsonObject(emptyMap()),
+    ) : ServerRequestPayload
+}
+
+fun decodeServerRequestPayload(
+    method: String,
+    params: JsonObject,
+    json: Json = HyloJson,
+): ServerRequestPayload {
+    val fallbackSessionId = (params["session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    return runCatching {
+        when (method) {
+            ServerRequestMethods.APPROVAL -> ServerRequestPayload.Approval(
+                params = json.decodeFromJsonElement(ApprovalRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.CLARIFY -> ServerRequestPayload.Clarify(
+                params = json.decodeFromJsonElement(ClarifyRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.SUDO -> ServerRequestPayload.Sudo(
+                params = json.decodeFromJsonElement(SudoRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.SECRET -> ServerRequestPayload.Secret(
+                params = json.decodeFromJsonElement(SecretRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.VAULT_CODE -> ServerRequestPayload.VaultCode(
+                params = json.decodeFromJsonElement(VaultCodeRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.VAULT_UNLOCK -> ServerRequestPayload.VaultUnlock(
+                params = json.decodeFromJsonElement(VaultUnlockRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.VAULT_SAVE_LOGIN -> ServerRequestPayload.VaultSaveLogin(
+                params = json.decodeFromJsonElement(VaultSaveLoginRequestParams.serializer(), params),
+            )
+            else -> ServerRequestPayload.Unsupported(
+                method = method,
+                sessionId = fallbackSessionId,
+                rawParams = params,
+            )
+        }
+    }.getOrElse {
+        ServerRequestPayload.Unsupported(
+            method = method,
+            sessionId = fallbackSessionId,
+            rawParams = params,
+        )
+    }
+}

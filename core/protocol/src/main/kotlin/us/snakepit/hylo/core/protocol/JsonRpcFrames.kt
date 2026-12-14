@@ -9,7 +9,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 const val JSON_RPC_VERSION: String = "2.0"
@@ -32,6 +31,36 @@ object GatewayMethods {
     const val PING: String = "ping"
     const val GATEWAY_PING: String = "gateway.ping"
     const val GATEWAY_CAPABILITIES: String = "gateway.capabilities"
+
+    // Wave 2 Canonical Session, Transcript, Turn Authority & Attachment Verbs
+    const val SESSION_LIST: String = "session.list"
+    const val SESSION_CREATE: String = "session.create"
+    const val SESSION_RESUME: String = "session.resume"
+    const val SESSION_TRANSCRIPT: String = "session.transcript"
+    const val SESSION_TITLE: String = "session.title"
+    const val SESSION_ARCHIVE: String = "session.archive"
+    const val SESSION_DELETE: String = "session.delete"
+    const val SESSION_CLOSE: String = "session.close"
+    const val SESSION_UNDO: String = "session.undo"
+    const val SESSION_DETACH: String = "session.detach"
+    const val SESSION_MUTATE: String = "session.mutate"
+    const val SESSION_EVENTS_SINCE: String = "session.events.since"
+
+    const val PROMPT_SUBMIT: String = "prompt.submit"
+    const val SESSION_STEER: String = "session.steer"
+    const val SESSION_INTERRUPT: String = "session.interrupt"
+    const val PROMPT_STEER_QUEUED: String = "prompt.steer_queued"
+    const val PROMPT_REPLACE_QUEUED: String = "prompt.replace_queued"
+    const val PROMPT_RESUME_QUEUE: String = "prompt.resume_queue"
+    const val PROMPT_CANCEL: String = "prompt.cancel"
+
+    const val IMAGE_ATTACH_BYTES: String = "image.attach_bytes"
+    const val IMAGE_DETACH: String = "image.detach"
+
+    const val APPROVAL_RESPOND: String = "approval.respond"
+    const val CLARIFY_RESPOND: String = "clarify.respond"
+    const val CLARIFY_LOCK: String = "clarify.lock"
+    const val REQUEST_ANSWER: String = "request.answer"
 }
 
 @Serializable
@@ -74,12 +103,27 @@ sealed interface IncomingRpcFrame {
         val event: GatewayEvent,
         val sessionId: String? = null,
         val seq: Long? = null,
-    ) : IncomingRpcFrame
+        val replayEpoch: String? = null,
+        val authorityEpoch: Long? = null,
+        val executionGeneration: Long? = null,
+        val admissionId: String? = null,
+    ) : IncomingRpcFrame {
+        fun toEnvelope(isReplay: Boolean = false): GatewayEventEnvelope = GatewayEventEnvelope(
+            event = event,
+            sessionId = sessionId,
+            seq = seq,
+            replayEpoch = replayEpoch,
+            authorityEpoch = authorityEpoch,
+            executionGeneration = executionGeneration,
+            admissionId = admissionId,
+            isReplay = isReplay,
+        )
+    }
 }
 
 /**
  * Incoming server->client JSON-RPC 2.0 request frame (carries both `id` and `method`, e.g. `srq-*`).
- * Unhandled server requests MUST be answered immediately with `-32601` (`buildMethodNotFoundResponse`).
+ * Unsupported desktop-only server requests MUST be answered immediately with `-32601` (`buildMethodNotFoundResponse`).
  */
 data class ServerRequestFrame(
     val id: String,
@@ -88,18 +132,43 @@ data class ServerRequestFrame(
     val params: JsonObject = JsonObject(emptyMap()),
 ) : IncomingRpcFrame
 
-fun buildMethodNotFoundResponse(
+fun buildJsonRpcSuccessResponse(
     id: JsonPrimitive,
-    message: String = "not implemented yet",
+    result: JsonElement,
+    json: Json = HyloJson,
+): String = json.encodeToString(
+    JsonRpcSuccessResponse(
+        id = id,
+        result = result,
+    ),
+)
+
+fun buildJsonRpcErrorResponse(
+    id: JsonPrimitive,
+    code: Int,
+    message: String,
+    data: JsonElement? = null,
     json: Json = HyloJson,
 ): String = json.encodeToString(
     JsonRpcErrorResponse(
         id = id,
         error = JsonRpcError(
-            code = JsonRpcErrorCodes.METHOD_NOT_FOUND,
+            code = code,
             message = message,
+            data = data,
         ),
     ),
+)
+
+fun buildMethodNotFoundResponse(
+    id: JsonPrimitive,
+    message: String = "not implemented yet",
+    json: Json = HyloJson,
+): String = buildJsonRpcErrorResponse(
+    id = id,
+    code = JsonRpcErrorCodes.METHOD_NOT_FOUND,
+    message = message,
+    json = json,
 )
 
 fun buildSubprotocolHeaderValue(ticket: String): String {
@@ -132,23 +201,36 @@ fun parseIncomingRpcFrame(
 
     if (method != null) {
         val paramsObj = (root["params"] as? JsonObject) ?: JsonObject(emptyMap())
+        val sessionId = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull
+        val seq = (paramsObj["seq"] as? JsonPrimitive)?.longOrNull
+        val replayEpoch = (paramsObj["replay_epoch"] as? JsonPrimitive)?.contentOrNull
+        val authorityEpoch = (paramsObj["authority_epoch"] as? JsonPrimitive)?.longOrNull
+        val executionGeneration = (paramsObj["execution_generation"] as? JsonPrimitive)?.longOrNull
+        val admissionId = (paramsObj["admission_id"] as? JsonPrimitive)?.contentOrNull
+
         return if (method == "event") {
             val eventType = (paramsObj["type"] as? JsonPrimitive)?.contentOrNull
                 ?: (paramsObj["name"] as? JsonPrimitive)?.contentOrNull
                 ?: "unknown"
-            val sessionId = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull
-            val seq = (paramsObj["seq"] as? JsonPrimitive)?.longOrNull
             val payloadElement = paramsObj["payload"] ?: JsonObject(emptyMap())
             IncomingRpcFrame.EventNotification(
                 event = decodeGatewayEvent(eventType, payloadElement, json),
                 sessionId = sessionId,
                 seq = seq,
+                replayEpoch = replayEpoch,
+                authorityEpoch = authorityEpoch,
+                executionGeneration = executionGeneration,
+                admissionId = admissionId,
             )
         } else {
             IncomingRpcFrame.EventNotification(
                 event = decodeGatewayEvent(method, paramsObj, json),
-                sessionId = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull,
-                seq = (paramsObj["seq"] as? JsonPrimitive)?.longOrNull,
+                sessionId = sessionId,
+                seq = seq,
+                replayEpoch = replayEpoch,
+                authorityEpoch = authorityEpoch,
+                executionGeneration = executionGeneration,
+                admissionId = admissionId,
             )
         }
     }
