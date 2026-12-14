@@ -1,0 +1,168 @@
+package us.snakepit.hylo.core.protocol
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+const val JSON_RPC_VERSION: String = "2.0"
+const val HERMES_GATEWAY_SUBPROTOCOL: String = "hermes-gateway-v1"
+const val HERMES_GATEWAY_TICKET_SUBPROTOCOL_PREFIX: String = "hermes-gateway-ticket."
+
+object JsonRpcErrorCodes {
+    const val PARSE_ERROR: Int = -32700
+    const val INVALID_REQUEST: Int = -32600
+    const val METHOD_NOT_FOUND: Int = -32601
+    const val INVALID_PARAMS: Int = -32602
+    const val INTERNAL_ERROR: Int = -32603
+}
+
+object GatewayMethods {
+    const val CLIENT_HELLO: String = "client.hello"
+    const val CLIENT_CAPABILITIES: String = "client.capabilities"
+    const val RUNTIME_DESCRIBE: String = "runtime.describe"
+    const val PROFILES_LIST: String = "profiles.list"
+    const val PING: String = "ping"
+    const val GATEWAY_PING: String = "gateway.ping"
+    const val GATEWAY_CAPABILITIES: String = "gateway.capabilities"
+}
+
+@Serializable
+data class JsonRpcRequest<T>(
+    val jsonrpc: String = JSON_RPC_VERSION,
+    val id: String,
+    val method: String,
+    val params: T? = null,
+)
+
+@Serializable
+data class JsonRpcError(
+    val code: Int,
+    val message: String,
+    val data: JsonElement? = null,
+)
+
+@Serializable
+data class JsonRpcErrorResponse(
+    val jsonrpc: String = JSON_RPC_VERSION,
+    val id: JsonPrimitive? = null,
+    val error: JsonRpcError,
+)
+
+@Serializable
+data class JsonRpcSuccessResponse<T>(
+    val jsonrpc: String = JSON_RPC_VERSION,
+    val id: JsonPrimitive,
+    val result: T,
+)
+
+sealed interface IncomingRpcFrame {
+    data class Response(
+        val id: JsonPrimitive?,
+        val result: JsonElement? = null,
+        val error: JsonRpcError? = null,
+    ) : IncomingRpcFrame
+
+    data class EventNotification(
+        val event: GatewayEvent,
+        val sessionId: String? = null,
+        val seq: Long? = null,
+    ) : IncomingRpcFrame
+}
+
+/**
+ * Incoming server->client JSON-RPC 2.0 request frame (carries both `id` and `method`, e.g. `srq-*`).
+ * Unhandled server requests MUST be answered immediately with `-32601` (`buildMethodNotFoundResponse`).
+ */
+data class ServerRequestFrame(
+    val id: String,
+    val rawId: JsonPrimitive,
+    val method: String,
+    val params: JsonObject = JsonObject(emptyMap()),
+) : IncomingRpcFrame
+
+fun buildMethodNotFoundResponse(
+    id: JsonPrimitive,
+    message: String = "not implemented yet",
+    json: Json = HyloJson,
+): String = json.encodeToString(
+    JsonRpcErrorResponse(
+        id = id,
+        error = JsonRpcError(
+            code = JsonRpcErrorCodes.METHOD_NOT_FOUND,
+            message = message,
+        ),
+    ),
+)
+
+fun buildSubprotocolHeaderValue(ticket: String): String {
+    require(ticket.isNotBlank()) { "WebSocket ticket must not be blank" }
+    return "$HERMES_GATEWAY_SUBPROTOCOL, $HERMES_GATEWAY_TICKET_SUBPROTOCOL_PREFIX$ticket"
+}
+
+fun parseIncomingRpcFrame(
+    rawJson: String,
+    json: Json = HyloJson,
+): IncomingRpcFrame {
+    val root = json.parseToJsonElement(rawJson).jsonObject
+    val idElement = root["id"]
+    val rawId: JsonPrimitive? = when (idElement) {
+        null, is JsonNull -> null
+        is JsonPrimitive -> idElement
+        else -> null
+    }
+    val method = (root["method"] as? JsonPrimitive)?.contentOrNull
+
+    if (method != null && rawId != null) {
+        val paramsObj = (root["params"] as? JsonObject) ?: JsonObject(emptyMap())
+        return ServerRequestFrame(
+            id = rawId.content,
+            rawId = rawId,
+            method = method,
+            params = paramsObj,
+        )
+    }
+
+    if (method != null) {
+        val paramsObj = (root["params"] as? JsonObject) ?: JsonObject(emptyMap())
+        return if (method == "event") {
+            val eventType = (paramsObj["type"] as? JsonPrimitive)?.contentOrNull
+                ?: (paramsObj["name"] as? JsonPrimitive)?.contentOrNull
+                ?: "unknown"
+            val sessionId = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull
+            val seq = (paramsObj["seq"] as? JsonPrimitive)?.longOrNull
+            val payloadElement = paramsObj["payload"] ?: JsonObject(emptyMap())
+            IncomingRpcFrame.EventNotification(
+                event = decodeGatewayEvent(eventType, payloadElement, json),
+                sessionId = sessionId,
+                seq = seq,
+            )
+        } else {
+            IncomingRpcFrame.EventNotification(
+                event = decodeGatewayEvent(method, paramsObj, json),
+                sessionId = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull,
+                seq = (paramsObj["seq"] as? JsonPrimitive)?.longOrNull,
+            )
+        }
+    }
+
+    val resultElement = root["result"]
+    val errorElement = root["error"]
+    val decodedError = if (errorElement != null && errorElement !is JsonNull) {
+        json.decodeFromJsonElement(JsonRpcError.serializer(), errorElement)
+    } else {
+        null
+    }
+    return IncomingRpcFrame.Response(
+        id = rawId,
+        result = if (resultElement is JsonNull) null else resultElement,
+        error = decodedError,
+    )
+}
