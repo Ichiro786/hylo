@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -39,7 +41,6 @@ import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -77,14 +78,22 @@ internal fun OpsAndAnalyticsPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             OpsSubMode.entries.forEach { mode ->
-                FilterChip(
+                val icon = when (mode) {
+                    OpsSubMode.ANALYTICS -> Icons.Rounded.DataUsage
+                    OpsSubMode.LOGS -> Icons.Rounded.Description
+                    OpsSubMode.MAINTENANCE -> Icons.Rounded.Build
+                }
+                HostSubModePill(
+                    label = mode.label,
                     selected = uiState.opsSubMode == mode,
+                    icon = icon,
                     onClick = { viewModel.selectOpsSubMode(mode) },
-                    label = { Text(mode.label) },
                     modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
                 )
             }
@@ -118,10 +127,10 @@ private fun AnalyticsSubPane(
         item(key = "analytics_window") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(7, 30, 90).forEach { days ->
-                    FilterChip(
+                    HostOptionPill(
+                        label = "${days}d",
                         selected = uiState.analyticsDays == days,
                         onClick = { viewModel.setAnalyticsDays(days) },
-                        label = { Text("${days}d") },
                     )
                 }
             }
@@ -295,10 +304,10 @@ private fun LiveLogsSubPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             listOf("agent", "gateway", "errors", "mcp", "update").forEach { file ->
-                FilterChip(
+                HostOptionPill(
+                    label = file,
                     selected = uiState.selectedLogFile == file,
                     onClick = { viewModel.setLogFilter(file = file) },
-                    label = { Text(file) },
                 )
             }
         }
@@ -308,10 +317,10 @@ private fun LiveLogsSubPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             listOf("ALL", "INFO", "WARNING", "ERROR").forEach { level ->
-                FilterChip(
+                HostOptionPill(
+                    label = level,
                     selected = uiState.selectedLogLevel == level,
                     onClick = { viewModel.setLogFilter(level = level) },
-                    label = { Text(level) },
                 )
             }
         }
@@ -458,10 +467,10 @@ private fun MaintenanceAndControlsSubPane(
                         if (update.channelSelectable) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf("stable", "canary", "main").forEach { channel ->
-                                    FilterChip(
+                                    HostOptionPill(
+                                        label = channel,
                                         selected = update.channel == channel,
                                         onClick = { viewModel.selectUpdateChannel(channel) },
-                                        label = { Text(channel) },
                                     )
                                 }
                             }

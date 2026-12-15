@@ -16,8 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,10 +29,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 
 @Composable
 fun HostControlScreen(
@@ -196,4 +202,92 @@ fun HostControlScreen(
             }
         }
     }
+}
+
+@Composable
+private fun hostPillColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+)
+
+@Composable
+internal fun HostSubModePill(
+    label: String,
+    selected: Boolean,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        shape = HyloShapeTokens.Full,
+        colors = hostPillColors(),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+        leadingIcon = {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.Check else icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+        },
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMediumEmphasized,
+            )
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun HostOptionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    monospace: Boolean = false,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        shape = HyloShapeTokens.Full,
+        colors = hostPillColors(),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            null
+        },
+        label = {
+            Text(
+                text = label,
+                style = if (monospace) {
+                    MaterialTheme.typography.labelMediumEmphasized.copy(fontFamily = HyloMonoFontFamily)
+                } else {
+                    MaterialTheme.typography.labelMediumEmphasized
+                },
+            )
+        },
+        modifier = modifier,
+    )
 }

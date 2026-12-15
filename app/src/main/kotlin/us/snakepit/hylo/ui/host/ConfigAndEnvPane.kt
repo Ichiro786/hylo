@@ -70,8 +70,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -144,14 +142,6 @@ internal fun ConfigAndEnvPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val pillColors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
             ConfigSubMode.entries.forEach { mode ->
                 val selected = uiState.configSubMode == mode
                 val icon = when (mode) {
@@ -159,34 +149,16 @@ internal fun ConfigAndEnvPane(
                     ConfigSubMode.RAW_YAML -> Icons.Rounded.Code
                     ConfigSubMode.ENV -> Icons.Rounded.Lock
                 }
-                FilterChip(
+                HostSubModePill(
+                    label = mode.label,
                     selected = selected,
+                    icon = icon,
                     onClick = {
                         if (mode == ConfigSubMode.SCHEMA && selected && uiState.selectedConfigCategory != null) {
                             viewModel.selectConfigCategory(null)
                         } else {
                             viewModel.selectConfigSubMode(mode)
                         }
-                    },
-                    shape = HyloShapeTokens.Full,
-                    colors = pillColors,
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                    ),
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (selected) Icons.Rounded.Check else icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                        )
                     },
                     modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
                 )

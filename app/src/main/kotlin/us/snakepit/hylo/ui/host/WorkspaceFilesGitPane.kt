@@ -44,7 +44,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,14 +83,21 @@ internal fun WorkspaceFilesGitPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             WorkspaceSubMode.entries.forEach { mode ->
-                FilterChip(
+                val icon = when (mode) {
+                    WorkspaceSubMode.FILES -> Icons.Rounded.Folder
+                    WorkspaceSubMode.GIT -> Icons.Rounded.Difference
+                }
+                HostSubModePill(
+                    label = mode.label,
                     selected = uiState.workspaceSubMode == mode,
+                    icon = icon,
                     onClick = { viewModel.selectWorkspaceSubMode(mode) },
-                    label = { Text(mode.label) },
                     modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
                 )
             }
@@ -677,15 +683,11 @@ private fun GitManagerSubPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         uiState.gitBranches.filterNot { it.isRemote }.take(12).forEach { branch ->
-                            FilterChip(
+                            HostOptionPill(
+                                label = branch.name,
                                 selected = branch.checkedOut,
+                                monospace = true,
                                 onClick = { if (!branch.checkedOut) pendingCheckoutBranch = branch.name },
-                                label = {
-                                    Text(
-                                        text = branch.name,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                                    )
-                                },
                             )
                         }
                     }

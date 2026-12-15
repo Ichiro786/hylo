@@ -3,6 +3,7 @@
 package us.snakepit.hylo.ui.host
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,7 +39,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -74,14 +74,22 @@ internal fun RuntimeAndMemoryPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             RuntimeSubMode.entries.forEach { mode ->
-                FilterChip(
+                val icon = when (mode) {
+                    RuntimeSubMode.SUBAGENTS -> Icons.Rounded.Memory
+                    RuntimeSubMode.PROCESSES -> Icons.Rounded.Terminal
+                    RuntimeSubMode.MEMORY -> Icons.Rounded.Psychology
+                }
+                HostSubModePill(
+                    label = mode.label,
                     selected = uiState.runtimeSubMode == mode,
+                    icon = icon,
                     onClick = { viewModel.selectRuntimeSubMode(mode) },
-                    label = { Text(mode.label) },
                     modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
                 )
             }
@@ -628,16 +636,16 @@ private fun MemoryLearningGraphSubPane(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                FilterChip(
+                                HostOptionPill(
+                                    label = "built-in",
                                     selected = memStatus.active == "built-in" || memStatus.active.isBlank(),
                                     onClick = { viewModel.selectMemoryProvider("built-in") },
-                                    label = { Text("built-in") },
                                 )
                                 memStatus.providers.forEach { provider ->
-                                    FilterChip(
+                                    HostOptionPill(
+                                        label = provider.name,
                                         selected = memStatus.active == provider.name,
                                         onClick = { viewModel.selectMemoryProvider(provider.name) },
-                                        label = { Text(provider.name) },
                                     )
                                 }
                             }
