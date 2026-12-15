@@ -40,6 +40,14 @@ object ChatTestTags {
     const val CHATS_RENAME_INPUT = "chats_rename_input"
     const val CHATS_RENAME_CONFIRM_BUTTON = "chats_rename_confirm_button"
     const val CHATS_TWO_PANE_EMPTY_STAGE = "chats_two_pane_empty_stage"
+    const val CHATS_ATTENTION_STRIP = "chats_attention_strip"
+    const val CHATS_ATTENTION_ITEM_PREFIX = "chats_attention_item_"
+    const val CHATS_SELECTION_BAR = "chats_selection_bar"
+    const val CHATS_BATCH_ARCHIVE_BUTTON = "chats_batch_archive_button"
+    const val CHATS_BATCH_DELETE_BUTTON = "chats_batch_delete_button"
+    const val CHATS_BATCH_CANCEL_BUTTON = "chats_batch_cancel_button"
+    const val CHATS_PRUNE_EMPTY_CHIP = "chats_prune_empty_chip"
+    const val CHATS_SEARCH_SNIPPET_PREFIX = "chats_search_snippet_"
 
     const val CHAT_THREAD_PANE = "chat_thread_pane"
     const val CHAT_BACK_BUTTON = "chat_back_button"
@@ -78,8 +86,16 @@ object ChatTestTags {
 
     const val CHAT_COMPOSER_BAR = "chat_composer_bar"
     const val CHAT_ATTACH_PHOTO_BUTTON = "chat_attach_photo_button"
+    const val CHAT_ATTACH_SHEET = "chat_attach_sheet"
+    const val CHAT_ATTACH_TAKE_PHOTO = "chat_attach_take_photo"
+    const val CHAT_ATTACH_PHOTO_LIBRARY = "chat_attach_photo_library"
+    const val CHAT_ATTACH_FILES = "chat_attach_files"
     const val CHAT_ATTACHMENT_PILL_PREFIX = "chat_attachment_pill_"
     const val CHAT_ATTACHMENT_REMOVE_PREFIX = "chat_attachment_remove_"
+    const val CHAT_MEDIA_IMAGE_PREFIX = "chat_media_image_"
+    const val CHAT_MEDIA_LIGHTBOX = "chat_media_lightbox"
+    const val CHAT_MEDIA_LIGHTBOX_SHARE = "chat_media_lightbox_share"
+    const val CHAT_MEDIA_LIGHTBOX_CLOSE = "chat_media_lightbox_close"
     const val CHAT_COMPOSER_INPUT = "chat_composer_input"
     const val CHAT_DEDICATED_STOP_BUTTON = "chat_dedicated_stop_button"
     const val CHAT_SPLIT_SEND_BUTTON = "chat_split_send_button"
@@ -118,6 +134,18 @@ object ChatTestTags {
 }
 
 @Immutable
+data class AttentionSessionItem(
+    val requestId: String,
+    val machineId: String,
+    val profileName: String,
+    val sessionId: String,
+    val title: String,
+    val badgeLabel: String,
+    val summary: String,
+    val isHighRisk: Boolean,
+)
+
+@Immutable
 data class ChatsHubUiState(
     val machineId: String = "",
     val machineDisplayName: String = "Hermes host",
@@ -137,10 +165,20 @@ data class ChatsHubUiState(
     val nextCursor: String? = null,
     val isCreatingSession: Boolean = false,
     val statusNotice: String? = null,
+    val attentionItems: List<AttentionSessionItem> = emptyList(),
+    val searchSnippetsByKey: Map<String, String> = emptyMap(),
+    val isSearchingRemote: Boolean = false,
+    val isSelectionMode: Boolean = false,
+    val selectedSessionKeys: Set<String> = emptySet(),
+    val isBulkOperating: Boolean = false,
+    val emptySessionsCount: Int = 0,
 ) {
     val hasMoreStoredSessions: Boolean
         get() = !nextCursor.isNullOrBlank()
 }
+
+internal fun chatsSessionCompositeKey(profileName: String, sessionId: String): String =
+    "$profileName::$sessionId"
 
 @Immutable
 data class DraftImageAttachment(
@@ -151,10 +189,14 @@ data class DraftImageAttachment(
     val isUploading: Boolean = false,
     val remoteAttachment: CanonicalAttachment? = null,
     val error: String? = null,
+    val isFileAttachment: Boolean = false,
+    val sizeBytes: Long? = null,
+    val fileRefText: String? = null,
 ) {
     override fun toString(): String =
         "DraftImageAttachment(localId=$localId, displayName=$displayName, mime=$mime, " +
-            "previewUriString=[REDACTED], isUploading=$isUploading, remotePath=${remoteAttachment?.path})"
+            "previewUriString=[REDACTED], isUploading=$isUploading, remotePath=${remoteAttachment?.path}, " +
+            "isFileAttachment=$isFileAttachment, sizeBytes=$sizeBytes, hasFileRef=${!fileRefText.isNullOrBlank()})"
 }
 
 enum class ToolExecutionStatus {
@@ -347,6 +389,11 @@ data class ChatThreadUiState(
 
     val readyAttachments: List<CanonicalAttachment>
         get() = draftAttachments.mapNotNull { it.remoteAttachment }
+
+    val hasReadyAttachments: Boolean
+        get() = draftAttachments.any {
+            !it.isUploading && (it.remoteAttachment != null || !it.fileRefText.isNullOrBlank())
+        }
 
     val hasUploadingAttachment: Boolean
         get() = draftAttachments.any { it.isUploading }

@@ -151,6 +151,7 @@ object HostControlTestTags {
     const val APP_LIVE_UPDATES_ROW = "host_app_live_updates_row"
     const val APP_PIN_WIDGET_ROW = "host_app_pin_widget_row"
     const val APP_LINK_PREVIEWS_SWITCH = "host_app_link_previews_switch"
+    const val APP_CRON_NOTIFICATIONS_SWITCH = "host_app_cron_notifications_switch"
     const val ENV_ROW_PREFIX = "host_env_row_"
     const val ENV_ADD_BUTTON = "host_env_add_button"
     const val ENV_KEY_INPUT = "host_env_key_input"

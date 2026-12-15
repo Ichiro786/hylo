@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.content.edit
 import us.snakepit.hylo.MainActivity
+import us.snakepit.hylo.system.notifications.HyloNotificationActionReceiver
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -36,6 +37,9 @@ object HyloSystemIntents {
     const val ACTION_NEW_CHAT: String = "us.snakepit.hylo.action.NEW_CHAT"
     const val ACTION_OPEN_SESSION: String = "us.snakepit.hylo.action.OPEN_SESSION"
     const val ACTION_OPEN_DESTINATION: String = "us.snakepit.hylo.action.OPEN_DESTINATION"
+    const val ACTION_NOTIFICATION_APPROVAL: String = "us.snakepit.hylo.action.NOTIFICATION_APPROVAL"
+    const val ACTION_NOTIFICATION_CLARIFY_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_CLARIFY_REPLY"
+    const val ACTION_NOTIFICATION_QUICK_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_QUICK_REPLY"
 
     const val MAX_SHARED_TEXT_CHARS: Int = 16_000
 
@@ -47,6 +51,11 @@ object HyloSystemIntents {
     const val EXTRA_DESTINATION: String = "us.snakepit.hylo.extra.DESTINATION"
     const val EXTRA_INITIAL_TEXT: String = "us.snakepit.hylo.extra.INITIAL_TEXT"
     const val EXTRA_INTERNAL_TOKEN: String = "us.snakepit.hylo.extra.INTERNAL_TOKEN"
+    const val EXTRA_REQUEST_ID: String = "us.snakepit.hylo.extra.REQUEST_ID"
+    const val EXTRA_QUESTION_ID: String = "us.snakepit.hylo.extra.QUESTION_ID"
+    const val EXTRA_APPROVED_ONCE: String = "us.snakepit.hylo.extra.APPROVED_ONCE"
+    const val EXTRA_NOTIFICATION_ID: String = "us.snakepit.hylo.extra.NOTIFICATION_ID"
+    const val KEY_REMOTE_INPUT_REPLY: String = "hylo_remote_input_reply"
 
     private const val INTERNAL_PREFS_NAME: String = "hylo_internal_intent_auth"
     private const val PREF_INTERNAL_TOKEN: String = "internal_token"
@@ -65,7 +74,7 @@ object HyloSystemIntents {
         return generated
     }
 
-    private fun hasValidInternalToken(context: Context, intent: Intent): Boolean {
+    internal fun hasValidInternalToken(context: Context, intent: Intent): Boolean {
         val provided = intent.getStringExtra(EXTRA_INTERNAL_TOKEN) ?: return false
         val expected = getOrCreateInternalToken(context)
         return MessageDigest.isEqual(
@@ -124,6 +133,65 @@ object HyloSystemIntents {
         intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+
+    fun notificationApprovalIntent(
+        context: Context,
+        requestId: String,
+        notificationId: Int,
+        approveOnce: Boolean,
+    ): Intent = Intent(context, HyloNotificationActionReceiver::class.java).apply {
+        action = ACTION_NOTIFICATION_APPROVAL
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_REQUEST_ID, requestId)
+        putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        putExtra(EXTRA_APPROVED_ONCE, approveOnce)
+    }
+
+    fun notificationClarifyReplyIntent(
+        context: Context,
+        requestId: String,
+        questionId: String,
+        notificationId: Int,
+    ): Intent = Intent(context, HyloNotificationActionReceiver::class.java).apply {
+        action = ACTION_NOTIFICATION_CLARIFY_REPLY
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_REQUEST_ID, requestId)
+        putExtra(EXTRA_QUESTION_ID, questionId)
+        putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+    }
+
+    fun notificationQuickReplyIntent(
+        context: Context,
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        notificationId: Int,
+    ): Intent = Intent(context, HyloNotificationActionReceiver::class.java).apply {
+        action = ACTION_NOTIFICATION_QUICK_REPLY
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_MACHINE_ID, machineId)
+        putExtra(EXTRA_PROFILE_NAME, profileName)
+        putExtra(EXTRA_SESSION_ID, sessionId)
+        putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+    }
+
+    fun broadcastPendingIntent(
+        context: Context,
+        requestCode: Int,
+        intent: Intent,
+        mutable: Boolean = false,
+    ): PendingIntent {
+        val flags = if (mutable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        }
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
+    }
 
     fun parseSystemAction(context: Context, intent: Intent?): HyloSystemAction? {
         if (intent == null) return null

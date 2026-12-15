@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -19,11 +20,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.R
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.PendingServerRequest
@@ -31,6 +32,7 @@ import us.snakepit.hylo.core.network.di.GatewayEngineScope
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.system.intent.HyloSystemIntents
+import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -67,12 +69,44 @@ data class LiveTurnSnapshot(
  * for in-flight turns & active subagents, plus high-priority background approval/clarify/secret alerts.
  */
 @Singleton
-class HyloLiveUpdateManager @Inject constructor(
-    @ApplicationContext private val context: Context,
+class HyloLiveUpdateManager private constructor(
+    private val context: Context,
     private val machineDao: MachineDao,
     private val gatewaySessionEngine: GatewaySessionEngine,
-    @GatewayEngineScope private val scope: CoroutineScope,
+    private val scope: CoroutineScope,
+    private val preferencesRepository: HyloPreferencesRepository?,
+    @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        machineDao: MachineDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        @GatewayEngineScope scope: CoroutineScope,
+        preferencesRepository: HyloPreferencesRepository,
+    ) : this(
+        context = context,
+        machineDao = machineDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        scope = scope,
+        preferencesRepository = preferencesRepository,
+        unusedConstructorTag = false,
+    )
+
+    internal constructor(
+        context: Context,
+        machineDao: MachineDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        scope: CoroutineScope,
+    ) : this(
+        context = context,
+        machineDao = machineDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        scope = scope,
+        preferencesRepository = null,
+        unusedConstructorTag = true,
+    )
+
     private val notificationManager: NotificationManager =
         context.getSystemService(NotificationManager::class.java)
 
@@ -80,6 +114,7 @@ class HyloLiveUpdateManager @Inject constructor(
         val notificationId: Int,
         val snapshot: LiveTurnSnapshot,
         val activeSubagentIds: MutableSet<String> = LinkedHashSet(),
+        val previewTextTail: String = "",
     )
 
     private val _activeTurn = MutableStateFlow<LiveTurnSnapshot?>(null)
@@ -90,6 +125,7 @@ class HyloLiveUpdateManager @Inject constructor(
 
     private val approvalLock = Any()
     private val appInForeground = AtomicBoolean(false)
+    private val cronNotificationsEnabled = AtomicBoolean(true)
     private var latestPendingRequests: List<PendingServerRequest> = emptyList()
     private val notifiedRequestIds = LinkedHashSet<String>()
 
@@ -118,8 +154,18 @@ class HyloLiveUpdateManager @Inject constructor(
             setShowBadge(true)
         }
 
+        val cronBackgroundChannel = NotificationChannel(
+            CHANNEL_CRON_BACKGROUND,
+            "Cron & Background Results",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Notifications when scheduled routines, background tasks, or background replies finish."
+            setShowBadge(true)
+        }
+
         notificationManager.createNotificationChannel(liveChannel)
         notificationManager.createNotificationChannel(approvalChannel)
+        notificationManager.createNotificationChannel(cronBackgroundChannel)
     }
 
     fun startObserving() {
@@ -130,6 +176,13 @@ class HyloLiveUpdateManager @Inject constructor(
             launch {
                 machineDao.observePrimaryMachine().collect { machine ->
                     primaryMachine = machine
+                }
+            }
+            preferencesRepository?.let { repo ->
+                launch {
+                    repo.preferences.collect { prefs ->
+                        cronNotificationsEnabled.set(prefs.cronNotificationsEnabled)
+                    }
                 }
             }
             launch {
@@ -237,16 +290,37 @@ class HyloLiveUpdateManager @Inject constructor(
 
             is GatewayEvent.MessageDelta -> {
                 val targetKey = sessionId.ifBlank { primaryActiveSessionKey() } ?: return
-                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: return
-                if (current.stage != LiveTurnStage.STREAMING) {
-                    publishLiveUpdateForSession(
-                        targetKey,
-                        current.copy(
+                val deltaChunk = event.payload.text.orEmpty()
+                val updated = synchronized(runLock) {
+                    val current = activeRuns[targetKey] ?: return@synchronized null
+                    val mergedTail = if (deltaChunk.isNotEmpty()) {
+                        (current.previewTextTail + deltaChunk).takeLast(MAX_NOTIFICATION_PREVIEW_CHARS)
+                    } else {
+                        current.previewTextTail
+                    }
+                    val stageChanged = current.snapshot.stage != LiveTurnStage.STREAMING
+                    val nextSnapshot = if (stageChanged) {
+                        current.snapshot.copy(
                             stage = LiveTurnStage.STREAMING,
                             detail = "Streaming response…",
                             progress = LiveTurnStage.STREAMING.defaultProgress,
-                        ),
+                        )
+                    } else {
+                        current.snapshot
+                    }
+                    activeRuns[targetKey] = current.copy(
+                        snapshot = nextSnapshot,
+                        previewTextTail = mergedTail,
                     )
+                    if (stageChanged) {
+                        refreshPrimaryActiveTurnLocked()
+                        current.notificationId to nextSnapshot
+                    } else {
+                        null
+                    }
+                }
+                if (updated != null) {
+                    notifyLiveUpdate(updated.first, updated.second)
                 }
             }
 
@@ -320,7 +394,12 @@ class HyloLiveUpdateManager @Inject constructor(
                             progress = LiveTurnStage.SUBAGENT.defaultProgress,
                         )
                         val nid = existing?.notificationId ?: allocateNotificationIdLocked(targetKey)
-                        activeRuns[targetKey] = LiveRunEntry(nid, updated, subIds)
+                        activeRuns[targetKey] = LiveRunEntry(
+                            notificationId = nid,
+                            snapshot = updated,
+                            activeSubagentIds = subIds,
+                            previewTextTail = existing?.previewTextTail.orEmpty(),
+                        )
                         notificationIdToPublish = nid
                         snapshotToPublish = updated
                         refreshPrimaryActiveTurnLocked()
@@ -339,6 +418,33 @@ class HyloLiveUpdateManager @Inject constructor(
                 val current = synchronized(runLock) { activeRuns[targetKey] } ?: return
                 if (current.activeSubagentIds.isEmpty()) {
                     clearSessionLiveUpdate(targetKey)
+                    val resolvedMachineId = current.snapshot.machineId.ifBlank { machineId }
+                    val resolvedProfile = current.snapshot.profileName.ifBlank { profile }
+                    val resolvedSessionId = current.snapshot.sessionId.ifBlank { targetKey }
+                    if (
+                        !appInForeground.get() &&
+                        resolvedMachineId.isNotBlank() &&
+                        resolvedSessionId.isNotBlank() &&
+                        event.payload.paused != true &&
+                        event.payload.error.isNullOrBlank() &&
+                        cronNotificationsEnabled.get() &&
+                        canPostNotifications(context)
+                    ) {
+                        val summary = stripMarkdownForNotification(
+                            event.payload.text.ifBlank { current.previewTextTail },
+                        ).ifBlank { "Reply ready." }
+                        ensureChannelsCreated()
+                        val notifId = completionNotificationId("reply:$resolvedMachineId:$resolvedSessionId")
+                        val notification = buildBackgroundReplyNotification(
+                            machineId = resolvedMachineId,
+                            profileName = resolvedProfile,
+                            sessionId = resolvedSessionId,
+                            title = current.snapshot.title.ifBlank { "Hermes replied" },
+                            summary = summary,
+                            notificationId = notifId,
+                        )
+                        notificationManager.notify(notifId, notification)
+                    }
                 } else {
                     publishLiveUpdateForSession(
                         targetKey,
@@ -349,6 +455,61 @@ class HyloLiveUpdateManager @Inject constructor(
                         ),
                     )
                 }
+            }
+
+            is GatewayEvent.BackgroundComplete -> {
+                if (!cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                ensureChannelsCreated()
+                val summary = stripMarkdownForNotification(event.payload.text)
+                    .ifBlank { stripMarkdownForNotification(event.payload.question.orEmpty()) }
+                    .ifBlank { "Background task finished." }
+                val tapIntent = if (machineId.isNotBlank() && sessionId.isNotBlank()) {
+                    HyloSystemIntents.openSessionIntent(
+                        context = context,
+                        machineId = machineId,
+                        profileName = profile,
+                        sessionId = sessionId,
+                        title = "Background task complete",
+                    )
+                } else {
+                    HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.CHATS)
+                }
+                val notifId = completionNotificationId(
+                    "bg:${event.payload.taskId.ifBlank { sessionId.ifBlank { "default" } }}",
+                )
+                notificationManager.notify(
+                    notifId,
+                    buildCronBackgroundAlertNotification(
+                        title = "Background task complete",
+                        body = summary,
+                        tapIntent = tapIntent,
+                        notificationId = notifId,
+                    ),
+                )
+            }
+
+            is GatewayEvent.CronChanged -> {
+                if (!cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                ensureChannelsCreated()
+                val profileSummary = event.payload.profiles
+                    ?.filter { it.isNotBlank() }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.joinToString(", ")
+                val body = if (profileSummary != null) {
+                    "Updated scheduled routine activity for $profileSummary."
+                } else {
+                    "Scheduled routine activity updated. Open Routines to inspect."
+                }
+                val tapIntent = HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
+                notificationManager.notify(
+                    CRON_CHANGED_NOTIFICATION_ID,
+                    buildCronBackgroundAlertNotification(
+                        title = "Scheduled routine update",
+                        body = body,
+                        tapIntent = tapIntent,
+                        notificationId = CRON_CHANGED_NOTIFICATION_ID,
+                    ),
+                )
             }
 
             is GatewayEvent.Error -> {
@@ -402,6 +563,7 @@ class HyloLiveUpdateManager @Inject constructor(
                 notificationId = notificationId,
                 snapshot = snapshot,
                 activeSubagentIds = subIds,
+                previewTextTail = existing?.previewTextTail.orEmpty(),
             )
             refreshPrimaryActiveTurnLocked()
         }
@@ -572,6 +734,7 @@ class HyloLiveUpdateManager @Inject constructor(
             }
         }
 
+        val notifId = approvalNotificationId(request.id)
         val tapIntent = HyloSystemIntents.openSessionIntent(
             context = context,
             machineId = request.machineId,
@@ -581,11 +744,11 @@ class HyloLiveUpdateManager @Inject constructor(
         )
         val contentIntent = HyloSystemIntents.activityPendingIntent(
             context = context,
-            requestCode = approvalNotificationId(request.id),
+            requestCode = notifId,
             intent = tapIntent,
         )
 
-        return NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
             .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -594,7 +757,157 @@ class HyloLiveUpdateManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
+
+        when (val payload = request.payload) {
+            is ServerRequestPayload.Approval -> {
+                // High-risk, `Always`, `Sudo`, `Secret`, and `Vault*` always remain tap-to-open only.
+                if (!payload.params.isHighRiskApproval()) {
+                    val approveIntent = HyloSystemIntents.broadcastPendingIntent(
+                        context = context,
+                        requestCode = notifId * 10 + 1,
+                        intent = HyloSystemIntents.notificationApprovalIntent(
+                            context = context,
+                            requestId = request.id,
+                            notificationId = notifId,
+                            approveOnce = true,
+                        ),
+                        mutable = false,
+                    )
+                    val denyIntent = HyloSystemIntents.broadcastPendingIntent(
+                        context = context,
+                        requestCode = notifId * 10 + 2,
+                        intent = HyloSystemIntents.notificationApprovalIntent(
+                            context = context,
+                            requestId = request.id,
+                            notificationId = notifId,
+                            approveOnce = false,
+                        ),
+                        mutable = false,
+                    )
+                    builder.addAction(0, "Approve once", approveIntent)
+                    builder.addAction(0, "Deny", denyIntent)
+                }
+            }
+
+            is ServerRequestPayload.Clarify -> {
+                val singleQuestion = payload.params.questions.singleOrNull()
+                if (singleQuestion != null && !singleQuestion.multiSelect) {
+                    val remoteInput = RemoteInput.Builder(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY)
+                        .setLabel(singleQuestion.question.take(40).ifBlank { "Reply" })
+                        .apply {
+                            val quickChoices = singleQuestion.choices
+                                ?.filter { it.isNotBlank() }
+                                ?.take(5)
+                                ?.map { it.take(48) }
+                                ?.toTypedArray()
+                            if (!quickChoices.isNullOrEmpty()) {
+                                setChoices(quickChoices)
+                            }
+                        }
+                        .build()
+                    val replyPendingIntent = HyloSystemIntents.broadcastPendingIntent(
+                        context = context,
+                        requestCode = notifId * 10 + 3,
+                        intent = HyloSystemIntents.notificationClarifyReplyIntent(
+                            context = context,
+                            requestId = request.id,
+                            questionId = singleQuestion.qid,
+                            notificationId = notifId,
+                        ),
+                        mutable = true,
+                    )
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(0, "Reply", replyPendingIntent)
+                            .addRemoteInput(remoteInput)
+                            .setAllowGeneratedReplies(false)
+                            .build(),
+                    )
+                }
+            }
+
+            else -> Unit
+        }
+
+        return builder.build()
+    }
+
+    internal fun buildBackgroundReplyNotification(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        title: String,
+        summary: String,
+        notificationId: Int = completionNotificationId("reply:$machineId:$sessionId"),
+    ): Notification {
+        val tapIntent = HyloSystemIntents.openSessionIntent(
+            context = context,
+            machineId = machineId,
+            profileName = profileName,
+            sessionId = sessionId,
+            title = title,
+        )
+        val contentIntent = HyloSystemIntents.activityPendingIntent(
+            context = context,
+            requestCode = notificationId,
+            intent = tapIntent,
+        )
+        val remoteInput = RemoteInput.Builder(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY)
+            .setLabel("Quick reply")
             .build()
+        val replyPendingIntent = HyloSystemIntents.broadcastPendingIntent(
+            context = context,
+            requestCode = notificationId * 10 + 4,
+            intent = HyloSystemIntents.notificationQuickReplyIntent(
+                context = context,
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+                notificationId = notificationId,
+            ),
+            mutable = true,
+        )
+
+        return NotificationCompat.Builder(context, CHANNEL_CRON_BACKGROUND)
+            .setSmallIcon(R.drawable.ic_hylo_notification)
+            .setContentTitle(title)
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .addAction(
+                NotificationCompat.Action.Builder(0, "Reply", replyPendingIntent)
+                    .addRemoteInput(remoteInput)
+                    .setAllowGeneratedReplies(false)
+                    .build(),
+            )
+            .build()
+    }
+
+    internal fun buildCronBackgroundAlertNotification(
+        title: String,
+        body: String,
+        tapIntent: Intent,
+        notificationId: Int,
+    ): Notification {
+        val contentIntent = HyloSystemIntents.activityPendingIntent(
+            context = context,
+            requestCode = notificationId,
+            intent = tapIntent,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_CRON_BACKGROUND)
+            .setSmallIcon(R.drawable.ic_hylo_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .build()
+    }
+
+    internal fun setCronNotificationsEnabledForTest(enabled: Boolean) {
+        cronNotificationsEnabled.set(enabled)
     }
 
     fun canPostPromotedLiveUpdates(): Boolean = if (Build.VERSION.SDK_INT >= 36) {
@@ -606,8 +919,12 @@ class HyloLiveUpdateManager @Inject constructor(
     companion object {
         const val CHANNEL_LIVE_UPDATES: String = "hylo_live_updates"
         const val CHANNEL_APPROVALS: String = "hylo_approvals"
+        const val CHANNEL_CRON_BACKGROUND: String = "hylo_cron_background"
         const val LIVE_UPDATE_NOTIFICATION_ID: Int = 5100
         private const val APPROVAL_NOTIFICATION_BASE_ID: Int = 5200
+        const val CRON_CHANGED_NOTIFICATION_ID: Int = 5300
+        private const val COMPLETION_NOTIFICATION_BASE_ID: Int = 5400
+        private const val MAX_NOTIFICATION_PREVIEW_CHARS: Int = 240
         private const val EXTRA_REQUEST_PROMOTED_ONGOING: String = "android.requestPromotedOngoing"
 
         private val COLOR_SEGMENT_THINKING: Int = "#6246EA".toColorInt()
@@ -616,6 +933,33 @@ class HyloLiveUpdateManager @Inject constructor(
 
         fun approvalNotificationId(requestId: String): Int =
             APPROVAL_NOTIFICATION_BASE_ID + (requestId.hashCode() and 0x0FFF)
+
+        fun completionNotificationId(key: String): Int =
+            COMPLETION_NOTIFICATION_BASE_ID + (key.hashCode() and 0x0FFF)
+
+        internal fun stripMarkdownForNotification(
+            raw: String,
+            maxChars: Int = MAX_NOTIFICATION_PREVIEW_CHARS,
+        ): String {
+            if (raw.isBlank()) return ""
+            var cleaned = raw
+                .replace(Regex("```[a-zA-Z0-9_-]*"), " ")
+                .replace(Regex("(?m)^\\s*MEDIA:.*$"), " ")
+                .replace(Regex("!\\[([^\\]]*)]\\([^)]+\\)"), "$1")
+                .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                .replace(Regex("`([^`]*)`"), "$1")
+                .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+                .replace(Regex("(?m)^\\s{0,3}>\\s?"), "")
+                .replace("**", "")
+                .replace("__", "")
+                .replace("~~", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.length > maxChars) {
+                cleaned = cleaned.take(maxChars - 1).trimEnd() + "…"
+            }
+            return cleaned
+        }
 
         fun canPostNotifications(context: Context): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

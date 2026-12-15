@@ -169,10 +169,7 @@ fun ApprovalCard(
     alwaysArmTimeoutMs: Long = DEFAULT_ALWAYS_ARM_TIMEOUT_MS,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val isHighRisk = remember(params.risk, params.smartDenied) {
-        params.smartDenied == true ||
-            params.risk?.lowercase() in setOf("high", "critical", "destructive", "danger")
-    }
+    val isHighRisk = remember(params) { params.isHighRiskApproval() }
     val kind = params.kind ?: ApprovalKind.COMMAND
     val supportsDenyReason = kind == ApprovalKind.ACCESS || kind == ApprovalKind.NETWORK
 

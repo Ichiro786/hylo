@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +31,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
@@ -47,8 +51,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -82,6 +88,7 @@ import org.commonmark.node.Emphasis
 import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.HardLineBreak
 import org.commonmark.node.Heading
+import org.commonmark.node.Image as CmImage
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
 import org.commonmark.node.ListItem
@@ -93,6 +100,7 @@ import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
 import us.snakepit.hylo.core.designsystem.component.ExtractedMarkdownMath
+import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloMathBlockCard
 import us.snakepit.hylo.core.designsystem.component.appendLatexInlineMath
 import us.snakepit.hylo.core.designsystem.component.extractMarkdownMath
@@ -204,6 +212,12 @@ internal sealed interface MdBlockNode {
         val rows: List<List<List<MdInlineNode>>>,
     ) : MdBlockNode
 
+    @Immutable
+    data class ImageBlock(
+        val source: String,
+        val alt: String = "",
+    ) : MdBlockNode
+
     data object DividerBlock : MdBlockNode
 }
 
@@ -220,6 +234,12 @@ internal sealed interface MdInlineNode {
 
     @Immutable
     data class BlockMathSentinel(val latex: String) : MdInlineNode
+
+    @Immutable
+    data class ImageRef(
+        val source: String,
+        val alt: String = "",
+    ) : MdInlineNode
 
     @Immutable
     data class Bold(val children: List<MdInlineNode>) : MdInlineNode
@@ -269,18 +289,34 @@ private fun collectChildBlocks(
                 inlines = collectInlines(node, extracted, allowBlockSentinelMarker = false),
             )
             is Paragraph -> {
-                val rawInlines = collectInlines(node, extracted, allowBlockSentinelMarker = true)
+                val rawInlines = expandStandaloneMediaInlines(
+                    collectInlines(node, extracted, allowBlockSentinelMarker = true),
+                )
                 var currentInline = mutableListOf<MdInlineNode>()
                 for (inline in rawInlines) {
-                    if (inline is MdInlineNode.BlockMathSentinel) {
-                        val trimmedParagraph = trimEdgeWhitespaceInlines(currentInline)
-                        if (trimmedParagraph.isNotEmpty()) {
-                            out += MdBlockNode.ParagraphBlock(trimmedParagraph)
+                    when (inline) {
+                        is MdInlineNode.BlockMathSentinel -> {
+                            val trimmedParagraph = trimEdgeWhitespaceInlines(currentInline)
+                            if (trimmedParagraph.isNotEmpty()) {
+                                out += MdBlockNode.ParagraphBlock(trimmedParagraph)
+                            }
+                            currentInline = mutableListOf()
+                            out += MdBlockNode.MathBlock(inline.latex)
                         }
-                        currentInline = mutableListOf()
-                        out += MdBlockNode.MathBlock(inline.latex)
-                    } else {
-                        currentInline += inline
+
+                        is MdInlineNode.ImageRef -> {
+                            val trimmedParagraph = trimEdgeWhitespaceInlines(currentInline)
+                            if (trimmedParagraph.isNotEmpty()) {
+                                out += MdBlockNode.ParagraphBlock(trimmedParagraph)
+                            }
+                            currentInline = mutableListOf()
+                            out += MdBlockNode.ImageBlock(
+                                source = inline.source,
+                                alt = inline.alt,
+                            )
+                        }
+
+                        else -> currentInline += inline
                     }
                 }
                 val trailingParagraph = trimEdgeWhitespaceInlines(currentInline)
@@ -428,11 +464,75 @@ private fun collectInlines(
                 url = GenUiSafetyFilter.sanitizeHttpUrl(node.destination),
                 children = collectInlines(node, extracted, allowBlockSentinelMarker = false),
             )
+            is CmImage -> {
+                val destination = node.destination?.trim().orEmpty()
+                if (destination.isNotEmpty()) {
+                    val alt = collectPlainText(node).ifBlank { node.title.orEmpty().trim() }
+                    out += MdInlineNode.ImageRef(source = destination, alt = alt)
+                }
+            }
             else -> out += collectInlines(node, extracted, allowBlockSentinelMarker = false)
         }
         cursor = cursor.next
     }
     return out
+}
+
+private val STANDALONE_MEDIA_LINE_REGEX = Regex("^\\s*MEDIA:(\\S.*?)\\s*$")
+
+private fun expandStandaloneMediaInlines(inlines: List<MdInlineNode>): List<MdInlineNode> {
+    if (inlines.none { it is MdInlineNode.Plain && it.text.contains("MEDIA:") }) {
+        return inlines
+    }
+    val splitLines = mutableListOf<MdInlineNode>()
+    for (node in inlines) {
+        if (node is MdInlineNode.Plain && node.text.contains('\n')) {
+            val parts = node.text.split('\n')
+            parts.forEachIndexed { idx, part ->
+                if (part.isNotEmpty()) splitLines += MdInlineNode.Plain(part)
+                if (idx < parts.lastIndex) splitLines += MdInlineNode.Plain("\n")
+            }
+        } else {
+            splitLines += node
+        }
+    }
+    val result = mutableListOf<MdInlineNode>()
+    var idx = 0
+    while (idx < splitLines.size) {
+        val node = splitLines[idx]
+        val atLineStart = idx == 0 || (splitLines[idx - 1] as? MdInlineNode.Plain)?.text == "\n"
+        val atLineEnd = idx == splitLines.lastIndex || (splitLines[idx + 1] as? MdInlineNode.Plain)?.text == "\n"
+        val mediaMatch = if (atLineStart && atLineEnd && node is MdInlineNode.Plain) {
+            STANDALONE_MEDIA_LINE_REGEX.matchEntire(node.text)
+        } else {
+            null
+        }
+        if (mediaMatch != null) {
+            val mediaPath = mediaMatch.groupValues[1].trim()
+            if (mediaPath.isNotEmpty()) {
+                result += MdInlineNode.ImageRef(source = mediaPath, alt = "Generated media")
+            }
+        } else {
+            result += node
+        }
+        idx++
+    }
+    return result
+}
+
+private fun collectPlainText(node: Node): String {
+    val sb = StringBuilder()
+    var cursor = node.firstChild
+    while (cursor != null) {
+        when (cursor) {
+            is CmText -> sb.append(cursor.literal.orEmpty())
+            is Code -> sb.append(cursor.literal.orEmpty())
+            is SoftLineBreak, is HardLineBreak -> sb.append(' ')
+            else -> sb.append(collectPlainText(cursor))
+        }
+        cursor = cursor.next
+    }
+    return sb.toString().trim()
 }
 
 private fun trimEdgeWhitespaceInlines(inlines: List<MdInlineNode>): List<MdInlineNode> {
@@ -585,8 +685,120 @@ private fun MarkdownBlockView(
             )
         }
 
+        is MdBlockNode.ImageBlock -> {
+            MarkdownRemoteMediaBlock(
+                block = block,
+                blockKey = blockKey,
+            )
+        }
+
         MdBlockNode.DividerBlock -> {
             HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+        }
+    }
+}
+
+@Composable
+private fun MarkdownRemoteMediaBlock(
+    block: MdBlockNode.ImageBlock,
+    blockKey: String,
+) {
+    val mediaLoader = LocalGatewayMediaLoader.current
+    val colorScheme = MaterialTheme.colorScheme
+    var loadedMedia by remember(block.source, mediaLoader) { mutableStateOf<DecodedGatewayMedia?>(null) }
+    var isLoading by remember(block.source, mediaLoader) { mutableStateOf(mediaLoader != null) }
+    var showLightbox by remember { mutableStateOf(false) }
+
+    LaunchedEffect(block.source, mediaLoader) {
+        if (mediaLoader == null) {
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        loadedMedia = try {
+            mediaLoader.loadMedia(block.source)
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val media = loadedMedia
+    if (media != null) {
+        Surface(
+            shape = HyloShapeTokens.Large,
+            color = colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .clip(HyloShapeTokens.Large)
+                .clickable(role = Role.Button) { showLightbox = true }
+                .testTag("${ChatTestTags.CHAT_MEDIA_IMAGE_PREFIX}$blockKey"),
+        ) {
+            Image(
+                bitmap = media.bitmap,
+                contentDescription = block.alt.ifBlank { "Image attachment" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+            )
+        }
+        if (showLightbox) {
+            ChatMediaLightboxDialog(
+                media = media,
+                title = block.alt.ifBlank { block.source.substringAfterLast('/') },
+                onDismiss = { showLightbox = false },
+            )
+        }
+    } else if (isLoading) {
+        Surface(
+            shape = HyloShapeTokens.Medium,
+            color = colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HyloLoadingIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = colorScheme.primary,
+                    contentDescription = "Loading image",
+                )
+                Text(
+                    text = "Loading image…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    } else {
+        val label = block.alt.ifBlank {
+            block.source.substringAfterLast('/').take(40).ifBlank { "Image" }
+        }
+        Surface(
+            shape = HyloShapeTokens.Medium,
+            color = colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Image,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -778,6 +990,9 @@ private fun buildInlineAnnotatedString(
                         accentColor = colorScheme.primary,
                         baseFontSize = 16.sp,
                     )
+                }
+                is MdInlineNode.ImageRef -> {
+                    append(node.alt.ifBlank { node.source.substringAfterLast('/') })
                 }
                 is MdInlineNode.BlockMathSentinel -> {
                     appendLatexInlineMath(

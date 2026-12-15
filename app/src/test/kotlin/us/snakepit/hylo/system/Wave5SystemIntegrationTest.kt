@@ -5,17 +5,29 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,30 +44,47 @@ import us.snakepit.hylo.R
 import us.snakepit.hylo.core.database.HyloDatabase
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
+import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
 import us.snakepit.hylo.core.protocol.ApprovalRequestParams
 import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.ClarifyQuestion
+import us.snakepit.hylo.core.protocol.ClarifyRequestParams
+import us.snakepit.hylo.core.protocol.CronChangedPayload
 import us.snakepit.hylo.core.protocol.ErrorPayload
 import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.HERMES_GATEWAY_SUBPROTOCOL
+import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.MessageCompletePayload
 import us.snakepit.hylo.core.protocol.MessageDeltaPayload
 import us.snakepit.hylo.core.protocol.MessageStartPayload
 import us.snakepit.hylo.core.protocol.SecretRequestParams
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
+import us.snakepit.hylo.core.protocol.SideAgentCompletePayload
 import us.snakepit.hylo.core.protocol.SubagentEventPayload
+import us.snakepit.hylo.core.protocol.SudoRequestParams
 import us.snakepit.hylo.core.protocol.ToolStartPayload
+import us.snakepit.hylo.core.protocol.VaultUnlockRequestParams
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
+import us.snakepit.hylo.system.notifications.HyloNotificationActionReceiver
+import us.snakepit.hylo.system.notifications.LiveTurnSnapshot
 import us.snakepit.hylo.system.notifications.LiveTurnStage
 import us.snakepit.hylo.system.widget.HyloWidgetUpdater
 import us.snakepit.hylo.system.widget.WidgetSnapshot
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -340,6 +369,7 @@ class Wave5SystemIntegrationTest {
         val receivers = pkgInfo.receivers?.map { it.name }.orEmpty()
         assertTrue(receivers.any { it.endsWith("HyloQuickLauncherWidgetProvider") })
         assertTrue(receivers.any { it.endsWith("HyloRecentChatsWidgetProvider") })
+        assertTrue(receivers.any { it.endsWith("HyloNotificationActionReceiver") })
     }
 
     @Test
@@ -443,5 +473,353 @@ class Wave5SystemIntegrationTest {
             sessionId = "   ",
         )
         assertNull(HyloSystemIntents.parseSystemAction(context, blankSession))
+    }
+
+    @Test
+    fun wave6_notificationActionsGateHighRiskAndSupportClarifyAndCronChannels() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        liveUpdateManager.ensureChannelsCreated()
+        val channelIds = shadowNm.notificationChannels.map { (it as android.app.NotificationChannel).id }.toSet()
+        assertTrue(HyloLiveUpdateManager.CHANNEL_CRON_BACKGROUND in channelIds)
+
+        val lowRiskReq = PendingServerRequest(
+            id = "req-low",
+            rawId = JsonPrimitive("req-low"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "approval",
+            payload = ServerRequestPayload.Approval(
+                ApprovalRequestParams(
+                    sessionId = "sess-1",
+                    requestId = "req-low",
+                    command = "ls -la",
+                    risk = "low",
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val highRiskReq = PendingServerRequest(
+            id = "req-high",
+            rawId = JsonPrimitive("req-high"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "approval",
+            payload = ServerRequestPayload.Approval(
+                ApprovalRequestParams(
+                    sessionId = "sess-1",
+                    requestId = "req-high",
+                    command = "rm -rf /",
+                    risk = "high",
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val smartDeniedReq = PendingServerRequest(
+            id = "req-smart",
+            rawId = JsonPrimitive("req-smart"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "approval",
+            payload = ServerRequestPayload.Approval(
+                ApprovalRequestParams(
+                    sessionId = "sess-1",
+                    requestId = "req-smart",
+                    command = "chmod 777 /",
+                    smartDenied = true,
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val sudoReq = PendingServerRequest(
+            id = "req-sudo",
+            rawId = JsonPrimitive("req-sudo"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "sudo",
+            payload = ServerRequestPayload.Sudo(SudoRequestParams(sessionId = "sess-1", command = "id")),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val vaultReq = PendingServerRequest(
+            id = "req-vault",
+            rawId = JsonPrimitive("req-vault"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "vault.unlock_prompt",
+            payload = ServerRequestPayload.VaultUnlock(
+                VaultUnlockRequestParams(sessionId = "sess-1", backend = "1p", displayName = "1P"),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val singleClarifyReq = PendingServerRequest(
+            id = "req-clarify-1",
+            rawId = JsonPrimitive("req-clarify-1"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "clarify",
+            payload = ServerRequestPayload.Clarify(
+                ClarifyRequestParams(
+                    sessionId = "sess-1",
+                    questions = listOf(
+                        ClarifyQuestion(qid = "q1", question = "Which env?", choices = listOf("staging", "prod")),
+                    ),
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val multiClarifyReq = PendingServerRequest(
+            id = "req-clarify-multi",
+            rawId = JsonPrimitive("req-clarify-multi"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "clarify",
+            payload = ServerRequestPayload.Clarify(
+                ClarifyRequestParams(
+                    sessionId = "sess-1",
+                    questions = listOf(
+                        ClarifyQuestion(qid = "q1", question = "Env?", multiSelect = true),
+                    ),
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+
+        val lowNotif = liveUpdateManager.buildApprovalNotification(lowRiskReq)
+        assertEquals(2, NotificationCompat.getActionCount(lowNotif))
+        assertEquals("Approve once", NotificationCompat.getAction(lowNotif, 0)?.title?.toString())
+        assertEquals("Deny", NotificationCompat.getAction(lowNotif, 1)?.title?.toString())
+
+        assertEquals(0, NotificationCompat.getActionCount(liveUpdateManager.buildApprovalNotification(highRiskReq)))
+        assertEquals(0, NotificationCompat.getActionCount(liveUpdateManager.buildApprovalNotification(smartDeniedReq)))
+        assertEquals(0, NotificationCompat.getActionCount(liveUpdateManager.buildApprovalNotification(sudoReq)))
+        assertEquals(0, NotificationCompat.getActionCount(liveUpdateManager.buildApprovalNotification(vaultReq)))
+
+        val clarifyNotif = liveUpdateManager.buildApprovalNotification(singleClarifyReq)
+        assertEquals(1, NotificationCompat.getActionCount(clarifyNotif))
+        val clarifyAction = NotificationCompat.getAction(clarifyNotif, 0)!!
+        assertEquals("Reply", clarifyAction.title?.toString())
+        assertEquals(1, clarifyAction.remoteInputs?.size)
+        assertEquals(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY, clarifyAction.remoteInputs?.first()?.resultKey)
+
+        assertEquals(0, NotificationCompat.getActionCount(liveUpdateManager.buildApprovalNotification(multiClarifyReq)))
+    }
+
+    @Test
+    fun wave6_notificationReceiverEnforcesTokenHighRiskGuardAndDispatchesResponses() {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val receivedClientMessages = CopyOnWriteArrayList<String>()
+        val activeSocketRef = java.util.concurrent.atomic.AtomicReference<WebSocket?>(null)
+        val wsReady = CountDownLatch(1)
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                activeSocketRef.set(webSocket)
+                webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}""")
+                wsReady.countDown()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = HyloJson.parseToJsonElement(text).jsonObject
+                val id = frame["id"]?.jsonPrimitive?.content
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (id != null && method != null) {
+                    when (method) {
+                        GatewayMethods.CLIENT_CAPABILITIES ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""")
+                        GatewayMethods.RUNTIME_DESCRIBE ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"authority_epoch":1}}""")
+                        GatewayMethods.PROFILES_LIST ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"profiles":[]}}""")
+                        GatewayMethods.PROMPT_SUBMIT -> {
+                            receivedClientMessages += text
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"status":"accepted"}}""")
+                        }
+                    }
+                } else if (id != null) {
+                    receivedClientMessages += text
+                }
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_notif","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(listener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val vault = InMemoryCredentialVault()
+        val validator = EndpointSecurityValidator { host -> listOf(InetAddress.getByName(host)) }
+        val localClient = OkHttpClient.Builder()
+            .enforceCleartextEndpointSecurity(validator)
+            .build()
+        val refresh = TokenRefreshCoordinator(localClient, vault, validator)
+        val rest = HermesGatewayRestClient(localClient, vault, validator, refresh)
+        val engine = GatewaySessionEngine(
+            okHttpClient = localClient,
+            restClient = rest,
+            tokenRefreshCoordinator = refresh,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            scope = engineScope,
+        )
+
+        try {
+            runBlocking {
+                val machine = MachineEntity(
+                    machineId = "m-notif",
+                    displayName = "Notif Host",
+                    baseUrl = "http://127.0.0.1:${server.port}",
+                    authKind = AuthKind.NATIVE_PKCE,
+                    authProviderName = "nous",
+                    allowPrivateCleartext = true,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    createdAtEpochMs = 1_000L,
+                )
+                database.machineDao().upsertAsPrimary(machine)
+                vault.saveNativeTokens(machine.machineId, "at_notif", "rt_notif")
+            }
+
+            engine.connect("m-notif")
+            assertTrue(wsReady.await(5, TimeUnit.SECONDS))
+            val connectDeadline = System.currentTimeMillis() + 5_000L
+            while (engine.connectionState.value !is ConnectionStatus.Connected &&
+                System.currentTimeMillis() < connectDeadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertTrue(engine.connectionState.value is ConnectionStatus.Connected)
+            val ws = activeSocketRef.get()!!
+
+            ws.send("""{"jsonrpc":"2.0","id":"sr-low","method":"approval","params":{"session_id":"s1","request_id":"sr-low","command":"echo ok","risk":"low"}}""")
+            ws.send("""{"jsonrpc":"2.0","id":"sr-high","method":"approval","params":{"session_id":"s1","request_id":"sr-high","command":"rm -rf /","risk":"high"}}""")
+            ws.send("""{"jsonrpc":"2.0","id":"sr-clr","method":"clarify","params":{"session_id":"s1","questions":[{"qid":"q1","question":"Pick?"}]}}""")
+
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (engine.pendingServerRequests.value.size < 3 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertEquals(3, engine.pendingServerRequests.value.size)
+
+            val receiver = HyloNotificationActionReceiver().apply {
+                gatewaySessionEngine = engine
+                engineScope = this@Wave5SystemIntegrationTest.engineScope
+            }
+
+            runBlocking {
+                // 1. Unsigned / wrong-token intent must be rejected
+                val forged = HyloSystemIntents.notificationApprovalIntent(context, "sr-low", 5201, true).apply {
+                    putExtra(HyloSystemIntents.EXTRA_INTERNAL_TOKEN, "wrong-token")
+                }
+                assertFalse(receiver.handleAction(context, forged))
+                assertTrue(receivedClientMessages.isEmpty())
+
+                // 2. High-risk approval must never approve one-tap even with valid token
+                val highApprove = HyloSystemIntents.notificationApprovalIntent(context, "sr-high", 5202, true)
+                assertFalse(receiver.handleAction(context, highApprove))
+                assertTrue(receivedClientMessages.isEmpty())
+
+                // 3. Valid signed low-risk ONCE approval succeeds
+                val lowApprove = HyloSystemIntents.notificationApprovalIntent(context, "sr-low", 5201, true)
+                assertTrue(receiver.handleAction(context, lowApprove))
+
+                // 4. Valid signed single-question Clarify RemoteInput succeeds
+                val clarifyIntent = HyloSystemIntents.notificationClarifyReplyIntent(context, "sr-clr", "q1", 5203)
+                val clarifyBundle = Bundle().apply {
+                    putCharSequence(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY, "staging")
+                }
+                assertTrue(receiver.handleAction(context, clarifyIntent, clarifyBundle))
+
+                // 5. Valid signed Quick-Reply dispatches prompt.submit
+                val quickIntent = HyloSystemIntents.notificationQuickReplyIntent(context, "m-notif", "default", "s1", 5401)
+                val quickBundle = Bundle().apply {
+                    putCharSequence(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY, "Looks good, proceed")
+                }
+                assertTrue(receiver.handleAction(context, quickIntent, quickBundle))
+            }
+
+            val msgDeadline = System.currentTimeMillis() + 5_000L
+            while (receivedClientMessages.size < 3 && System.currentTimeMillis() < msgDeadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(receivedClientMessages.any { it.contains("\"id\":\"sr-low\"") && it.contains("\"once\"") })
+            assertTrue(receivedClientMessages.any { it.contains("\"id\":\"sr-clr\"") && it.contains("\"staging\"") })
+            assertTrue(receivedClientMessages.any { it.contains(GatewayMethods.PROMPT_SUBMIT) && it.contains("Looks good, proceed") })
+        } finally {
+            engine.disconnect()
+            activeSocketRef.get()?.close(1000, "done")
+            localClient.dispatcher.executorService.shutdown()
+            localClient.connectionPool.evictAll()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun wave6_cronBackgroundAndMessageCompleteAlertsRespectToggle() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        liveUpdateManager.setCronNotificationsEnabledForTest(false)
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-cron",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+        )
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-bg",
+            event = GatewayEvent.BackgroundComplete(SideAgentCompletePayload(taskId = "bg-1", text = "**Done**")),
+        )
+        assertTrue(shadowNm.allNotifications.isEmpty())
+
+        liveUpdateManager.setCronNotificationsEnabledForTest(true)
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-cron",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+        )
+        assertNotNull(shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID))
+
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-bg",
+            event = GatewayEvent.BackgroundComplete(
+                SideAgentCompletePayload(taskId = "bg-1", text = "**Report** `ready`"),
+            ),
+        )
+        val bgNotif = shadowNm.getNotification(HyloLiveUpdateManager.completionNotificationId("bg:bg-1"))
+        assertNotNull(bgNotif)
+        assertFalse(bgNotif.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("**"))
+
+        liveUpdateManager.setAppInForeground(false)
+        liveUpdateManager.publishLiveUpdate(
+            LiveTurnSnapshot(
+                machineId = "m-1",
+                profileName = "default",
+                sessionId = "sess-bg-reply",
+                title = "Build check",
+                stage = LiveTurnStage.STREAMING,
+            ),
+        )
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-bg-reply",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "All tests green.")),
+        )
+        val replyNotif = shadowNm.getNotification(
+            HyloLiveUpdateManager.completionNotificationId("reply:m-1:sess-bg-reply"),
+        )
+        assertNotNull(replyNotif)
+        assertEquals(1, NotificationCompat.getActionCount(replyNotif))
+        assertEquals("Reply", NotificationCompat.getAction(replyNotif, 0)?.title?.toString())
     }
 }

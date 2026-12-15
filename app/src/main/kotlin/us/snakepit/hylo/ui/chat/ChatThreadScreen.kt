@@ -2,7 +2,9 @@
 
 package us.snakepit.hylo.ui.chat
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,8 +21,15 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +77,9 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -76,11 +87,14 @@ import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Queue
@@ -160,6 +174,8 @@ import us.snakepit.hylo.core.designsystem.component.HyloBackdropState
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardGroup
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSendButton
@@ -194,6 +210,8 @@ import us.snakepit.hylo.core.protocol.RollbackListResult
 import us.snakepit.hylo.core.protocol.SessionContextBreakdownResult
 import us.snakepit.hylo.core.protocol.SlashCompletionItem
 import us.snakepit.hylo.core.protocol.ValueResult
+import us.snakepit.hylo.system.intent.isSafeExternalImageUri
+import java.io.File
 import java.util.Locale
 
 /**
@@ -254,6 +272,8 @@ fun ChatThreadScreen(
     onDismissStatusNotice: () -> Unit = {},
     onConfirmExpensiveModelSwitch: () -> Unit = {},
     onDismissExpensiveModelSwitch: () -> Unit = {},
+    onAttachCameraPhoto: (File) -> Unit = {},
+    onAttachFiles: (List<Uri>) -> Unit = {},
     linkPreviewsEnabled: Boolean = true,
     connectionBannerContent: (@Composable () -> Unit)? = null,
 ) {
@@ -269,6 +289,8 @@ fun ChatThreadScreen(
     var showUsageSheet by rememberSaveable { mutableStateOf(false) }
     var showCheckpointsSheet by rememberSaveable { mutableStateOf(false) }
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showAttachSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingCameraCapturePath by rememberSaveable { mutableStateOf<String?>(null) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
     var dockHeightPx by remember { mutableIntStateOf(0) }
     var topHeaderHeightPx by remember { mutableIntStateOf(0) }
@@ -324,10 +346,31 @@ fun ChatThreadScreen(
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
     ) { uris ->
         if (uris.isNotEmpty()) {
             onAttachPhotos(uris)
+        }
+    }
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onAttachFiles(uris)
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val path = pendingCameraCapturePath
+        pendingCameraCapturePath = null
+        if (path != null) {
+            val file = File(path)
+            if (success && file.isFile && file.length() > 0L) {
+                onAttachCameraPhoto(file)
+            } else {
+                CameraCaptureStorage.deleteIfInsideCameraCaptureDir(context, path)
+            }
         }
     }
 
@@ -811,11 +854,8 @@ fun ChatThreadScreen(
                         uiState = uiState,
                         backdropState = chatBackdropState,
                         onDraftChanged = onDraftChanged,
-                        onLaunchPhotoPicker = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
+                        onLaunchPhotoPicker = { showAttachSheet = true },
+                        onAttachPhotos = onAttachPhotos,
                         onRemoveAttachment = onRemoveAttachment,
                         onSendPrompt = { queued -> onSendPrompt(null, queued) },
                         onSteerTurn = onSteerTurn,
@@ -835,6 +875,44 @@ fun ChatThreadScreen(
             request = activeSecretReq,
             onSubmitValue = onRespondSecret,
             onCancelRequest = onRejectSecret,
+        )
+    }
+
+    if (showAttachSheet) {
+        ChatAttachOptionsSheet(
+            onTakePhoto = {
+                showAttachSheet = false
+                try {
+                    val (file, contentUri) = CameraCaptureStorage.createTempPhotoCapture(context)
+                    pendingCameraCapturePath = file.absolutePath
+                    cameraLauncher.launch(contentUri)
+                } catch (_: ActivityNotFoundException) {
+                    CameraCaptureStorage.deleteIfInsideCameraCaptureDir(context, pendingCameraCapturePath)
+                    pendingCameraCapturePath = null
+                } catch (_: Throwable) {
+                    CameraCaptureStorage.deleteIfInsideCameraCaptureDir(context, pendingCameraCapturePath)
+                    pendingCameraCapturePath = null
+                }
+            },
+            onPickPhotos = {
+                showAttachSheet = false
+                try {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    // Ignore when no photo picker activity is installed.
+                }
+            },
+            onPickFiles = {
+                showAttachSheet = false
+                try {
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    // Ignore when no document picker activity is installed.
+                }
+            },
+            onDismiss = { showAttachSheet = false },
         )
     }
 
@@ -1335,31 +1413,82 @@ private fun UserPromptCapsule(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (item.attachments.isNotEmpty()) {
+            val mediaLoader = LocalGatewayMediaLoader.current
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (att in item.attachments) {
-                    Surface(
-                        shape = HyloShapeTokens.Medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    val fileName = att.path.substringAfterLast('/').ifBlank { "attachment" }
+                    val isImage = att.mime.startsWith("image/", ignoreCase = true) ||
+                        fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf(
+                            "png", "jpg", "jpeg", "webp", "gif", "bmp",
+                        )
+                    val isPdf = att.mime.equals("application/pdf", ignoreCase = true) ||
+                        fileName.endsWith(".pdf", ignoreCase = true)
+
+                    var loadedMedia by remember(att.path, mediaLoader) {
+                        mutableStateOf<DecodedGatewayMedia?>(null)
+                    }
+                    var showLightbox by remember(att.path) { mutableStateOf(false) }
+
+                    if (isImage && mediaLoader != null) {
+                        LaunchedEffect(att.path, mediaLoader) {
+                            loadedMedia = mediaLoader.loadMedia(att.path)
+                        }
+                    }
+
+                    val media = loadedMedia
+                    if (media != null) {
+                        Surface(
+                            shape = HyloShapeTokens.Medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(HyloShapeTokens.Medium)
+                                .clickable(role = Role.Button) { showLightbox = true },
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Image,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                            Image(
+                                bitmap = media.bitmap,
+                                contentDescription = fileName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
                             )
-                            Text(
-                                text = att.path.substringAfterLast('/').take(24),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = HyloMonoFontFamily,
-                                ),
+                        }
+                        if (showLightbox) {
+                            ChatMediaLightboxDialog(
+                                media = media,
+                                title = fileName,
+                                onDismiss = { showLightbox = false },
                             )
+                        }
+                    } else {
+                        Surface(
+                            shape = HyloShapeTokens.Medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isImage -> Icons.Rounded.Image
+                                        isPdf -> Icons.Rounded.PictureAsPdf
+                                        else -> Icons.Rounded.Description
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = fileName.take(24),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = HyloMonoFontFamily,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -2169,6 +2298,7 @@ private fun QueuedAdmissionsStrip(
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingComposerDock(
     uiState: ChatThreadUiState,
@@ -2181,13 +2311,16 @@ private fun FloatingComposerDock(
     onStopTurn: () -> Unit,
     onRequestUndo: () -> Unit,
     onResumeHeldQueue: () -> Unit,
+    onAttachPhotos: (List<Uri>) -> Unit = {},
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var splitMenuExpanded by remember { mutableStateOf(false) }
     val composerFieldState = remember(uiState.activeSessionId) {
         TextFieldState(initialText = uiState.draftText)
     }
     val latestOnDraftChanged by rememberUpdatedState(onDraftChanged)
+    val latestOnAttachPhotos by rememberUpdatedState(onAttachPhotos)
     LaunchedEffect(uiState.activeSessionId, uiState.draftText) {
         if (composerFieldState.text.toString() != uiState.draftText) {
             composerFieldState.setTextAndPlaceCursorAtEnd(uiState.draftText)
@@ -2199,9 +2332,31 @@ private fun FloatingComposerDock(
         }
     }
 
+    val receiveContentListener = remember(context) {
+        ReceiveContentListener { transferableContent ->
+            if (!transferableContent.hasMediaType(MediaType.Image)) {
+                return@ReceiveContentListener transferableContent
+            }
+            val acceptedUris = mutableListOf<Uri>()
+            val remaining = transferableContent.consume { item ->
+                val uri = item.uri
+                if (uri != null && isSafeExternalImageUri(context, uri)) {
+                    acceptedUris += uri
+                    true
+                } else {
+                    false
+                }
+            }
+            if (acceptedUris.isNotEmpty()) {
+                latestOnAttachPhotos(acceptedUris)
+            }
+            remaining
+        }
+    }
+
     val dockHaptics = rememberHyloHaptics()
     val currentDraftText = composerFieldState.text.toString()
-    val hasDraftContent = currentDraftText.isNotBlank() || uiState.readyAttachments.isNotEmpty()
+    val hasDraftContent = currentDraftText.isNotBlank() || uiState.hasReadyAttachments
     val splitMode = when {
         !uiState.isRunning -> HyloSplitSendMode.SEND
         currentDraftText.isBlank() -> HyloSplitSendMode.STOP
@@ -2256,7 +2411,7 @@ private fun FloatingComposerDock(
         ) {
             Icon(
                 imageVector = Icons.Rounded.AddPhotoAlternate,
-                contentDescription = "Attach image",
+                contentDescription = "Attach media or files",
                 tint = colorScheme.onSurfaceVariant,
             )
         }
@@ -2296,6 +2451,7 @@ private fun FloatingComposerDock(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .contentReceiver(receiveContentListener)
                     .semantics {
                         contentDescription = if (uiState.isRunning) {
                             "Steer or queue message for ${uiState.agentDisplayName}"
@@ -2429,9 +2585,19 @@ private fun DraftAttachmentThumbnailPill(
     onRemove: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val isPdf = attachment.mime.equals("application/pdf", ignoreCase = true) ||
+        attachment.displayName.endsWith(".pdf", ignoreCase = true)
     Box(
         modifier = Modifier
-            .size(64.dp)
+            .then(
+                if (attachment.isFileAttachment) {
+                    Modifier
+                        .widthIn(min = 136.dp, max = 196.dp)
+                        .height(64.dp)
+                } else {
+                    Modifier.size(64.dp)
+                },
+            )
             .testTag("${ChatTestTags.CHAT_ATTACHMENT_PILL_PREFIX}${attachment.localId}"),
     ) {
         Surface(
@@ -2439,36 +2605,95 @@ private fun DraftAttachmentThumbnailPill(
             color = colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, colorScheme.outlineVariant),
             modifier = Modifier
-                .size(56.dp)
+                .then(
+                    if (attachment.isFileAttachment) {
+                        Modifier
+                            .widthIn(min = 128.dp, max = 188.dp)
+                            .height(56.dp)
+                    } else {
+                        Modifier.size(56.dp)
+                    },
+                )
                 .align(Alignment.BottomStart),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (!attachment.previewUriString.isNullOrBlank()) {
-                    AsyncImage(
-                        model = attachment.previewUriString,
-                        contentDescription = attachment.displayName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = attachment.displayName,
-                        tint = colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (attachment.isUploading) {
-                    Box(
+            if (attachment.isFileAttachment) {
+                Box(contentAlignment = Alignment.CenterStart) {
+                    Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(colorScheme.scrim.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        HyloLoadingIndicator(
+                        Icon(
+                            imageVector = if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
+                            contentDescription = attachment.displayName,
+                            tint = if (isPdf) colorScheme.error else colorScheme.primary,
                             modifier = Modifier.size(20.dp),
-                            color = colorScheme.inverseOnSurface,
-                            contentDescription = "Uploading image",
                         )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = attachment.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sizeLabel = attachment.sizeBytes?.let(::formatAttachmentByteSize)
+                            if (sizeLabel != null) {
+                                Text(
+                                    text = sizeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    if (attachment.isUploading) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colorScheme.scrim.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HyloLoadingIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = colorScheme.inverseOnSurface,
+                                contentDescription = "Uploading file",
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    if (!attachment.previewUriString.isNullOrBlank()) {
+                        AsyncImage(
+                            model = attachment.previewUriString,
+                            contentDescription = attachment.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = attachment.displayName,
+                            tint = colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (attachment.isUploading) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colorScheme.scrim.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HyloLoadingIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = colorScheme.inverseOnSurface,
+                                contentDescription = "Uploading image",
+                            )
+                        }
                     }
                 }
             }
@@ -3509,6 +3734,108 @@ private fun ReasoningOptionDialogRow(
                 contentDescription = "Selected",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatAttachOptionsSheet(
+    onTakePhoto: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Expanded,
+    )
+    HyloBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.testTag(ChatTestTags.CHAT_ATTACH_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Attach to message",
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            HyloSegmentedCardGroup {
+                HyloSegmentedCardItem {
+                    ChatAttachOptionRow(
+                        icon = Icons.Rounded.CameraAlt,
+                        title = "Take photo",
+                        subtitle = "Capture an image with the camera",
+                        onClick = onTakePhoto,
+                        modifier = Modifier.testTag(ChatTestTags.CHAT_ATTACH_TAKE_PHOTO),
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatAttachOptionRow(
+                        icon = Icons.Rounded.PhotoLibrary,
+                        title = "Photo library",
+                        subtitle = "Choose up to 4 images from your gallery",
+                        onClick = onPickPhotos,
+                        modifier = Modifier.testTag(ChatTestTags.CHAT_ATTACH_PHOTO_LIBRARY),
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatAttachOptionRow(
+                        icon = Icons.Rounded.AttachFile,
+                        title = "Files & PDFs",
+                        subtitle = "Attach documents, code, or PDFs up to 16 MiB",
+                        onClick = onPickFiles,
+                        modifier = Modifier.testTag(ChatTestTags.CHAT_ATTACH_FILES),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatAttachOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colorScheme.primary,
+            modifier = Modifier.size(22.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
             )
         }
     }

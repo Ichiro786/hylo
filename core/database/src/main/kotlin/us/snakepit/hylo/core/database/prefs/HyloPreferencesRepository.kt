@@ -31,6 +31,7 @@ data class UserPreferences(
     val amoledDark: Boolean = false,
     val calmerMotion: Boolean = false,
     val linkPreviewsEnabled: Boolean = true,
+    val cronNotificationsEnabled: Boolean = true,
 )
 
 @Singleton
@@ -55,6 +56,7 @@ class HyloPreferencesRepository @Inject constructor(
             val amoledDark = prefs[KEY_AMOLED_DARK] ?: false
             val calmerMotion = prefs[KEY_CALMER_MOTION] ?: false
             val linkPreviewsEnabled = prefs[KEY_LINK_PREVIEWS_ENABLED] ?: true
+            val cronNotificationsEnabled = prefs[KEY_CRON_NOTIFICATIONS_ENABLED] ?: true
 
             UserPreferences(
                 themeMode = themeMode,
@@ -62,6 +64,7 @@ class HyloPreferencesRepository @Inject constructor(
                 amoledDark = amoledDark,
                 calmerMotion = calmerMotion,
                 linkPreviewsEnabled = linkPreviewsEnabled,
+                cronNotificationsEnabled = cronNotificationsEnabled,
             )
         }
 
@@ -95,11 +98,18 @@ class HyloPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setCronNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CRON_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_PALETTE_SOURCE = stringPreferencesKey("palette_source")
         private val KEY_AMOLED_DARK = booleanPreferencesKey("amoled_dark")
         private val KEY_CALMER_MOTION = booleanPreferencesKey("calmer_motion")
         private val KEY_LINK_PREVIEWS_ENABLED = booleanPreferencesKey("link_previews_enabled")
+        private val KEY_CRON_NOTIFICATIONS_ENABLED = booleanPreferencesKey("cron_notifications_enabled")
     }
 }

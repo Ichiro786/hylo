@@ -690,6 +690,7 @@ class HyloDatabaseTest {
                     amoledDark = false,
                     calmerMotion = false,
                     linkPreviewsEnabled = true,
+                    cronNotificationsEnabled = true,
                 ),
                 awaitItem(),
             )
@@ -707,6 +708,9 @@ class HyloDatabaseTest {
             assertTrue(awaitItem().calmerMotion)
 
             repository.setLinkPreviewsEnabled(false)
+            assertFalse(awaitItem().linkPreviewsEnabled)
+
+            repository.setCronNotificationsEnabled(false)
             val finalSnapshot = awaitItem()
             assertEquals(
                 UserPreferences(
@@ -715,6 +719,7 @@ class HyloDatabaseTest {
                     amoledDark = true,
                     calmerMotion = true,
                     linkPreviewsEnabled = false,
+                    cronNotificationsEnabled = false,
                 ),
                 finalSnapshot,
             )

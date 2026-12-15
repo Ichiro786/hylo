@@ -40,10 +40,12 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
+import us.snakepit.hylo.ui.chat.AuthenticatedGatewayMediaLoader
 import us.snakepit.hylo.ui.chat.ChatLinkPreviewRepository
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.chat.LocalChatLinkPreviewFetcher
+import us.snakepit.hylo.ui.chat.LocalGatewayMediaLoader
 import us.snakepit.hylo.ui.chat.LocalLinkPreviewImageLoader
 import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
@@ -65,6 +67,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var chatLinkPreviewRepository: ChatLinkPreviewRepository
 
+    @Inject
+    lateinit var gatewayMediaLoader: AuthenticatedGatewayMediaLoader
+
     private val studioDeckViewModel: StudioDeckViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +81,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalChatLinkPreviewFetcher provides chatLinkPreviewRepository,
                 LocalLinkPreviewImageLoader provides chatLinkPreviewRepository.previewImageLoader,
+                LocalGatewayMediaLoader provides gatewayMediaLoader,
             ) {
                 HyloAppRoot(studioDeckViewModel = studioDeckViewModel)
             }
@@ -360,6 +366,7 @@ fun HyloAppRoot(
                     onAmoledDarkChange = studioDeckViewModel::setAmoledDark,
                     onCalmerMotionChange = studioDeckViewModel::setCalmerMotion,
                     onLinkPreviewsChange = studioDeckViewModel::setLinkPreviewsEnabled,
+                    onCronNotificationsChange = studioDeckViewModel::setCronNotificationsEnabled,
                     onReconnect = studioDeckViewModel::reconnect,
                     onRequestReauth = studioDeckViewModel::requestReauth,
                     onRequestAddMachine = studioDeckViewModel::requestAddMachine,

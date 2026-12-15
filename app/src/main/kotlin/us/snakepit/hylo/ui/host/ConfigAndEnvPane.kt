@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
@@ -174,6 +175,8 @@ internal fun ConfigAndEnvPane(
     onOpenAppearanceSheet: () -> Unit = {},
     linkPreviewsEnabled: Boolean = true,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
+    cronNotificationsEnabled: Boolean = true,
+    onCronNotificationsChange: (Boolean) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -214,6 +217,8 @@ internal fun ConfigAndEnvPane(
                 onOpenAppearanceSheet = onOpenAppearanceSheet,
                 linkPreviewsEnabled = linkPreviewsEnabled,
                 onLinkPreviewsChange = onLinkPreviewsChange,
+                cronNotificationsEnabled = cronNotificationsEnabled,
+                onCronNotificationsChange = onCronNotificationsChange,
             )
             ConfigSubMode.RAW_YAML -> RawYamlConfigSubPane(uiState = uiState, viewModel = viewModel)
             ConfigSubMode.ENV -> EnvSecretsSubPane(uiState = uiState, viewModel = viewModel)
@@ -228,6 +233,8 @@ private fun SchemaConfigSubPane(
     onOpenAppearanceSheet: () -> Unit,
     linkPreviewsEnabled: Boolean,
     onLinkPreviewsChange: (Boolean) -> Unit,
+    cronNotificationsEnabled: Boolean,
+    onCronNotificationsChange: (Boolean) -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showIssuesSheet by remember { mutableStateOf(false) }
@@ -329,7 +336,16 @@ private fun SchemaConfigSubPane(
             )
     }
 
-    val matchesAnyAppSetting = matchesAppAppearance || matchesAppAndroid16 || matchesAppLinkPreviews
+    val matchesAppCronNotifications = remember(trimmedQuery) {
+        trimmedQuery.isNotBlank() &&
+            "App settings Cron & background alerts Notify on finished cron runs, subagents & background replies".contains(
+                trimmedQuery,
+                ignoreCase = true,
+            )
+    }
+
+    val matchesAnyAppSetting =
+        matchesAppAppearance || matchesAppAndroid16 || matchesAppLinkPreviews || matchesAppCronNotifications
 
     val spatialSpec = HyloMotion.spatialDefault<IntOffset>()
     val fadeSpec = HyloMotion.effectsFast<Float>()
@@ -624,6 +640,7 @@ private fun SchemaConfigSubPane(
                             showAppearance = matchesAppAppearance,
                             showAndroid16 = matchesAppAndroid16,
                             showLinkPreviews = matchesAppLinkPreviews,
+                            showCronNotifications = matchesAppCronNotifications,
                             onOpenAppearanceSheet = onOpenAppearanceSheet,
                             onOpenAndroid16System = {
                                 searchQuery = ""
@@ -631,6 +648,8 @@ private fun SchemaConfigSubPane(
                             },
                             linkPreviewsEnabled = linkPreviewsEnabled,
                             onLinkPreviewsChange = onLinkPreviewsChange,
+                            cronNotificationsEnabled = cronNotificationsEnabled,
+                            onCronNotificationsChange = onCronNotificationsChange,
                         )
                     }
                 }
@@ -697,12 +716,15 @@ private fun SchemaConfigSubPane(
                         showAppearance = true,
                         showAndroid16 = true,
                         showLinkPreviews = true,
+                        showCronNotifications = true,
                         onOpenAppearanceSheet = onOpenAppearanceSheet,
                         onOpenAndroid16System = {
                             viewModel.selectConfigCategory(APP_ANDROID16_CATEGORY_KEY)
                         },
                         linkPreviewsEnabled = linkPreviewsEnabled,
                         onLinkPreviewsChange = onLinkPreviewsChange,
+                        cronNotificationsEnabled = cronNotificationsEnabled,
+                        onCronNotificationsChange = onCronNotificationsChange,
                     )
                 }
                 if (groupedSections.isEmpty()) {
@@ -790,10 +812,13 @@ private fun AppSettingsGroup(
     showAppearance: Boolean,
     showAndroid16: Boolean,
     showLinkPreviews: Boolean,
+    showCronNotifications: Boolean,
     onOpenAppearanceSheet: () -> Unit,
     onOpenAndroid16System: () -> Unit,
     linkPreviewsEnabled: Boolean,
     onLinkPreviewsChange: (Boolean) -> Unit,
+    cronNotificationsEnabled: Boolean,
+    onCronNotificationsChange: (Boolean) -> Unit,
 ) {
     val haptics = rememberHyloHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -836,52 +861,87 @@ private fun AppSettingsGroup(
             }
             if (showLinkPreviews) {
                 HyloSegmentedCardItem {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 60.dp)
-                            .toggleable(
-                                value = linkPreviewsEnabled,
-                                role = Role.Switch,
-                                onValueChange = { next ->
-                                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
-                                    onLinkPreviewsChange(next)
-                                },
-                            )
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .testTag(HostControlTestTags.APP_LINK_PREVIEWS_SWITCH),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        HyloCategoryIconBadge(
-                            categoryKey = "general",
-                            icon = Icons.Rounded.Link,
-                            size = 36.dp,
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Link previews in chat",
-                                style = MaterialTheme.typography.titleSmallEmphasized,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Show rich preview cards for HTTPS links shared in messages",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        HyloSplitSwitchDivider()
-                        Switch(
-                            checked = linkPreviewsEnabled,
-                            onCheckedChange = null,
-                        )
-                    }
+                    AppSettingsSwitchRow(
+                        categoryKey = "general",
+                        icon = Icons.Rounded.Link,
+                        title = "Link previews in chat",
+                        subtitle = "Show rich preview cards for HTTPS links shared in messages",
+                        checked = linkPreviewsEnabled,
+                        onCheckedChange = onLinkPreviewsChange,
+                        testTag = HostControlTestTags.APP_LINK_PREVIEWS_SWITCH,
+                    )
+                }
+            }
+            if (showCronNotifications) {
+                HyloSegmentedCardItem {
+                    AppSettingsSwitchRow(
+                        categoryKey = "updates",
+                        icon = Icons.Rounded.Notifications,
+                        title = "Cron & background alerts",
+                        subtitle = "Notify on finished cron runs, subagents & background replies",
+                        checked = cronNotificationsEnabled,
+                        onCheckedChange = onCronNotificationsChange,
+                        testTag = HostControlTestTags.APP_CRON_NOTIFICATIONS_SWITCH,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppSettingsSwitchRow(
+    categoryKey: String,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    val haptics = rememberHyloHaptics()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 60.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                    onCheckedChange(next)
+                },
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HyloCategoryIconBadge(
+            categoryKey = categoryKey,
+            icon = icon,
+            size = 36.dp,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HyloSplitSwitchDivider()
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+        )
     }
 }
 

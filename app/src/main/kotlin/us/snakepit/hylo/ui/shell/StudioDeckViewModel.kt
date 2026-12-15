@@ -281,4 +281,10 @@ class StudioDeckViewModel internal constructor(
             preferencesRepository.setLinkPreviewsEnabled(enabled)
         }
     }
+
+    fun setCronNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setCronNotificationsEnabled(enabled)
+        }
+    }
 }

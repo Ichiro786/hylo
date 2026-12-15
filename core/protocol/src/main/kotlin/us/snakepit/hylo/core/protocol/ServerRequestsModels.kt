@@ -92,6 +92,17 @@ data class ApprovalRequestParams(
         ApprovalKind.NETWORK -> !host.isNullOrBlank()
         ApprovalKind.COMMAND, null -> true
     }
+
+    /**
+     * Single source of truth for whether an approval request requires in-app review / arming
+     * and must never expose one-tap notification actions (`W6`).
+     */
+    fun isHighRiskApproval(): Boolean =
+        smartDenied == true || risk?.lowercase() in HIGH_RISK_LEVELS
+
+    companion object {
+        private val HIGH_RISK_LEVELS = setOf("high", "critical", "destructive", "danger")
+    }
 }
 
 @Serializable

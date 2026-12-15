@@ -51,6 +51,8 @@ fun HostControlScreen(
     modifier: Modifier = Modifier,
     linkPreviewsEnabled: Boolean = true,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
+    cronNotificationsEnabled: Boolean = true,
+    onCronNotificationsChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -142,6 +144,8 @@ fun HostControlScreen(
                     onOpenAppearanceSheet = onOpenAppearanceSheet,
                     linkPreviewsEnabled = linkPreviewsEnabled,
                     onLinkPreviewsChange = onLinkPreviewsChange,
+                    cronNotificationsEnabled = cronNotificationsEnabled,
+                    onCronNotificationsChange = onCronNotificationsChange,
                 )
 
                 HostControlTab.OPS -> OpsAndAnalyticsPane(

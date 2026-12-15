@@ -172,6 +172,7 @@ fun StudioDeckShell(
     onRequestAddMachine: () -> Unit,
     modifier: Modifier = Modifier,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
+    onCronNotificationsChange: (Boolean) -> Unit = {},
     chatsHubViewModel: ChatsHubViewModel? = null,
     chatThreadViewModel: ChatThreadViewModel? = null,
     agentsStudioViewModel: AgentsStudioViewModel? = null,
@@ -433,6 +434,7 @@ fun StudioDeckShell(
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
+                    onCronNotificationsChange = onCronNotificationsChange,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -478,6 +480,8 @@ fun StudioDeckShell(
                 onReplaceQueuedAdmission = compactThreadVm::replaceQueuedAdmission,
                 onResumeHeldQueue = compactThreadVm::resumeHeldQueue,
                 onAttachPhotos = compactThreadVm::attachPhotos,
+                onAttachCameraPhoto = compactThreadVm::attachCameraPhoto,
+                onAttachFiles = compactThreadVm::attachFiles,
                 onRemoveAttachment = compactThreadVm::removeDraftAttachment,
                 onRenameSession = { newTitle ->
                     val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
@@ -595,6 +599,7 @@ fun StudioDeckShell(
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
+                    onCronNotificationsChange = onCronNotificationsChange,
                     modifier = Modifier
                         .fillMaxSize()
                         .hyloBackdropSource(
@@ -708,6 +713,7 @@ private fun StudioMainWorkspace(
     modifier: Modifier = Modifier,
     hideCompactChromeForRoom: Boolean = false,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
+    onCronNotificationsChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -821,6 +827,8 @@ private fun StudioMainWorkspace(
                     onLaunchExternalUrl = onLaunchExternalUrl,
                     linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
                     onLinkPreviewsChange = onLinkPreviewsChange,
+                    cronNotificationsEnabled = uiState.preferences.cronNotificationsEnabled,
+                    onCronNotificationsChange = onCronNotificationsChange,
                     modifier = Modifier
                         .widthIn(max = 800.dp)
                         .fillMaxSize(),
@@ -891,6 +899,20 @@ private fun StudioChatsHubWorkspace(
             }
         }
     }
+    val onOpenAttentionItem: (us.snakepit.hylo.ui.chat.AttentionSessionItem) -> Unit = { item ->
+        chatThreadViewModel?.openExistingSession(
+            machineId = item.machineId,
+            profileName = item.profileName,
+            sessionId = item.sessionId,
+            fallbackTitle = item.title,
+            fallbackModel = "",
+        )
+    }
+    val onBulkSessionsClosed: (Set<String>) -> Unit = { closedIds ->
+        if (chatThreadState.activeSessionId in closedIds || chatThreadState.storedSessionId in closedIds) {
+            chatThreadViewModel?.closeActiveSession()
+        }
+    }
 
     if (useWideRail) {
         // W2-D9 & DIRECTION-wave2-chat.md §1.A: Two-pane split inside WideNavigationRail workspace
@@ -934,6 +956,23 @@ private fun StudioChatsHubWorkspace(
                         onOpenAgentSwitcher = onOpenAgentSwitcher,
                         onRefresh = { chatsHubViewModel?.refreshRoster() },
                         onDismissStatusNotice = { chatsHubViewModel?.dismissStatusNotice() },
+                        onOpenAttentionItem = onOpenAttentionItem,
+                        onEnterSelectionMode = { chatsHubViewModel?.enterSelectionMode(it) },
+                        onToggleSessionSelected = { chatsHubViewModel?.toggleSessionSelected(it) },
+                        onSelectAllSessions = { chatsHubViewModel?.selectAllVisibleSessions() },
+                        onExitSelectionMode = { chatsHubViewModel?.exitSelectionMode() },
+                        onBulkArchiveSelected = { archive ->
+                            chatsHubViewModel?.bulkArchiveSelected(
+                                archive = archive,
+                                onSessionsClosed = onBulkSessionsClosed,
+                            )
+                        },
+                        onBulkDeleteSelected = {
+                            chatsHubViewModel?.bulkDeleteSelected(
+                                onSessionsClosed = onBulkSessionsClosed,
+                            )
+                        },
+                        onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
                         modifier = Modifier
                             .width(rosterPaneWidth)
                             .fillMaxHeight(),
@@ -970,6 +1009,8 @@ private fun StudioChatsHubWorkspace(
                                 onReplaceQueuedAdmission = chatThreadViewModel::replaceQueuedAdmission,
                                 onResumeHeldQueue = chatThreadViewModel::resumeHeldQueue,
                                 onAttachPhotos = chatThreadViewModel::attachPhotos,
+                                onAttachCameraPhoto = chatThreadViewModel::attachCameraPhoto,
+                                onAttachFiles = chatThreadViewModel::attachFiles,
                                 onRemoveAttachment = chatThreadViewModel::removeDraftAttachment,
                                 onRenameSession = { newTitle ->
                                     val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
@@ -1055,6 +1096,23 @@ private fun StudioChatsHubWorkspace(
             onOpenAgentSwitcher = onOpenAgentSwitcher,
             onRefresh = { chatsHubViewModel?.refreshRoster() },
             onDismissStatusNotice = { chatsHubViewModel?.dismissStatusNotice() },
+            onOpenAttentionItem = onOpenAttentionItem,
+            onEnterSelectionMode = { chatsHubViewModel?.enterSelectionMode(it) },
+            onToggleSessionSelected = { chatsHubViewModel?.toggleSessionSelected(it) },
+            onSelectAllSessions = { chatsHubViewModel?.selectAllVisibleSessions() },
+            onExitSelectionMode = { chatsHubViewModel?.exitSelectionMode() },
+            onBulkArchiveSelected = { archive ->
+                chatsHubViewModel?.bulkArchiveSelected(
+                    archive = archive,
+                    onSessionsClosed = onBulkSessionsClosed,
+                )
+            },
+            onBulkDeleteSelected = {
+                chatsHubViewModel?.bulkDeleteSelected(
+                    onSessionsClosed = onBulkSessionsClosed,
+                )
+            },
+            onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
             modifier = modifier.fillMaxSize(),
         )
     }

@@ -49,8 +49,10 @@ import us.snakepit.hylo.core.genui.state.LivingBoardOccurrence
 import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.sendRpc
+import us.snakepit.hylo.core.network.uploadChatFile
 import us.snakepit.hylo.core.protocol.ApprovalResult
 import us.snakepit.hylo.core.protocol.AttachedImageResult
 import us.snakepit.hylo.core.protocol.CanonicalAttachment
@@ -62,6 +64,8 @@ import us.snakepit.hylo.core.protocol.CanonicalSubmitParams
 import us.snakepit.hylo.core.protocol.ClarifyResult
 import us.snakepit.hylo.core.protocol.CompleteSlashParams
 import us.snakepit.hylo.core.protocol.CompleteSlashResult
+import us.snakepit.hylo.core.protocol.FileAttachParams
+import us.snakepit.hylo.core.protocol.FileAttachResult
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
 import us.snakepit.hylo.core.protocol.GatewayMethods
@@ -105,6 +109,7 @@ import us.snakepit.hylo.core.protocol.StoredTranscriptRow
 import us.snakepit.hylo.core.protocol.TranscriptMessage
 import us.snakepit.hylo.core.protocol.Usage
 import us.snakepit.hylo.core.protocol.ValueResult
+import java.io.File
 import java.io.IOException
 import java.util.Collections
 import java.util.UUID
@@ -186,6 +191,10 @@ class ChatThreadViewModel internal constructor(
     private val submissionIdProvider: () -> String = { UUID.randomUUID().toString() },
     private val autoTitleInitialGraceMs: Long = DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS,
     private val autoTitlePendingTimeoutMs: Long = DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS,
+    private val cameraCaptureEncoder: CameraCaptureEncoder? = photoAttachmentEncoder as? CameraCaptureEncoder,
+    private val restClient: HermesGatewayRestClient? = null,
+    private val fileAttachmentReader: FileAttachmentReader? = null,
+    private val cameraCaptureCleanup: (String?) -> Unit = {},
 ) : ViewModel() {
 
     @Inject
@@ -198,6 +207,7 @@ class ChatThreadViewModel internal constructor(
         gatewaySessionEngine: GatewaySessionEngine,
         genUiBoardRepository: GenUiBoardRepository,
         genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+        restClient: HermesGatewayRestClient,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -207,6 +217,9 @@ class ChatThreadViewModel internal constructor(
         genUiBoardRepository = genUiBoardRepository,
         genUiLivingBoardRegistry = genUiLivingBoardRegistry,
         photoAttachmentEncoder = AndroidPhotoAttachmentEncoder(context),
+        restClient = restClient,
+        fileAttachmentReader = AndroidFileAttachmentReader(context),
+        cameraCaptureCleanup = { CameraCaptureStorage.deleteIfInsideCameraCaptureDir(context, it) },
     )
 
     private val workingState = MutableStateFlow(ActiveThreadWorkingState())
@@ -836,9 +849,28 @@ class ChatThreadViewModel internal constructor(
         if (machineId.isBlank()) return
 
         val fromComposer = textOverride == null
-        val promptText = (textOverride ?: cur.draftText).trim()
+        val rawPromptText = (textOverride ?: cur.draftText).trim()
         val attachments = if (fromComposer) {
             cur.draftAttachments.mapNotNull { it.remoteAttachment }
+        } else {
+            emptyList()
+        }
+        val fileRefs = if (fromComposer) {
+            cur.draftAttachments.mapNotNull { it.fileRefText?.takeIf { ref -> ref.isNotBlank() } }
+        } else {
+            emptyList()
+        }
+        val promptText = buildString {
+            if (fileRefs.isNotEmpty()) {
+                append(fileRefs.joinToString("\n"))
+                if (rawPromptText.isNotEmpty()) {
+                    append("\n\n")
+                }
+            }
+            append(rawPromptText)
+        }
+        val previewPathsToCleanup = if (fromComposer) {
+            cur.draftAttachments.mapNotNull { it.previewUriString }
         } else {
             emptyList()
         }
@@ -846,7 +878,7 @@ class ChatThreadViewModel internal constructor(
 
         // Intercept `/btw <question>` and `/bg` / `/background <task>` side-agent commands
         // while attachments are empty.
-        if (attachments.isEmpty()) {
+        if (attachments.isEmpty() && fileRefs.isEmpty()) {
             val sideAgentCmd = parseSideAgentCommand(promptText)
             if (sideAgentCmd != null) {
                 dispatchSideAgentCommand(
@@ -891,6 +923,7 @@ class ChatThreadViewModel internal constructor(
                     statusNotice = null,
                 )
             }
+            previewPathsToCleanup.forEach(cameraCaptureCleanup)
         }
 
         viewModelScope.launch {
@@ -971,15 +1004,50 @@ class ChatThreadViewModel internal constructor(
         val sid = cur.activeSessionId ?: return
         if (machineId.isBlank()) return
         val fromComposer = textOverride == null
-        val steerText = (textOverride ?: cur.draftText).trim()
+        val rawSteerText = (textOverride ?: cur.draftText).trim()
+        val fileRefs = if (fromComposer) {
+            cur.draftAttachments.mapNotNull { it.fileRefText?.takeIf { ref -> ref.isNotBlank() } }
+        } else {
+            emptyList()
+        }
+        val steerText = buildString {
+            if (fileRefs.isNotEmpty()) {
+                append(fileRefs.joinToString("\n"))
+                if (rawSteerText.isNotEmpty()) {
+                    append("\n\n")
+                }
+            }
+            append(rawSteerText)
+        }
         if (steerText.isEmpty()) return
 
         if (fromComposer) {
-            draftsBySession.remove(SessionDraftKey(machineId, profileName, sid))
+            val key = SessionDraftKey(machineId, profileName, sid)
+            draftsBySession.remove(key)
+            val consumedPreviews = cur.draftAttachments
+                .filter { !it.fileRefText.isNullOrBlank() }
+                .mapNotNull { it.previewUriString }
+            if (fileRefs.isNotEmpty()) {
+                val remainingAttachments = cur.draftAttachments.filter { it.fileRefText.isNullOrBlank() }
+                if (remainingAttachments.isEmpty()) {
+                    attachmentsBySession.remove(key)
+                } else {
+                    attachmentsBySession[key] = remainingAttachments
+                }
+            }
             workingState.update { state ->
                 if (state.machineId != machineId || state.activeSessionId != sid) return@update state
-                state.copy(draftText = "")
+                val remainingAttachments = if (fileRefs.isNotEmpty()) {
+                    state.draftAttachments.filter { it.fileRefText.isNullOrBlank() }
+                } else {
+                    state.draftAttachments
+                }
+                state.copy(
+                    draftText = "",
+                    draftAttachments = remainingAttachments,
+                )
             }
+            consumedPreviews.forEach(cameraCaptureCleanup)
         }
 
         viewModelScope.launch {
@@ -1342,7 +1410,7 @@ class ChatThreadViewModel internal constructor(
         val profileName = cur.profileName
         if (machineId.isBlank()) return
 
-        // The draft holds at most MAX_DRAFT_ATTACHMENTS images across every pick, not per pick.
+        // The draft holds at most MAX_DRAFT_ATTACHMENTS items across every pick, not per pick.
         val remainingSlots = (MAX_DRAFT_ATTACHMENTS - cur.draftAttachments.size).coerceAtLeast(0)
         if (remainingSlots == 0) {
             workingState.update {
@@ -1352,46 +1420,162 @@ class ChatThreadViewModel internal constructor(
         }
 
         for (uri in uris.take(remainingSlots)) {
+            launchImageAttachmentUpload(
+                machineId = machineId,
+                profileName = profileName,
+                sid = sid,
+                initialName = "photo.jpg",
+                initialMime = "image/jpeg",
+                previewUriString = uri.toString(),
+                encodeBlock = { photoAttachmentEncoder.encode(uri) },
+            )
+        }
+    }
+
+    fun attachCameraPhoto(file: File) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val machineId = cur.machineId
+        val profileName = cur.profileName
+        if (machineId.isBlank()) return
+        val previewUri = Uri.fromFile(file).toString()
+        val encoder = cameraCaptureEncoder
+        if (encoder == null) {
+            cameraCaptureCleanup(previewUri)
+            workingState.update {
+                it.copy(
+                    statusNotice = "Camera capture is unavailable on this client",
+                    statusNoticeIsError = true,
+                )
+            }
+            return
+        }
+        val remainingSlots = (MAX_DRAFT_ATTACHMENTS - cur.draftAttachments.size).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            cameraCaptureCleanup(previewUri)
+            workingState.update {
+                it.copy(statusNotice = "A prompt can carry at most $MAX_DRAFT_ATTACHMENTS images")
+            }
+            return
+        }
+
+        launchImageAttachmentUpload(
+            machineId = machineId,
+            profileName = profileName,
+            sid = sid,
+            initialName = file.name.ifBlank { "camera.jpg" },
+            initialMime = "image/jpeg",
+            previewUriString = previewUri,
+            encodeBlock = { encoder.encodeCameraCapture(file) },
+            onErrorCleanup = { cameraCaptureCleanup(previewUri) },
+        )
+    }
+
+    fun attachFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val machineId = cur.machineId
+        val profileName = cur.profileName
+        if (machineId.isBlank()) return
+
+        val reader = fileAttachmentReader
+        val client = restClient
+        if (reader == null || client == null) {
+            workingState.update {
+                it.copy(
+                    statusNotice = "File attachments require an active REST client",
+                    statusNoticeIsError = true,
+                )
+            }
+            return
+        }
+
+        val remainingSlots = (MAX_DRAFT_ATTACHMENTS - cur.draftAttachments.size).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            workingState.update {
+                it.copy(statusNotice = "A prompt can carry at most $MAX_DRAFT_ATTACHMENTS attachments")
+            }
+            return
+        }
+
+        for (uri in uris.take(remainingSlots)) {
             val localId = "att_${syntheticIdCounter.incrementAndGet()}"
+            val fallbackName = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: "file"
             val placeholder = DraftImageAttachment(
                 localId = localId,
-                displayName = "photo.jpg",
-                mime = "image/jpeg",
-                previewUriString = uri.toString(),
+                displayName = fallbackName,
+                mime = "application/octet-stream",
+                previewUriString = null,
                 isUploading = true,
+                isFileAttachment = true,
             )
             updateDraftAttachments(machineId, profileName, sid) { it + placeholder }
 
             val uploadJob = viewModelScope.launch {
                 try {
-                    val encoded = photoAttachmentEncoder.encode(uri)
-                    val attached = gatewaySessionEngine.sendRpc<ImageAttachBytesParams, AttachedImageResult>(
-                        machineId = machineId,
-                        method = GatewayMethods.IMAGE_ATTACH_BYTES,
-                        params = ImageAttachBytesParams(
-                            sessionId = sid,
-                            profile = profileName,
-                            contentBase64 = encoded.base64Data,
-                            filename = encoded.displayName,
-                            ext = encoded.ext,
-                        ),
-                    )
-                    val remotePath = attached.path?.takeIf { it.isNotBlank() }
-                    if (!attached.attached || remotePath == null) {
-                        throw IllegalStateException(attached.message ?: "Gateway rejected attachment")
-                    }
-                    val remote = CanonicalAttachment(
-                        path = remotePath,
-                        mime = attached.mime ?: encoded.mime,
-                    )
+                    val encoded = reader.read(uri)
                     updateDraftAttachments(machineId, profileName, sid) { list ->
                         list.map { item ->
                             if (item.localId == localId) {
                                 item.copy(
-                                    displayName = attached.name ?: encoded.displayName,
-                                    mime = remote.mime,
+                                    displayName = encoded.displayName,
+                                    mime = encoded.mime,
+                                    sizeBytes = encoded.sizeBytes,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    }
+
+                    val machine = machineDao.getMachineById(machineId)
+                        ?: machineDao.getPrimaryMachine()
+                        ?: throw IllegalStateException("Machine configuration not found")
+
+                    val uploadRes = client.uploadChatFile(
+                        machine = machine,
+                        fileName = encoded.displayName,
+                        bytes = encoded.bytes,
+                        mimeType = encoded.mime,
+                        profile = profileName,
+                    )
+                    if (!uploadRes.ok || uploadRes.path.isBlank()) {
+                        throw IllegalStateException("Gateway rejected file upload")
+                    }
+
+                    val attachRes = gatewaySessionEngine.sendRpc<FileAttachParams, FileAttachResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.FILE_ATTACH,
+                        params = FileAttachParams(
+                            sessionId = sid,
+                            profile = profileName,
+                            path = uploadRes.path,
+                            name = encoded.displayName,
+                            stagedUpload = uploadRes.stagedUpload,
+                        ),
+                    )
+                    if (!attachRes.attached) {
+                        throw IllegalStateException(attachRes.message ?: "Gateway rejected file attachment")
+                    }
+
+                    val resolvedRefText = attachRes.refText.takeIf { it.isNotBlank() }
+                        ?: attachRes.refPath.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+                        ?: attachRes.path.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+                        ?: "@file:${uploadRes.path}"
+
+                    updateDraftAttachments(machineId, profileName, sid) { list ->
+                        list.map { item ->
+                            if (item.localId == localId) {
+                                item.copy(
+                                    displayName = attachRes.name.takeIf { it.isNotBlank() } ?: encoded.displayName,
+                                    mime = encoded.mime,
+                                    sizeBytes = encoded.sizeBytes,
                                     isUploading = false,
-                                    remoteAttachment = remote,
+                                    fileRefText = resolvedRefText,
                                 )
                             } else {
                                 item
@@ -1406,7 +1590,7 @@ class ChatThreadViewModel internal constructor(
                     }
                     workingState.update {
                         it.copy(
-                            statusNotice = err.message ?: "Failed to attach image",
+                            statusNotice = err.message ?: "Failed to attach file",
                             statusNoticeIsError = true,
                         )
                     }
@@ -1418,6 +1602,82 @@ class ChatThreadViewModel internal constructor(
         }
     }
 
+    private fun launchImageAttachmentUpload(
+        machineId: String,
+        profileName: String,
+        sid: String,
+        initialName: String,
+        initialMime: String,
+        previewUriString: String,
+        encodeBlock: suspend () -> EncodedPhotoAttachment,
+        onErrorCleanup: () -> Unit = {},
+    ) {
+        val localId = "att_${syntheticIdCounter.incrementAndGet()}"
+        val placeholder = DraftImageAttachment(
+            localId = localId,
+            displayName = initialName,
+            mime = initialMime,
+            previewUriString = previewUriString,
+            isUploading = true,
+        )
+        updateDraftAttachments(machineId, profileName, sid) { it + placeholder }
+
+        val uploadJob = viewModelScope.launch {
+            try {
+                val encoded = encodeBlock()
+                val attached = gatewaySessionEngine.sendRpc<ImageAttachBytesParams, AttachedImageResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.IMAGE_ATTACH_BYTES,
+                    params = ImageAttachBytesParams(
+                        sessionId = sid,
+                        profile = profileName,
+                        contentBase64 = encoded.base64Data,
+                        filename = encoded.displayName,
+                        ext = encoded.ext,
+                    ),
+                )
+                val remotePath = attached.path?.takeIf { it.isNotBlank() }
+                if (!attached.attached || remotePath == null) {
+                    throw IllegalStateException(attached.message ?: "Gateway rejected attachment")
+                }
+                val remote = CanonicalAttachment(
+                    path = remotePath,
+                    mime = attached.mime ?: encoded.mime,
+                )
+                updateDraftAttachments(machineId, profileName, sid) { list ->
+                    list.map { item ->
+                        if (item.localId == localId) {
+                            item.copy(
+                                displayName = attached.name ?: encoded.displayName,
+                                mime = remote.mime,
+                                isUploading = false,
+                                remoteAttachment = remote,
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                onErrorCleanup()
+                updateDraftAttachments(machineId, profileName, sid) { list ->
+                    list.filterNot { it.localId == localId }
+                }
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Failed to attach image",
+                        statusNoticeIsError = true,
+                    )
+                }
+            } finally {
+                attachmentUploadJobs.remove(localId)
+            }
+        }
+        attachmentUploadJobs[localId] = uploadJob
+    }
+
     fun removeDraftAttachment(localId: String) {
         attachmentUploadJobs.remove(localId)?.cancel()
         val cur = workingState.value
@@ -1426,10 +1686,11 @@ class ChatThreadViewModel internal constructor(
         updateDraftAttachments(cur.machineId, cur.profileName, sid) { list ->
             list.filterNot { it.localId == localId }
         }
+        cameraCaptureCleanup(target.previewUriString)
         val remotePath = target.remoteAttachment?.path
         val machineId = cur.machineId
         val profileName = cur.profileName
-        if (!remotePath.isNullOrBlank() && machineId.isNotBlank()) {
+        if (!target.isFileAttachment && !remotePath.isNullOrBlank() && machineId.isNotBlank()) {
             viewModelScope.launch {
                 try {
                     gatewaySessionEngine.sendRpc<ImageDetachParams, ImageDetachResult>(

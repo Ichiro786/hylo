@@ -56,6 +56,7 @@ object GatewayMethods {
 
     const val IMAGE_ATTACH_BYTES: String = "image.attach_bytes"
     const val IMAGE_DETACH: String = "image.detach"
+    const val FILE_ATTACH: String = "file.attach"
 
     const val APPROVAL_RESPOND: String = "approval.respond"
     const val CLARIFY_RESPOND: String = "clarify.respond"
@@ -86,6 +87,8 @@ object GatewayMethods {
     const val GROUPS_APPROVE: String = "groups.approve"
     const val GROUPS_RETRY: String = "groups.retry"
     const val GROUPS_DISCARD: String = "groups.discard"
+    const val GROUPS_ATTACHMENT_UPLOAD: String = "groups.attachment.upload"
+    const val GROUPS_ATTACHMENT_DOWNLOAD: String = "groups.attachment.download"
 
     const val SESSION_ACCOUNT_USAGE: String = "session.account_usage"
     const val USAGE_BARS: String = "usage.bars"

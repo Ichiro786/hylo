@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -43,17 +45,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -101,10 +108,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,6 +173,14 @@ fun ChatsHubScreen(
     onUnarchiveSession: (SessionSummaryEntity) -> Unit = {},
     onRefresh: () -> Unit = {},
     onDismissStatusNotice: () -> Unit = {},
+    onOpenAttentionItem: (AttentionSessionItem) -> Unit = {},
+    onEnterSelectionMode: (SessionSummaryEntity) -> Unit = {},
+    onToggleSessionSelected: (SessionSummaryEntity) -> Unit = {},
+    onSelectAllSessions: () -> Unit = {},
+    onExitSelectionMode: () -> Unit = {},
+    onBulkArchiveSelected: (archive: Boolean) -> Unit = {},
+    onBulkDeleteSelected: () -> Unit = {},
+    onPruneEmptySessions: () -> Unit = {},
 ) {
     val containerColor = if (isTwoPaneBench) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -173,6 +191,8 @@ fun ChatsHubScreen(
     var agentPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPendingRename by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
+    var showBulkDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showPruneEmptyConfirm by rememberSaveable { mutableStateOf(false) }
     val fabHaptics = rememberHyloHaptics()
     val floatingBarInset = LocalHyloFloatingBarInset.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -189,20 +209,36 @@ fun ChatsHubScreen(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                ChatsSearchPill(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchQueryChanged,
-                    onClear = onClearSearchQuery,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-                )
+                if (uiState.isSelectionMode) {
+                    ChatsSelectionHeaderBar(
+                        selectedCount = uiState.selectedSessionKeys.size,
+                        onSelectAll = onSelectAllSessions,
+                        onExitSelectionMode = onExitSelectionMode,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                    )
+                } else {
+                    ChatsSearchPill(
+                        query = uiState.searchQuery,
+                        isSearchingRemote = uiState.isSearchingRemote,
+                        onQueryChange = onSearchQueryChanged,
+                        onClear = onClearSearchQuery,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                    )
+                }
 
                 ChatsFilterChipRow(
                     showCronSessions = uiState.showCronSessions,
                     showOtherProfiles = uiState.showOtherProfiles,
                     showArchivedSessions = uiState.showArchivedSessions,
+                    emptySessionsCount = if (!uiState.isSelectionMode && !uiState.showArchivedSessions) {
+                        uiState.emptySessionsCount
+                    } else {
+                        0
+                    },
                     onToggleCron = onToggleShowCronSessions,
                     onToggleOtherProfiles = onToggleShowOtherProfiles,
                     onToggleArchived = onToggleShowArchivedSessions,
+                    onRequestPruneEmpty = { showPruneEmptyConfirm = true },
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
 
@@ -272,7 +308,17 @@ fun ChatsHubScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 140.dp + floatingBarInset),
                         ) {
-                        if (uiState.pinnedSessions.isNotEmpty()) {
+                        if (uiState.attentionItems.isNotEmpty() && !uiState.isSelectionMode) {
+                            item(key = "needs_attention_strip") {
+                                ChatsAttentionStrip(
+                                    items = uiState.attentionItems,
+                                    onOpenAttentionItem = onOpenAttentionItem,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+
+                        if (uiState.pinnedSessions.isNotEmpty() && !uiState.isSelectionMode) {
                             item(key = "pinned_header") {
                                 Column(
                                     modifier = Modifier
@@ -311,13 +357,25 @@ fun ChatsHubScreen(
                             items = uiState.sessions,
                             key = { "row_${it.profileName}_${it.sessionId}" },
                         ) { session ->
+                            val compositeKey = chatsSessionCompositeKey(session.profileName, session.sessionId)
                             val isSelected = isTwoPaneBench && session.sessionId == selectedSessionId
+                            val isBatchChecked = compositeKey in uiState.selectedSessionKeys
+                            val snippet = uiState.searchSnippetsByKey[compositeKey]
                             SwipeableUnsegmentedSessionRow(
                                 session = session,
                                 shapeId = resolveProfileShape(session.profileName, uiState.profiles),
                                 isSelected = isSelected,
+                                isSelectionMode = uiState.isSelectionMode,
+                                isBatchChecked = isBatchChecked,
+                                searchSnippet = snippet,
                                 baseBackgroundColor = containerColor,
-                                onClick = { onOpenSession(session) },
+                                onClick = {
+                                    if (uiState.isSelectionMode) {
+                                        onToggleSessionSelected(session)
+                                    } else {
+                                        onOpenSession(session)
+                                    }
+                                },
                                 onTogglePin = { onTogglePin(session) },
                                 onArchive = {
                                     if (session.isArchived) {
@@ -339,6 +397,7 @@ fun ChatsHubScreen(
                                 },
                                 onRequestRename = { sessionPendingRename = session },
                                 onRequestDelete = { sessionPendingDelete = session },
+                                onEnterSelectionMode = { onEnterSelectionMode(session) },
                             )
                         }
 
@@ -378,52 +437,66 @@ fun ChatsHubScreen(
                 }
             }
 
-            // Two dedicated FABs: secondary small FAB picks another agent; primary FAB starts a
-            // new chat immediately with the active profile.
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + floatingBarInset),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SmallFloatingActionButton(
-                    onClick = {
-                        fabHaptics(HyloHapticEvent.TAP)
-                        agentPickerOpen = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            if (uiState.isSelectionMode) {
+                ChatsBatchSelectionBar(
+                    selectedCount = uiState.selectedSessionKeys.size,
+                    showArchivedSessions = uiState.showArchivedSessions,
+                    isBusy = uiState.isBulkOperating,
+                    onArchiveOrRestore = { onBulkArchiveSelected(!uiState.showArchivedSessions) },
+                    onRequestDelete = { showBulkDeleteConfirm = true },
                     modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = HyloMotion.MinimumTouchTarget,
-                            minHeight = HyloMotion.MinimumTouchTarget,
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(bottom = floatingBarInset),
+                )
+            } else {
+                // Two dedicated FABs: secondary small FAB picks another agent; primary FAB starts a
+                // new chat immediately with the active profile.
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + floatingBarInset),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            fabHaptics(HyloHapticEvent.TAP)
+                            agentPickerOpen = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SmartToy,
+                            contentDescription = "New chat with agent",
+                            modifier = Modifier.size(20.dp),
                         )
-                        .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SmartToy,
-                        contentDescription = "New chat with agent",
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                    }
 
-                FloatingActionButton(
-                    onClick = {
-                        fabHaptics(HyloHapticEvent.TAP)
-                        onCreateNewChat(null)
-                    },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
-                        .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AddComment,
-                        contentDescription = "New chat",
-                        modifier = Modifier.size(24.dp),
-                    )
+                    FloatingActionButton(
+                        onClick = {
+                            fabHaptics(HyloHapticEvent.TAP)
+                            onCreateNewChat(null)
+                        },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                            .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddComment,
+                            contentDescription = "New chat",
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
             }
 
@@ -470,6 +543,89 @@ fun ChatsHubScreen(
                 onDeleteSession(deleteTarget.sessionId, deleteTarget.profileName)
             },
             onDismiss = { sessionPendingDelete = null },
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        val count = uiState.selectedSessionKeys.size
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = {
+                Text(
+                    text = "Delete $count selected chats?",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "Permanently removes the selected transcripts from the gateway host. Active running sessions are kept.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBulkDeleteConfirm = false
+                        onBulkDeleteSelected()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(ChatTestTags.CHATS_DELETE_CONFIRM_BUTTON),
+                ) {
+                    Text("Delete", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBulkDeleteConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showPruneEmptyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPruneEmptyConfirm = false },
+            title = {
+                Text(
+                    text = "Clean up ${uiState.emptySessionsCount} empty chats?",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "Deletes ended, unarchived sessions that have zero messages.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPruneEmptyConfirm = false
+                        onPruneEmptySessions()
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Clean up", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPruneEmptyConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }
@@ -528,6 +684,7 @@ fun TwoPaneEmptyChatStage(
 @Composable
 private fun ChatsSearchPill(
     query: String,
+    isSearchingRemote: Boolean,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
@@ -561,12 +718,19 @@ private fun ChatsSearchPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-            )
+            if (isSearchingRemote) {
+                HyloLoadingIndicator(
+                    modifier = Modifier.size(20.dp),
+                    contentDescription = "Searching host history",
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -622,9 +786,11 @@ private fun ChatsFilterChipRow(
     showCronSessions: Boolean,
     showOtherProfiles: Boolean,
     showArchivedSessions: Boolean,
+    emptySessionsCount: Int,
     onToggleCron: () -> Unit,
     onToggleOtherProfiles: () -> Unit,
     onToggleArchived: () -> Unit,
+    onRequestPruneEmpty: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHyloHaptics()
@@ -682,6 +848,266 @@ private fun ChatsFilterChipRow(
                 },
                 modifier = Modifier.testTag(tag),
             )
+        }
+        if (emptySessionsCount > 0) {
+            FilterChip(
+                selected = false,
+                onClick = {
+                    haptics(HyloHapticEvent.TAP)
+                    onRequestPruneEmpty()
+                },
+                shape = HyloShapeTokens.Full,
+                colors = filterPillColors,
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = false,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                ),
+                label = {
+                    Text(
+                        text = "Clean up $emptySessionsCount empty",
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.CleaningServices,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                modifier = Modifier.testTag(ChatTestTags.CHATS_PRUNE_EMPTY_CHIP),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatsAttentionStrip(
+    items: List<AttentionSessionItem>,
+    onOpenAttentionItem: (AttentionSessionItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val hasHighRisk = items.any { it.isHighRisk }
+    val containerColor = if (hasHighRisk) colorScheme.errorContainer else colorScheme.tertiaryContainer
+    val contentColor = if (hasHighRisk) colorScheme.onErrorContainer else colorScheme.onTertiaryContainer
+    val borderColor = if (hasHighRisk) colorScheme.error.copy(alpha = 0.55f) else colorScheme.outlineVariant
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .testTag(ChatTestTags.CHATS_ATTENTION_STRIP),
+        shape = HyloShapeTokens.LargeIncreased,
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "NEEDS ATTENTION (${items.size})",
+                    style = MaterialTheme.typography.labelSmallEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            for (item in items) {
+                Surface(
+                    onClick = { onOpenAttentionItem(item) },
+                    shape = HyloShapeTokens.Medium,
+                    color = colorScheme.surface.copy(alpha = 0.72f),
+                    contentColor = colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag("${ChatTestTags.CHATS_ATTENTION_ITEM_PREFIX}${item.requestId}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = HyloShapeTokens.ExtraSmall,
+                            color = if (item.isHighRisk) colorScheme.error else colorScheme.primary,
+                            contentColor = if (item.isHighRisk) colorScheme.onError else colorScheme.onPrimary,
+                        ) {
+                            Text(
+                                text = item.badgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = HyloMonoFontFamily,
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = item.summary,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = HyloMonoFontFamily,
+                                ),
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsSelectionHeaderBar(
+    selectedCount: Int,
+    onSelectAll: () -> Unit,
+    onExitSelectionMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+        shape = HyloShapeTokens.Full,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "$selectedCount selected",
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onSelectAll,
+                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("All", style = MaterialTheme.typography.labelLargeEmphasized)
+            }
+            IconButton(
+                onClick = onExitSelectionMode,
+                modifier = Modifier
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    )
+                    .testTag(ChatTestTags.CHATS_BATCH_CANCEL_BUTTON),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Cancel multi-select",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsBatchSelectionBar(
+    selectedCount: Int,
+    showArchivedSessions: Boolean,
+    isBusy: Boolean,
+    onArchiveOrRestore: () -> Unit,
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(ChatTestTags.CHATS_SELECTION_BAR),
+        shape = HyloShapeTokens.ExtraLarge,
+        color = colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant),
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalButton(
+                onClick = onArchiveOrRestore,
+                enabled = selectedCount > 0 && !isBusy,
+                shape = HyloShapeTokens.Full,
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .testTag(ChatTestTags.CHATS_BATCH_ARCHIVE_BUTTON),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Archive,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(
+                    text = if (showArchivedSessions) "Restore ($selectedCount)" else "Archive ($selectedCount)",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
+            }
+            Button(
+                onClick = onRequestDelete,
+                enabled = selectedCount > 0 && !isBusy,
+                shape = HyloShapeTokens.Full,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorScheme.errorContainer,
+                    contentColor = colorScheme.onErrorContainer,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .testTag(ChatTestTags.CHATS_BATCH_DELETE_BUTTON),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(
+                    text = "Delete ($selectedCount)",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
+            }
         }
     }
 }
@@ -752,12 +1178,16 @@ private fun SwipeableUnsegmentedSessionRow(
     session: SessionSummaryEntity,
     shapeId: AgentShapeId,
     isSelected: Boolean,
+    isSelectionMode: Boolean,
+    isBatchChecked: Boolean,
+    searchSnippet: String?,
     baseBackgroundColor: Color,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onArchive: () -> Unit,
     onRequestRename: () -> Unit,
     onRequestDelete: () -> Unit,
+    onEnterSelectionMode: () -> Unit,
 ) {
     val haptics = rememberHyloHaptics()
     val spotlightKey = "session_${session.profileName}_${session.sessionId}"
@@ -797,8 +1227,8 @@ private fun SwipeableUnsegmentedSessionRow(
     Box(modifier = Modifier.fillMaxWidth()) {
         SwipeToDismissBox(
             state = dismissState,
-            enableDismissFromStartToEnd = true,
-            enableDismissFromEndToStart = true,
+            enableDismissFromStartToEnd = !isSelectionMode,
+            enableDismissFromEndToStart = !isSelectionMode,
             modifier = Modifier.hyloSpotlightDim(spotlightKey),
             backgroundContent = {
                 val direction = dismissState.dismissDirection
@@ -871,11 +1301,18 @@ private fun SwipeableUnsegmentedSessionRow(
                 session = session,
                 shapeId = shapeId,
                 isSelected = isSelected,
+                isSelectionMode = isSelectionMode,
+                isBatchChecked = isBatchChecked,
+                searchSnippet = searchSnippet,
                 baseBackgroundColor = baseBackgroundColor,
                 onClick = onClick,
                 onLongClick = {
-                    haptics(HyloHapticEvent.LONG_PRESS)
-                    contextMenuOpen = true
+                    if (!isSelectionMode) {
+                        haptics(HyloHapticEvent.LONG_PRESS)
+                        contextMenuOpen = true
+                    } else {
+                        onClick()
+                    }
                 },
                 onTogglePin = onTogglePin,
                 onRequestRename = onRequestRename,
@@ -924,6 +1361,14 @@ private fun SwipeableUnsegmentedSessionRow(
                 },
             )
             HyloSegmentedMenuItem(
+                text = "Select multiple",
+                icon = Icons.Rounded.Checklist,
+                onClick = {
+                    contextMenuOpen = false
+                    onEnterSelectionMode()
+                },
+            )
+            HyloSegmentedMenuItem(
                 text = "Delete",
                 icon = Icons.Rounded.DeleteOutline,
                 isDestructive = true,
@@ -941,6 +1386,9 @@ private fun UnsegmentedSessionRowContent(
     session: SessionSummaryEntity,
     shapeId: AgentShapeId,
     isSelected: Boolean,
+    isSelectionMode: Boolean,
+    isBatchChecked: Boolean,
+    searchSnippet: String?,
     baseBackgroundColor: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -950,10 +1398,10 @@ private fun UnsegmentedSessionRowContent(
     onRequestDelete: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val rowBackground = if (isSelected) {
-        colorScheme.primaryContainer.copy(alpha = 0.28f)
-    } else {
-        baseBackgroundColor
+    val rowBackground = when {
+        isSelectionMode && isBatchChecked -> colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        isSelected -> colorScheme.primaryContainer.copy(alpha = 0.28f)
+        else -> baseBackgroundColor
     }
     val calmerMotion = LocalHyloCalmerMotion.current
     val pulseAlpha = if (session.isRunning && !calmerMotion) {
@@ -972,33 +1420,45 @@ private fun UnsegmentedSessionRowContent(
         1f
     }
 
+    val rowInteractionModifier = if (isSelectionMode) {
+        Modifier.toggleable(
+            value = isBatchChecked,
+            role = Role.Checkbox,
+            onValueChange = { onClick() },
+        )
+    } else {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBackground)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .then(rowInteractionModifier)
             .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction(if (session.isPinned) "Unpin" else "Pin") {
-                        onTogglePin()
-                        true
-                    },
-                    CustomAccessibilityAction("Rename") {
-                        onRequestRename()
-                        true
-                    },
-                    CustomAccessibilityAction(if (session.isArchived) "Unarchive" else "Archive") {
-                        onArchive()
-                        true
-                    },
-                    CustomAccessibilityAction("Delete") {
-                        onRequestDelete()
-                        true
-                    },
-                )
+                if (!isSelectionMode) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(if (session.isPinned) "Unpin" else "Pin") {
+                            onTogglePin()
+                            true
+                        },
+                        CustomAccessibilityAction("Rename") {
+                            onRequestRename()
+                            true
+                        },
+                        CustomAccessibilityAction(if (session.isArchived) "Unarchive" else "Archive") {
+                            onArchive()
+                            true
+                        },
+                        CustomAccessibilityAction("Delete") {
+                            onRequestDelete()
+                            true
+                        },
+                    )
+                }
             }
             .testTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}${session.sessionId}"),
     ) {
@@ -1010,33 +1470,43 @@ private fun UnsegmentedSessionRowContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            // Leading 40.dp avatar slot (`DIRECTION-wave2-chat.md` §1.C)
-            Box(modifier = Modifier.size(40.dp)) {
-                AgentPolygonAvatar(
-                    shapeId = shapeId,
-                    contentDescription = null,
-                    monogram = session.profileName.take(1).uppercase(),
-                    active = session.isRunning,
-                    morphOnActive = true,
-                    visualSize = 36.dp,
-                    modifier = Modifier.size(40.dp),
-                )
-                if (session.isRunning) {
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .align(Alignment.BottomEnd)
-                            .clip(CircleShape)
-                            .background(rowBackground),
-                        contentAlignment = Alignment.Center,
-                    ) {
+            // Leading 40.dp slot: Checkbox in batch selection mode, else AgentPolygonAvatar (`W2-D3`)
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isBatchChecked,
+                        onCheckedChange = null,
+                    )
+                } else {
+                    AgentPolygonAvatar(
+                        shapeId = shapeId,
+                        contentDescription = null,
+                        monogram = session.profileName.take(1).uppercase(),
+                        active = session.isRunning,
+                        morphOnActive = true,
+                        visualSize = 36.dp,
+                        modifier = Modifier.size(40.dp),
+                    )
+                    if (session.isRunning) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
-                                .graphicsLayer { alpha = pulseAlpha }
+                                .size(14.dp)
+                                .align(Alignment.BottomEnd)
                                 .clip(CircleShape)
-                                .background(colorScheme.tertiary),
-                        )
+                                .background(rowBackground),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .graphicsLayer { alpha = pulseAlpha }
+                                    .clip(CircleShape)
+                                    .background(colorScheme.tertiary),
+                            )
+                        }
                     }
                 }
             }
@@ -1088,16 +1558,27 @@ private fun UnsegmentedSessionRowContent(
                     }
                 }
 
-                val previewLine = session.preview
-                    .ifBlank { session.lastReply }
-                    .ifBlank { "No messages yet" }
-                Text(
-                    text = previewLine,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!searchSnippet.isNullOrBlank()) {
+                    Text(
+                        text = "Match: $searchSnippet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("${ChatTestTags.CHATS_SEARCH_SNIPPET_PREFIX}${session.sessionId}"),
+                    )
+                } else {
+                    val previewLine = session.preview
+                        .ifBlank { session.lastReply }
+                        .ifBlank { "No messages yet" }
+                    Text(
+                        text = previewLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

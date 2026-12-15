@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import us.snakepit.hylo.system.intent.isSafeExternalImageUri
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -40,9 +41,13 @@ fun interface PhotoAttachmentEncoder {
     suspend fun encode(uri: Uri): EncodedPhotoAttachment
 }
 
+fun interface CameraCaptureEncoder {
+    suspend fun encodeCameraCapture(file: File): EncodedPhotoAttachment
+}
+
 /**
- * Downscales selected Photo Picker images to `<= 2048px` on the longest edge and Base64-encodes
- * them (`NO_WRAP`) for `image.attach_bytes` with zero broad storage permissions (`W2-D6`).
+ * Downscales selected Photo Picker or temporary camera-capture images to `<= 2048px` on the longest edge
+ * and Base64-encodes them (`NO_WRAP`) for `image.attach_bytes` with zero broad storage permissions (`W2-D6`).
  */
 class AndroidPhotoAttachmentEncoder(
     private val context: Context,
@@ -50,7 +55,7 @@ class AndroidPhotoAttachmentEncoder(
     private val maxDimensionPx: Int = MAX_IMAGE_DIMENSION_PX,
     private val jpegQuality: Int = DEFAULT_JPEG_QUALITY,
     private val maxInputBytes: Long = MAX_INPUT_BYTES,
-) : PhotoAttachmentEncoder {
+) : PhotoAttachmentEncoder, CameraCaptureEncoder {
 
     override suspend fun encode(uri: Uri): EncodedPhotoAttachment = withContext(ioDispatcher) {
         if (!isSafeExternalImageUri(context, uri)) {
@@ -69,7 +74,7 @@ class AndroidPhotoAttachmentEncoder(
             throw IOException("Selected image is larger than ${maxInputBytes / (1024 * 1024)} MB")
         }
         val rawBytes = resolver.openInputStream(uri)?.use { input ->
-            val out = java.io.ByteArrayOutputStream()
+            val out = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
             var total = 0L
             while (true) {
@@ -87,6 +92,43 @@ class AndroidPhotoAttachmentEncoder(
             throw IOException("Selected image is empty")
         }
 
+        decodeAndCompressImageBytes(
+            rawBytes = rawBytes,
+            displayName = displayName,
+            detectedMime = detectedMime,
+        )
+    }
+
+    override suspend fun encodeCameraCapture(file: File): EncodedPhotoAttachment = withContext(ioDispatcher) {
+        if (!CameraCaptureStorage.isInsideCameraCaptureDir(context, file)) {
+            throw IOException("Camera capture file is outside app camera capture directory")
+        }
+        if (!file.isFile) {
+            throw IOException("Camera capture file is missing")
+        }
+        val length = file.length()
+        if (length <= 0L) {
+            throw IOException("Captured image is empty")
+        }
+        if (length > maxInputBytes) {
+            throw IOException("Captured image is larger than ${maxInputBytes / (1024 * 1024)} MB")
+        }
+        val rawBytes = file.readBytes()
+        if (rawBytes.isEmpty()) {
+            throw IOException("Captured image is empty")
+        }
+        decodeAndCompressImageBytes(
+            rawBytes = rawBytes,
+            displayName = file.name.ifBlank { "camera.jpg" },
+            detectedMime = "image/jpeg",
+        )
+    }
+
+    private fun decodeAndCompressImageBytes(
+        rawBytes: ByteArray,
+        displayName: String,
+        detectedMime: String,
+    ): EncodedPhotoAttachment {
         val boundsOpts = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -168,7 +210,7 @@ class AndroidPhotoAttachmentEncoder(
             "$displayName.$outExt"
         }
 
-        EncodedPhotoAttachment(
+        return EncodedPhotoAttachment(
             displayName = normalizedFilename,
             mime = outMime,
             ext = outExt,

@@ -616,6 +616,19 @@ class HermesGatewayRestClient(
         )
         .build()
 
+    internal fun buildSingleFileMultipartBody(
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+    ): RequestBody = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart(
+            name = "file",
+            filename = fileName.ifBlank { "attachment" },
+            body = bytes.toRequestBody(mimeType.toMediaTypeOrNull()),
+        )
+        .build()
+
     internal fun buildApiPath(
         pathSegments: List<String>,
         queryParams: List<Pair<String, String?>> = emptyList(),
@@ -793,6 +806,7 @@ class HermesGatewayRestClient(
 
     companion object {
         const val MAX_GENUI_STATE_BYTES: Int = 20 * 1024
+        const val MAX_CHAT_FILE_UPLOAD_BYTES: Long = 16L * 1024L * 1024L
         private val GENUI_BLOCK_ID_REGEX = Regex("^[0-9a-f]{8}$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_REQUEST_BODY: RequestBody = ByteArray(0).toRequestBody(null)

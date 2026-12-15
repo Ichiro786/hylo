@@ -36,7 +36,15 @@ import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewayNetworkError
+import us.snakepit.hylo.core.network.GatewayNetworkException
 import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.PendingServerRequest
+import us.snakepit.hylo.core.network.bulkDeleteSessions
+import us.snakepit.hylo.core.network.countEmptySessions
+import us.snakepit.hylo.core.network.deleteEmptySessions
+import us.snakepit.hylo.core.network.searchSessions
 import us.snakepit.hylo.core.network.sendRpc
 import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
 import us.snakepit.hylo.core.protocol.CanonicalCreateParams
@@ -47,12 +55,14 @@ import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayMethods
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
+import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionArchiveParams
 import us.snakepit.hylo.core.protocol.SessionArchiveResult
 import us.snakepit.hylo.core.protocol.SessionDeleteParams
 import us.snakepit.hylo.core.protocol.SessionDeleteResult
 import us.snakepit.hylo.core.protocol.SessionMutateParams
 import us.snakepit.hylo.core.protocol.SessionMutateResult
+import us.snakepit.hylo.core.protocol.SessionSearchHit
 import us.snakepit.hylo.core.protocol.SessionTitleParams
 import us.snakepit.hylo.core.protocol.SessionTitleResult
 import java.util.UUID
@@ -70,17 +80,60 @@ private data class LocalRosterTransientState(
     val nextCursor: String? = null,
     val isCreatingSession: Boolean = false,
     val statusNotice: String? = null,
+    val remoteSearchResults: List<SessionSummaryEntity> = emptyList(),
+    val remoteSearchSnippets: Map<String, String> = emptyMap(),
+    val isSearchingRemote: Boolean = false,
+    val isSelectionMode: Boolean = false,
+    val selectedSessionKeys: Set<String> = emptySet(),
+    val isBulkOperating: Boolean = false,
+    val emptySessionsCount: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
-class ChatsHubViewModel @Inject constructor(
+class ChatsHubViewModel private constructor(
     private val machineDao: MachineDao,
     private val agentProfileDao: AgentProfileDao,
     private val sessionSummaryDao: SessionSummaryDao,
     private val gatewaySessionEngine: GatewaySessionEngine,
     private val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+    private val restClient: HermesGatewayRestClient?,
+    @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        sessionSummaryDao: SessionSummaryDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+        restClient: HermesGatewayRestClient,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        sessionSummaryDao = sessionSummaryDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
+        restClient = restClient,
+        unusedConstructorTag = false,
+    )
+
+    internal constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        sessionSummaryDao: SessionSummaryDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        sessionSummaryDao = sessionSummaryDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
+        restClient = null,
+        unusedConstructorTag = true,
+    )
 
     private val transientState = MutableStateFlow(LocalRosterTransientState())
     private val primaryMachineFlow: StateFlow<MachineEntity?> = machineDao.observePrimaryMachine()
@@ -136,7 +189,8 @@ class ChatsHubViewModel @Inject constructor(
         profilesFlow,
         activeRosterFlow,
         transientState,
-    ) { primaryMachine, profiles, allActiveSessions, transient ->
+        gatewaySessionEngine.pendingServerRequests,
+    ) { primaryMachine, profiles, allActiveSessions, transient, pendingRequests ->
         val profileName = primaryMachine?.activeProfileName
             ?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
             ?: MachineEntity.DEFAULT_PROFILE_NAME
@@ -148,6 +202,9 @@ class ChatsHubViewModel @Inject constructor(
             activeProfile?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(profileName),
         )
 
+        val localByKey = allActiveSessions.associateBy {
+            chatsSessionCompositeKey(it.profileName, it.sessionId)
+        }
         val queryTrimmed = transient.searchQuery.trim()
         val categoryFiltered = allActiveSessions.filter { row ->
             val profileMatches = transient.showOtherProfiles || row.profileName == profileName
@@ -158,7 +215,7 @@ class ChatsHubViewModel @Inject constructor(
         val filtered = if (queryTrimmed.isEmpty()) {
             categoryFiltered
         } else {
-            categoryFiltered.filter { row ->
+            val localMatches = categoryFiltered.filter { row ->
                 row.title.contains(queryTrimmed, ignoreCase = true) ||
                     row.preview.contains(queryTrimmed, ignoreCase = true) ||
                     row.lastReply.contains(queryTrimmed, ignoreCase = true) ||
@@ -167,7 +224,42 @@ class ChatsHubViewModel @Inject constructor(
                     row.profileName.contains(queryTrimmed, ignoreCase = true) ||
                     row.sessionId.contains(queryTrimmed, ignoreCase = true)
             }
+            val remoteMatches = transient.remoteSearchResults.mapNotNull { hitRow ->
+                val key = chatsSessionCompositeKey(hitRow.profileName, hitRow.sessionId)
+                val merged = localByKey[key]?.let { existing ->
+                    hitRow.copy(
+                        isPinned = existing.isPinned,
+                        isArchived = existing.isArchived,
+                        gitBranch = hitRow.gitBranch ?: existing.gitBranch,
+                        cwd = hitRow.cwd ?: existing.cwd,
+                    )
+                } ?: hitRow
+                val profileMatches = transient.showOtherProfiles || merged.profileName == profileName
+                val cronAllowed = transient.showCronSessions || !SessionCategoryClassifier.isCron(merged)
+                val botAllowed = transient.showOtherProfiles || !SessionCategoryClassifier.isBot(merged)
+                val archiveMatches = merged.isArchived == transient.showArchivedSessions
+                if (profileMatches && cronAllowed && botAllowed && archiveMatches) merged else null
+            }
+            if (remoteMatches.isEmpty()) {
+                localMatches
+            } else {
+                val mergedByKey = LinkedHashMap<String, SessionSummaryEntity>()
+                for (row in remoteMatches) {
+                    mergedByKey[chatsSessionCompositeKey(row.profileName, row.sessionId)] = row
+                }
+                for (row in localMatches) {
+                    mergedByKey.putIfAbsent(chatsSessionCompositeKey(row.profileName, row.sessionId), row)
+                }
+                mergedByKey.values.toList()
+            }
         }
+
+        val attentionItems = buildAttentionItems(
+            machineId = primaryMachine?.machineId.orEmpty(),
+            fallbackProfile = profileName,
+            pendingRequests = pendingRequests,
+            sessions = allActiveSessions,
+        )
 
         ChatsHubUiState(
             machineId = primaryMachine?.machineId.orEmpty(),
@@ -188,6 +280,13 @@ class ChatsHubViewModel @Inject constructor(
             nextCursor = transient.nextCursor,
             isCreatingSession = transient.isCreatingSession,
             statusNotice = transient.statusNotice,
+            attentionItems = attentionItems,
+            searchSnippetsByKey = if (queryTrimmed.length >= 2) transient.remoteSearchSnippets else emptyMap(),
+            isSearchingRemote = transient.isSearchingRemote,
+            isSelectionMode = transient.isSelectionMode,
+            selectedSessionKeys = transient.selectedSessionKeys,
+            isBulkOperating = transient.isBulkOperating,
+            emptySessionsCount = transient.emptySessionsCount,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -230,6 +329,87 @@ class ChatsHubViewModel @Inject constructor(
                         query = req.query.takeIf { it.isNotBlank() },
                         siblingProfiles = siblingProfiles,
                     )
+                }
+            }
+        }
+
+        // Backend FTS5 + session-ID search when query is >= 2 chars (`W6`).
+        viewModelScope.launch {
+            combine(
+                primaryMachineFlow,
+                gatewaySessionEngine.connectionState.map { it is ConnectionStatus.Connected }.distinctUntilChanged(),
+                transientState
+                    .map { it.searchQuery.trim() }
+                    .distinctUntilChanged()
+                    .debounce { query -> if (query.length < 2) 0L else 250L },
+                transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
+            ) { machine, isConnected, query, showOtherProfiles ->
+                RemoteSearchTrigger(
+                    machine = machine,
+                    isConnected = isConnected,
+                    query = query,
+                    showOtherProfiles = showOtherProfiles,
+                )
+            }.collectLatest { trigger ->
+                val client = restClient
+                val machine = trigger.machine
+                if (client == null || machine == null || !trigger.isConnected || trigger.query.length < 2) {
+                    transientState.update {
+                        it.copy(
+                            remoteSearchResults = emptyList(),
+                            remoteSearchSnippets = emptyMap(),
+                            isSearchingRemote = false,
+                        )
+                    }
+                    return@collectLatest
+                }
+                transientState.update { it.copy(isSearchingRemote = true) }
+                try {
+                    val profileParam = if (trigger.showOtherProfiles) {
+                        null
+                    } else {
+                        machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                    }
+                    val resp = client.searchSessions(
+                        machine = machine,
+                        query = trigger.query,
+                        limit = 30,
+                        profile = profileParam,
+                    )
+                    val now = System.currentTimeMillis()
+                    val snippets = LinkedHashMap<String, String>()
+                    val mapped = resp.results.mapNotNull { hit ->
+                        val sid = hit.effectiveSessionId().trim()
+                        if (sid.isEmpty()) return@mapNotNull null
+                        val prof = hit.profile.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                        val key = chatsSessionCompositeKey(prof, sid)
+                        val cleanSnippet = hit.snippet?.let(::sanitizeSearchSnippet)?.takeIf { it.isNotBlank() }
+                        if (cleanSnippet != null) {
+                            snippets[key] = cleanSnippet
+                        }
+                        mapSearchHitToEntity(
+                            machineId = machine.machineId,
+                            hit = hit,
+                            fallbackEpochMs = now,
+                        )
+                    }
+                    transientState.update {
+                        it.copy(
+                            remoteSearchResults = mapped,
+                            remoteSearchSnippets = snippets,
+                            isSearchingRemote = false,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    transientState.update {
+                        it.copy(
+                            remoteSearchResults = emptyList(),
+                            remoteSearchSnippets = emptyMap(),
+                            isSearchingRemote = false,
+                        )
+                    }
                 }
             }
         }
@@ -343,11 +523,29 @@ class ChatsHubViewModel @Inject constructor(
     }
 
     fun onSearchQueryChanged(query: String) {
-        transientState.update { it.copy(searchQuery = query) }
+        transientState.update {
+            if (query.trim().length < 2) {
+                it.copy(
+                    searchQuery = query,
+                    remoteSearchResults = emptyList(),
+                    remoteSearchSnippets = emptyMap(),
+                    isSearchingRemote = false,
+                )
+            } else {
+                it.copy(searchQuery = query)
+            }
+        }
     }
 
     fun clearSearchQuery() {
-        transientState.update { it.copy(searchQuery = "") }
+        transientState.update {
+            it.copy(
+                searchQuery = "",
+                remoteSearchResults = emptyList(),
+                remoteSearchSnippets = emptyMap(),
+                isSearchingRemote = false,
+            )
+        }
     }
 
     fun toggleShowCronSessions() {
@@ -368,6 +566,259 @@ class ChatsHubViewModel @Inject constructor(
 
     fun dismissStatusNotice() {
         transientState.update { it.copy(statusNotice = null) }
+    }
+
+    fun enterSelectionMode(initialSession: SessionSummaryEntity) {
+        val key = chatsSessionCompositeKey(initialSession.profileName, initialSession.sessionId)
+        transientState.update {
+            it.copy(
+                isSelectionMode = true,
+                selectedSessionKeys = setOf(key),
+            )
+        }
+    }
+
+    fun toggleSessionSelected(session: SessionSummaryEntity) {
+        val key = chatsSessionCompositeKey(session.profileName, session.sessionId)
+        transientState.update { state ->
+            val updated = if (key in state.selectedSessionKeys) {
+                state.selectedSessionKeys - key
+            } else {
+                state.selectedSessionKeys + key
+            }
+            state.copy(selectedSessionKeys = updated)
+        }
+    }
+
+    fun selectAllVisibleSessions() {
+        val visibleKeys = uiState.value.sessions.mapTo(LinkedHashSet()) {
+            chatsSessionCompositeKey(it.profileName, it.sessionId)
+        }
+        transientState.update { it.copy(selectedSessionKeys = visibleKeys) }
+    }
+
+    fun exitSelectionMode() {
+        transientState.update {
+            it.copy(
+                isSelectionMode = false,
+                selectedSessionKeys = emptySet(),
+            )
+        }
+    }
+
+    fun bulkArchiveSelected(
+        archive: Boolean = true,
+        onSessionsClosed: (Set<String>) -> Unit = {},
+    ) {
+        val current = uiState.value
+        if (current.machineId.isBlank() || current.isBulkOperating) return
+        val selectedKeys = current.selectedSessionKeys
+        val targets = current.sessions.filter {
+            chatsSessionCompositeKey(it.profileName, it.sessionId) in selectedKeys
+        }
+        if (targets.isEmpty()) {
+            exitSelectionMode()
+            return
+        }
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isBulkOperating = true, statusNotice = null) }
+            val closedIds = LinkedHashSet<String>()
+            var hostSyncFailures = 0
+            for (session in targets) {
+                sessionSummaryDao.setArchived(
+                    machineId = session.machineId,
+                    profileName = session.profileName,
+                    sessionId = session.sessionId,
+                    isArchived = archive,
+                )
+                if (archive) {
+                    closedIds += session.sessionId
+                }
+                val synced = try {
+                    sendRosterMutationWithConflictRetry(
+                        machineId = session.machineId,
+                        profileName = session.profileName,
+                        sessionId = session.sessionId,
+                        operation = "archive",
+                        payload = JsonObject(mapOf("archived" to JsonPrimitive(archive))),
+                        includeGeneration = false,
+                    )
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    runCatching {
+                        gatewaySessionEngine.sendRpc<SessionArchiveParams, SessionArchiveResult>(
+                            machineId = session.machineId,
+                            method = GatewayMethods.SESSION_ARCHIVE,
+                            params = SessionArchiveParams(
+                                sessionId = session.sessionId,
+                                archived = archive,
+                                profile = session.profileName,
+                            ),
+                        )
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!synced) hostSyncFailures++
+            }
+            if (closedIds.isNotEmpty()) {
+                onSessionsClosed(closedIds)
+            }
+            val verb = if (archive) "Archived" else "Restored"
+            val notice = if (hostSyncFailures > 0) {
+                "$verb ${targets.size} chat(s); $hostSyncFailures host sync issue(s)"
+            } else {
+                "$verb ${targets.size} chat(s)"
+            }
+            transientState.update {
+                it.copy(
+                    isBulkOperating = false,
+                    isSelectionMode = false,
+                    selectedSessionKeys = emptySet(),
+                    statusNotice = notice,
+                )
+            }
+        }
+    }
+
+    fun bulkDeleteSelected(
+        onSessionsClosed: (Set<String>) -> Unit = {},
+    ) {
+        val current = uiState.value
+        val machine = primaryMachineFlow.value
+        val machineId = current.machineId.ifBlank { machine?.machineId.orEmpty() }
+        if (machineId.isBlank() || current.isBulkOperating) return
+        val selectedKeys = current.selectedSessionKeys
+        val targets = current.sessions.filter {
+            chatsSessionCompositeKey(it.profileName, it.sessionId) in selectedKeys
+        }
+        if (targets.isEmpty()) {
+            exitSelectionMode()
+            return
+        }
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isBulkOperating = true, statusNotice = null) }
+            val deletedIds = LinkedHashSet<String>()
+            val skippedActive = LinkedHashSet<String>()
+            var totalDeleted = 0
+            var hadErrors = false
+
+            val groupedByProfile = targets.groupBy { it.profileName }
+            for ((profile, profileTargets) in groupedByProfile) {
+                val ids = profileTargets.map { it.sessionId }.distinct()
+                val client = restClient
+                var fallbackToRpcIds: List<String> = emptyList()
+                if (client != null && machine != null) {
+                    val remainingFallbackIds = mutableListOf<String>()
+                    for (chunk in ids.chunked(500)) {
+                        try {
+                            val res = client.bulkDeleteSessions(
+                                machine = machine,
+                                ids = chunk,
+                                profile = profile,
+                            )
+                            val skippedSet = res.skippedActive.toSet()
+                            skippedActive += skippedSet
+                            val removedFromChunk = chunk.filterNot { it in skippedSet }
+                            deletedIds += removedFromChunk
+                            totalDeleted += res.deleted
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Throwable) {
+                            val httpErr = (err as? GatewayNetworkException)?.error as? GatewayNetworkError.HttpStatus
+                            if (httpErr?.statusCode == 404) {
+                                remainingFallbackIds += chunk
+                            } else {
+                                hadErrors = true
+                            }
+                        }
+                    }
+                    fallbackToRpcIds = remainingFallbackIds
+                } else {
+                    fallbackToRpcIds = ids
+                }
+
+                for (sid in fallbackToRpcIds) {
+                    when (deleteSingleSessionViaRpc(machineId, profile, sid)) {
+                        BulkSingleDeleteOutcome.Deleted -> {
+                            deletedIds += sid
+                            totalDeleted++
+                        }
+
+                        BulkSingleDeleteOutcome.SkippedActive -> skippedActive += sid
+                        BulkSingleDeleteOutcome.Failed -> hadErrors = true
+                    }
+                }
+
+                for (sid in deletedIds) {
+                    if (profileTargets.any { it.sessionId == sid }) {
+                        sessionSummaryDao.deleteSession(machineId, profile, sid)
+                        gatewaySessionEngine.removeSessionCursor(machineId, sid)
+                        genUiLivingBoardRegistry.clearSession(sid)
+                    }
+                }
+            }
+
+            if (deletedIds.isNotEmpty()) {
+                onSessionsClosed(deletedIds)
+            }
+            val notice = buildString {
+                append("Deleted $totalDeleted chat(s)")
+                if (skippedActive.isNotEmpty()) {
+                    append(" · ${skippedActive.size} active kept")
+                }
+                if (hadErrors && deletedIds.isEmpty()) {
+                    clear()
+                    append("Unable to delete selected chats while offline or busy")
+                }
+            }
+            transientState.update {
+                it.copy(
+                    isBulkOperating = false,
+                    isSelectionMode = false,
+                    selectedSessionKeys = emptySet(),
+                    statusNotice = notice,
+                )
+            }
+        }
+    }
+
+    fun pruneEmptySessions() {
+        val current = uiState.value
+        val machine = primaryMachineFlow.value ?: return
+        val client = restClient ?: return
+        if (current.isBulkOperating) return
+
+        viewModelScope.launch {
+            transientState.update { it.copy(isBulkOperating = true, statusNotice = null) }
+            try {
+                val res = client.deleteEmptySessions(machine, profile = current.activeProfileName)
+                transientState.update {
+                    it.copy(
+                        isBulkOperating = false,
+                        emptySessionsCount = 0,
+                        statusNotice = if (res.deleted > 0) {
+                            "Removed ${res.deleted} empty chat(s)"
+                        } else {
+                            "No empty chats to remove"
+                        },
+                    )
+                }
+                refreshRoster()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        isBulkOperating = false,
+                        statusNotice = err.message ?: "Unable to clean up empty chats",
+                    )
+                }
+            }
+        }
     }
 
     fun refreshRoster() {
@@ -726,6 +1177,65 @@ class ChatsHubViewModel @Inject constructor(
         }
     }
 
+    private enum class BulkSingleDeleteOutcome {
+        Deleted,
+        SkippedActive,
+        Failed,
+    }
+
+    private suspend fun deleteSingleSessionViaRpc(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+    ): BulkSingleDeleteOutcome = try {
+        sendRosterMutationWithConflictRetry(
+            machineId = machineId,
+            profileName = profileName,
+            sessionId = sessionId,
+            operation = "delete",
+            payload = JsonObject(emptyMap()),
+            includeGeneration = true,
+        )
+        BulkSingleDeleteOutcome.Deleted
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+        val reason = rpcEx.errorReason()
+        when {
+            rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND -> {
+                try {
+                    gatewaySessionEngine.sendRpc<SessionDeleteParams, SessionDeleteResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.SESSION_DELETE,
+                        params = SessionDeleteParams(
+                            sessionId = sessionId,
+                            profile = profileName,
+                        ),
+                    )
+                    BulkSingleDeleteOutcome.Deleted
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (legacyErr: Throwable) {
+                    val legacyRpc = legacyErr as? GatewaySessionEngine.GatewayRpcException
+                    val legacyReason = legacyRpc?.errorReason()
+                    if (legacyRpc?.rpcError?.code == 4023 ||
+                        legacyReason == "cannot delete an active session"
+                    ) {
+                        BulkSingleDeleteOutcome.SkippedActive
+                    } else {
+                        BulkSingleDeleteOutcome.Failed
+                    }
+                }
+            }
+
+            reason == "not_found" || rpcEx.rpcError.code == 4007 -> BulkSingleDeleteOutcome.Deleted
+            reason == "session_busy" || rpcEx.rpcError.code == 4023 -> BulkSingleDeleteOutcome.SkippedActive
+            else -> BulkSingleDeleteOutcome.Failed
+        }
+    } catch (_: Throwable) {
+        BulkSingleDeleteOutcome.Failed
+    }
+
     private suspend fun sendRosterMutationWithConflictRetry(
         machineId: String,
         profileName: String,
@@ -889,6 +1399,18 @@ class ChatsHubViewModel @Inject constructor(
                     isLoading = false,
                     nextCursor = primaryNextCursor,
                 )
+            }
+            if (query.isNullOrBlank()) {
+                val client = restClient
+                val machine = primaryMachineFlow.value
+                if (client != null && machine != null && machine.machineId == machineId) {
+                    val emptyCount = runCatching {
+                        client.countEmptySessions(machine, profile = profileName).count
+                    }.getOrNull()
+                    if (emptyCount != null) {
+                        transientState.update { it.copy(emptySessionsCount = emptyCount) }
+                    }
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1091,10 +1613,107 @@ class ChatsHubViewModel @Inject constructor(
     }
 }
 
+private val HTML_TAG_REGEX = Regex("<[^>]+>")
+private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
+
+private fun sanitizeSearchSnippet(raw: String): String =
+    HTML_TAG_REGEX.replace(raw, "")
+        .replace(MULTI_WHITESPACE_REGEX, " ")
+        .trim()
+        .take(160)
+
+private fun mapSearchHitToEntity(
+    machineId: String,
+    hit: SessionSearchHit,
+    fallbackEpochMs: Long,
+): SessionSummaryEntity {
+    val sid = hit.effectiveSessionId().trim()
+    val prof = hit.profile.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    val activeSec = hit.lastActive ?: hit.sessionStarted ?: hit.startedAt
+    val lastActiveMs = activeSec?.let { (it * 1_000.0).roundToLong() } ?: fallbackEpochMs
+    val preview = hit.preview?.takeIf { it.isNotBlank() }
+        ?: hit.snippet?.let(::sanitizeSearchSnippet).orEmpty()
+    return SessionSummaryEntity(
+        machineId = machineId,
+        profileName = prof,
+        sessionId = sid,
+        title = hit.title?.takeIf { it.isNotBlank() } ?: sid.take(12),
+        preview = preview,
+        lastReply = "",
+        model = hit.model.orEmpty(),
+        source = hit.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
+        gitBranch = null,
+        cwd = null,
+        messageCount = hit.messageCount,
+        isRunning = hit.isActive,
+        isPinned = false,
+        isArchived = hit.archived,
+        lastActiveAtEpochMs = lastActiveMs,
+        updatedAtEpochMs = fallbackEpochMs,
+    )
+}
+
+private fun buildAttentionItems(
+    machineId: String,
+    fallbackProfile: String,
+    pendingRequests: List<PendingServerRequest>,
+    sessions: List<SessionSummaryEntity>,
+): List<AttentionSessionItem> {
+    if (pendingRequests.isEmpty()) return emptyList()
+    val bySessionId = sessions.associateBy { it.sessionId }
+    return pendingRequests
+        .filter { req -> req.machineId.isBlank() || machineId.isBlank() || req.machineId == machineId }
+        .mapNotNull { req ->
+            val sid = req.sessionId.ifBlank { req.payload.sessionId }.trim()
+            if (sid.isEmpty()) return@mapNotNull null
+            val matched = bySessionId[sid]
+            val profile = matched?.profileName?.ifBlank { fallbackProfile } ?: fallbackProfile
+            val title = matched?.title?.ifBlank { null } ?: "Session ${sid.take(8)}"
+            val (badge, summary, highRisk) = when (val payload = req.payload) {
+                is ServerRequestPayload.Approval -> {
+                    val hr = payload.params.isHighRiskApproval()
+                    val cmd = payload.params.command.ifBlank { payload.params.description }
+                        .ifBlank { payload.params.path ?: payload.params.host ?: "Permission needed" }
+                    Triple(if (hr) "HIGH RISK" else "APPROVAL", cmd.take(96), hr)
+                }
+                is ServerRequestPayload.Clarify -> {
+                    val q = payload.params.questions.firstOrNull()?.question.orEmpty()
+                        .ifBlank { "Agent asked a question" }
+                    Triple("QUESTION", q.take(96), false)
+                }
+                is ServerRequestPayload.Sudo -> Triple("SUDO", "Sudo authentication requested", true)
+                is ServerRequestPayload.Secret -> Triple("SECRET", "Credential input requested", true)
+                is ServerRequestPayload.VaultCode,
+                is ServerRequestPayload.VaultUnlock,
+                is ServerRequestPayload.VaultSaveLogin,
+                -> Triple("VAULT", "Vault authentication requested", true)
+                is ServerRequestPayload.Unsupported -> Triple("ACTION", "Respond to ${req.method}", false)
+            }
+            AttentionSessionItem(
+                requestId = req.id,
+                machineId = req.machineId.ifBlank { machineId },
+                profileName = profile,
+                sessionId = sid,
+                title = title,
+                badgeLabel = badge,
+                summary = summary,
+                isHighRisk = highRisk,
+            )
+        }
+        .sortedByDescending { it.isHighRisk }
+}
+
 private data class RosterFetchRequest(
     val target: Pair<String, String>?,
     val isConnected: Boolean,
     val query: String,
     val showOtherProfiles: Boolean,
     val profileNames: List<String>,
+)
+
+private data class RemoteSearchTrigger(
+    val machine: MachineEntity?,
+    val isConnected: Boolean,
+    val query: String,
+    val showOtherProfiles: Boolean,
 )
