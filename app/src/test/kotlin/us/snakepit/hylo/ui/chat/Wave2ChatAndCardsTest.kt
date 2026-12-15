@@ -1645,6 +1645,11 @@ class Wave2ChatAndCardsTest {
             chatThreadVm.uiState.value.modelProviders.any { it.capabilities.isNotEmpty() }
         }
         composeTestRule.onNodeWithTag(ChatTestTags.CHAT_REASONING_SECTION).assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_REASONING_PICKER_BUTTON)
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
         composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}none").assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}high").performClick()
@@ -1663,7 +1668,8 @@ class Wave2ChatAndCardsTest {
             setCall["params"]!!.jsonObject["payload"]!!.jsonObject["effort"]!!.jsonPrimitive.content,
         )
 
-        // Reset via Default chip -> sends JSON null
+        // Reset via Default item in the spinner dropdown -> sends JSON null
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_REASONING_PICKER_BUTTON).performClick()
         composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default").performClick()
         awaitCondition("reasoning effort reset to default") {
             chatThreadVm.uiState.value.reasoningEffort.isEmpty()

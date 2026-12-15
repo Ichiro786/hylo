@@ -56,6 +56,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -575,46 +576,48 @@ private fun ChatsFilterChipRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FilterChip(
-            selected = showCronSessions,
-            onClick = onToggleCron,
-            label = {
-                Text(
-                    text = "Cron",
-                    style = MaterialTheme.typography.labelMediumEmphasized,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (showCronSessions) Icons.Rounded.Check else Icons.Rounded.Schedule,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
-            modifier = Modifier
-                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                .testTag(ChatTestTags.CHATS_FILTER_CRON),
+        val filterPillColors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        FilterChip(
-            selected = showOtherProfiles,
-            onClick = onToggleOtherProfiles,
-            label = {
-                Text(
-                    text = "Other profiles",
-                    style = MaterialTheme.typography.labelMediumEmphasized,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (showOtherProfiles) Icons.Rounded.Check else Icons.Rounded.Group,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
-            modifier = Modifier
-                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                .testTag(ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
-        )
+        listOf(
+            Triple("Cron", showCronSessions, Icons.Rounded.Schedule) to
+                (onToggleCron to ChatTestTags.CHATS_FILTER_CRON),
+            Triple("Other profiles", showOtherProfiles, Icons.Rounded.Group) to
+                (onToggleOtherProfiles to ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
+        ).forEach { (descriptor, actionAndTag) ->
+            val (label, selected, icon) = descriptor
+            val (onClick, tag) = actionAndTag
+            FilterChip(
+                selected = selected,
+                onClick = onClick,
+                shape = HyloShapeTokens.Full,
+                colors = filterPillColors,
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                ),
+                label = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (selected) Icons.Rounded.Check else icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                modifier = Modifier.testTag(tag),
+            )
+        }
     }
 }
 

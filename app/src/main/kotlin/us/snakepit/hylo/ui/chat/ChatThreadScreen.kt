@@ -2749,6 +2749,7 @@ private fun SessionModelPickerSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var reasoningMenuExpanded by remember { mutableStateOf(false) }
     val query = searchQuery.trim()
     val normalizedCurrentModel = currentModel.trim()
 
@@ -2808,73 +2809,229 @@ private fun SessionModelPickerSheet(
                 )
             }
 
-            Column(
+            val isAdjustable = availableReasoningEfforts != null && currentModelCapabilities?.reasoning != false
+            val normalizedCurrent = ReasoningEffortLadder.normalizeForDisplay(currentReasoningEffort)
+            val wireLabel = ReasoningEffortLadder.normalizeForDisplay(currentReasoningWire)
+            val isPinned = isAdjustable && normalizedCurrent.isNotEmpty()
+            val isWireClamped = isAdjustable &&
+                normalizedCurrent.isNotEmpty() &&
+                wireLabel.isNotEmpty() &&
+                normalizedCurrent != wireLabel
+            val reasoningChevronRotation by animateFloatAsState(
+                targetValue = if (reasoningMenuExpanded && isAdjustable) 180f else 0f,
+                animationSpec = HyloMotion.spatialDefault(),
+                label = "reasoning_picker_chevron",
+            )
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(ChatTestTags.CHAT_REASONING_SECTION),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    shape = HyloShapeTokens.Large,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(HyloShapeTokens.Large)
+                        .clickable(
+                            enabled = isAdjustable && !isSwitchingReasoning,
+                            role = Role.DropdownList,
+                            onClick = { reasoningMenuExpanded = true },
+                        )
+                        .defaultMinSize(minHeight = 56.dp)
+                        .testTag(ChatTestTags.CHAT_REASONING_PICKER_BUTTON),
                 ) {
-                    Text(
-                        text = "THINKING LEVEL",
-                        style = MaterialTheme.typography.labelSmallEmphasized,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val normalizedEffort = ReasoningEffortLadder.normalizeForDisplay(currentReasoningEffort)
-                    val wireLabel = ReasoningEffortLadder.normalizeForDisplay(currentReasoningWire)
-                    if (normalizedEffort.isNotEmpty() && wireLabel.isNotEmpty() && normalizedEffort != wireLabel) {
-                        Text(
-                            text = "Sends ${ReasoningEffortLadder.shortLabel(wireLabel)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                if (availableReasoningEfforts == null || currentModelCapabilities?.reasoning == false) {
-                    Text(
-                        text = "Adjustable thinking is unavailable for ${currentModel.substringAfterLast('/').ifBlank { "this model" }}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    val normalizedCurrent = ReasoningEffortLadder.normalizeForDisplay(currentReasoningEffort)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FilterChip(
-                            selected = normalizedCurrent.isEmpty(),
-                            enabled = !isSwitchingReasoning,
-                            onClick = { onSelectReasoningEffort(null) },
-                            label = {
-                                Text(
-                                    text = "Default",
-                                    style = MaterialTheme.typography.labelMediumEmphasized,
-                                )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isPinned) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
                             },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                .testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default"),
-                        )
-                        for (level in availableReasoningEfforts) {
-                            FilterChip(
-                                selected = normalizedCurrent == level,
-                                enabled = !isSwitchingReasoning,
-                                onClick = { onSelectReasoningEffort(level) },
-                                label = {
-                                    Text(
-                                        text = ReasoningEffortLadder.shortLabel(level),
+                            contentColor = if (isPinned) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Thinking level",
+                                style = MaterialTheme.typography.titleSmallEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    !isAdjustable -> "Unavailable for ${currentModel.substringAfterLast('/').ifBlank { "this model" }}"
+                                    isWireClamped -> "Sends ${ReasoningEffortLadder.shortLabel(wireLabel)}"
+                                    normalizedCurrent.isEmpty() -> "Uses @$profileName default"
+                                    else -> "Pinned for this chat"
+                                },
+                                style = if (isWireClamped) {
+                                    MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily)
+                                } else {
+                                    MaterialTheme.typography.bodySmall
+                                },
+                                color = if (isWireClamped) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Surface(
+                            shape = HyloShapeTokens.Full,
+                            color = if (isPinned) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (isPinned) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                when {
+                                    isSwitchingReasoning -> Text(
+                                        text = "Saving…",
                                         style = MaterialTheme.typography.labelMediumEmphasized,
                                     )
+                                    !isAdjustable -> Text(
+                                        text = "Unavailable",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    else -> {
+                                        Text(
+                                            text = ReasoningEffortLadder.shortLabel(normalizedCurrent),
+                                            style = MaterialTheme.typography.labelLargeEmphasized,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = "Select thinking level",
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .graphicsLayer { rotationZ = reasoningChevronRotation },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isAdjustable && availableReasoningEfforts != null) {
+                    DropdownMenu(
+                        expanded = reasoningMenuExpanded,
+                        onDismissRequest = { reasoningMenuExpanded = false },
+                        shape = HyloShapeTokens.Large,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Default",
+                                    style = if (normalizedCurrent.isEmpty()) {
+                                        MaterialTheme.typography.titleSmallEmphasized
+                                    } else {
+                                        MaterialTheme.typography.bodyLarge
+                                    },
+                                    color = if (normalizedCurrent.isEmpty()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            },
+                            trailingIcon = if (normalizedCurrent.isEmpty()) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                reasoningMenuExpanded = false
+                                onSelectReasoningEffort(null)
+                            },
+                            modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default"),
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                        for (level in availableReasoningEfforts) {
+                            val selected = normalizedCurrent == level
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = ReasoningEffortLadder.shortLabel(level),
+                                        style = if (selected) {
+                                            MaterialTheme.typography.titleSmallEmphasized
+                                        } else {
+                                            MaterialTheme.typography.bodyLarge
+                                        },
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
                                 },
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                    .testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}$level"),
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    reasoningMenuExpanded = false
+                                    onSelectReasoningEffort(level)
+                                },
+                                modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}$level"),
                             )
                         }
                     }

@@ -47,6 +47,7 @@ object ChatTestTags {
     const val CHAT_MODEL_PICKER_SEARCH = "chat_model_picker_search"
     const val CHAT_MODEL_OPTION_PREFIX = "chat_model_option_"
     const val CHAT_REASONING_SECTION = "chat_reasoning_section"
+    const val CHAT_REASONING_PICKER_BUTTON = "chat_reasoning_picker_button"
     const val CHAT_REASONING_CHIP_PREFIX = "chat_reasoning_chip_"
     const val CHAT_CONTEXT_BREAKDOWN_SHEET = "chat_context_breakdown_sheet"
     const val CHAT_COMPACT_BUTTON = "chat_compact_button"
