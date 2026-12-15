@@ -132,7 +132,7 @@ class ChatsHubViewModel @Inject constructor(
         val categoryFiltered = allActiveSessions.filter { row ->
             val profileMatches = transient.showOtherProfiles || row.profileName == profileName
             val cronAllowed = transient.showCronSessions || !SessionCategoryClassifier.isCron(row)
-            val botAllowed = transient.showBotSessions || !SessionCategoryClassifier.isBot(row)
+            val botAllowed = transient.showOtherProfiles || !SessionCategoryClassifier.isBot(row)
             profileMatches && cronAllowed && botAllowed
         }
         val filtered = if (queryTrimmed.isEmpty()) {

@@ -1420,17 +1420,13 @@ class Wave2ChatAndCardsTest {
             chatsHubVm.uiState.value.sessions.any { it.sessionId == "local-cron-99" }
         }
         assertTrue(chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-discord-bot-1" })
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_BOTS).assertDoesNotExist()
 
-        // Enable Bots filter -> discord bot thread appears
-        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_BOTS).performClick()
-        awaitCondition("bot session visible after enabling Bots filter") {
-            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-discord-bot-1" }
-        }
-
-        // Enable Other profiles filter -> sibling researcher session fetched and displayed
+        // Enable Other profiles filter -> reveals sibling-profile and bot sessions together
         composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_OTHER_PROFILES).performClick()
-        awaitCondition("other-profile session visible after enabling Other profiles filter") {
-            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-researcher-1" }
+        awaitCondition("other-profile and bot sessions visible after enabling Other profiles filter") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-researcher-1" } &&
+                chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-discord-bot-1" }
         }
     }
 

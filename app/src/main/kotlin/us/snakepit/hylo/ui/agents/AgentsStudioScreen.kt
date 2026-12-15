@@ -389,46 +389,91 @@ private fun AgentsProfilesPane(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        val cardButtonBorder = BorderStroke(
+                            width = 1.dp,
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.28f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        )
+                        val cardButtonContentColor = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         ) {
-                            TextButton(
+                            OutlinedButton(
                                 onClick = { onOpenSoulEditor(profile) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                shape = HyloShapeTokens.Full,
+                                border = cardButtonBorder,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = cardButtonContentColor,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                             ) {
                                 Text("SOUL", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
-                            TextButton(
+                            OutlinedButton(
                                 onClick = { identityEditTarget = profile },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                shape = HyloShapeTokens.Full,
+                                border = cardButtonBorder,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = cardButtonContentColor,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                             ) {
                                 Text("Style", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
-                            TextButton(
+                            OutlinedButton(
                                 onClick = { renameTarget = profile },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.testTag(
-                                    if (isActive) AgentsStudioTestTags.AGENT_RENAME_BUTTON else "rename_${profile.profileName}",
+                                shape = HyloShapeTokens.Full,
+                                border = cardButtonBorder,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = cardButtonContentColor,
                                 ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag(
+                                        if (isActive) AgentsStudioTestTags.AGENT_RENAME_BUTTON else "rename_${profile.profileName}",
+                                    ),
                             ) {
                                 Text("Rename", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
-                            TextButton(
+                            OutlinedButton(
                                 onClick = { onOpenBotChat(profile) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                shape = HyloShapeTokens.Full,
+                                border = cardButtonBorder,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = cardButtonContentColor,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                             ) {
                                 Text("Bot Chat", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
                             if (profile.profileName != MachineEntity.DEFAULT_PROFILE_NAME) {
-                                TextButton(
+                                OutlinedButton(
                                     onClick = { deleteTarget = profile },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    colors = ButtonDefaults.textButtonColors(
+                                    shape = HyloShapeTokens.Full,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.error,
                                     ),
-                                    modifier = Modifier.testTag("delete_${profile.profileName}"),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("delete_${profile.profileName}"),
                                 ) {
                                     Text("Delete", style = MaterialTheme.typography.labelMediumEmphasized)
                                 }
@@ -644,6 +689,10 @@ private fun ActiveAgentHeroCard(
                 }
             }
 
+            val heroSecondaryBorder = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.35f),
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -668,6 +717,7 @@ private fun ActiveAgentHeroCard(
                     onClick = onOpenSoul,
                     enabled = !isBusy,
                     shape = HyloShapeTokens.Full,
+                    border = heroSecondaryBorder,
                     modifier = Modifier
                         .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                         .testTag(AgentsStudioTestTags.AGENT_SOUL_BUTTON),
@@ -681,6 +731,7 @@ private fun ActiveAgentHeroCard(
                     onClick = onCustomizeIdentity,
                     enabled = !isBusy,
                     shape = HyloShapeTokens.Full,
+                    border = heroSecondaryBorder,
                     modifier = Modifier
                         .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                         .testTag(AgentsStudioTestTags.AGENT_IDENTITY_BUTTON),
@@ -694,6 +745,10 @@ private fun ActiveAgentHeroCard(
                     onClick = onExport,
                     enabled = !isBusy,
                     shape = HyloShapeTokens.Full,
+                    border = heroSecondaryBorder,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
                     modifier = Modifier
                         .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                         .testTag(AgentsStudioTestTags.AGENT_EXPORT_BUTTON),

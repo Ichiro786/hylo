@@ -173,10 +173,8 @@ fun ChatsHubScreen(
 
                 ChatsFilterChipRow(
                     showCronSessions = uiState.showCronSessions,
-                    showBotSessions = uiState.showBotSessions,
                     showOtherProfiles = uiState.showOtherProfiles,
                     onToggleCron = onToggleShowCronSessions,
-                    onToggleBots = onToggleShowBotSessions,
                     onToggleOtherProfiles = onToggleShowOtherProfiles,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
@@ -510,10 +508,8 @@ private fun ChatsSearchPill(
 @Composable
 private fun ChatsFilterChipRow(
     showCronSessions: Boolean,
-    showBotSessions: Boolean,
     showOtherProfiles: Boolean,
     onToggleCron: () -> Unit,
-    onToggleBots: () -> Unit,
     onToggleOtherProfiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -544,26 +540,6 @@ private fun ChatsFilterChipRow(
             modifier = Modifier
                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                 .testTag(ChatTestTags.CHATS_FILTER_CRON),
-        )
-        FilterChip(
-            selected = showBotSessions,
-            onClick = onToggleBots,
-            label = {
-                Text(
-                    text = "Bots",
-                    style = MaterialTheme.typography.labelMediumEmphasized,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (showBotSessions) Icons.Rounded.Check else Icons.Rounded.SmartToy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
-            modifier = Modifier
-                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                .testTag(ChatTestTags.CHATS_FILTER_BOTS),
         )
         FilterChip(
             selected = showOtherProfiles,
