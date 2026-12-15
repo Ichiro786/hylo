@@ -2,6 +2,22 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.2.0] - 2026-12-15
+
+### Added
+- **Attention-First Chats Hub & Session Hygiene**:
+  - Added a **"Needs Attention"** tonal banner (`CHATS_ATTENTION_STRIP`) above Pinned threads whenever any session across any profile has an open `approval`, `clarify`, `sudo`, `secret`, or `vault.*` prompt, jumping straight into that thread on tap.
+  - Upgraded Chats Hub search to query `GET /api/sessions/search` (debounced FTS5 content & session-ID matches with inline match snippets) with automatic offline Room fallback.
+  - Added a **"Clean up N empty"** hygiene sweep (`GET/DELETE /api/sessions/empty`) and multi-select batch **Archive** / **Delete** (`POST /api/sessions/bulk-delete` with per-session RPC fallback on legacy gateways).
+- **Actionable System Notifications & Cron Alerts**:
+  - Low-risk command `Approval` notifications now expose **`Approve once`** and **`Deny`** actions handled via `HyloNotificationActionReceiver` and authenticated with `EXTRA_INTERNAL_TOKEN`; high-risk approvals, `Always`, `Sudo`, `Secret`, and `Vault*` prompts remain strictly tap-to-open.
+  - Single-question non-multi-select `Clarify` notifications and background reply completion notifications now support Android **`RemoteInput`** inline replies.
+  - Added the toggleable **Cron & Background Results** channel (`CHANNEL_CRON_BACKGROUND`) and **Cron & background alerts** toggle in **Host > Config > App Settings** for `cron.changed`, `background.complete`, and backgrounded `message.complete` alerts.
+- **Full Attachments & Authenticated Remote Media**:
+  - Tapping the composer attach button now opens an M3E `HyloBottomSheet` with **Take photo** (`TakePicture` via `FileProvider` confined to `cacheDir/camera_captures/`), **Photo library** (`PickMultipleVisualMedia`), and **Files & PDFs** (`OpenMultipleDocuments` up to 16 MiB via `POST /api/chat/file-upload` + `file.attach` + `@file:` prefix).
+  - Added `Modifier.contentReceiver` clipboard image paste support on the composer input and document/PDF pills with formatted byte sizes.
+  - Added an authenticated gateway `/api/media` & `/api/media/proxy` image loader (`AuthenticatedGatewayMediaLoader`, completely separate from `LocalLinkPreviewImageLoader` / `PublicOnlyDns`) rendering inline Markdown images, standalone `MEDIA:<path>` lines, and prompt image thumbnails with a pinch-zoom lightbox and Android Share action.
+
 ## [1.1.0] - 2026-12-15
 
 ### Added
