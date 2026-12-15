@@ -22,6 +22,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -124,6 +125,16 @@ fun AppearanceControlsSection(
         ThemeMode.DARK to "Dark",
     )
 
+    val scheme = MaterialTheme.colorScheme
+    val toggleButtonColors = ToggleButtonDefaults.colors(
+        containerColor = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        disabledContainerColor = scheme.onSurface.copy(alpha = 0.1f),
+        disabledContentColor = scheme.onSurfaceVariant.copy(alpha = 0.38f),
+        checkedContainerColor = scheme.primary,
+        checkedContentColor = scheme.onPrimary,
+    )
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -154,6 +165,7 @@ fun AppearanceControlsSection(
                                 onPaletteSourceChange(source)
                             },
                             shapes = shapes,
+                            colors = toggleButtonColors,
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
@@ -204,6 +216,7 @@ fun AppearanceControlsSection(
                                 onThemeModeChange(mode)
                             },
                             shapes = shapes,
+                            colors = toggleButtonColors,
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)

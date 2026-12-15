@@ -86,6 +86,11 @@ fun HostControlScreen(
                 } else {
                     MaterialTheme.colorScheme.tertiaryContainer
                 },
+                contentColor = if (isError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                },
             ) {
                 Row(
                     modifier = Modifier

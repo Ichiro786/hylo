@@ -191,7 +191,11 @@ private fun GroupRoomsRoster(
                     if (uiState.isLoadingRooms) {
                         HyloLoadingIndicator(modifier = Modifier.size(20.dp), contentDescription = "Refreshing rooms")
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh rooms")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh rooms",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }
@@ -247,6 +251,7 @@ private fun GroupRoomsRoster(
                     shapes = ListItemDefaults.segmentedShapes(index = index, count = uiState.rooms.size),
                     colors = ListItemDefaults.segmentedColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -343,7 +348,11 @@ private fun ActiveGroupRoomConversation(
                     )
                     .testTag(AgentsStudioTestTags.ROOM_BACK_BUTTON),
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to rooms")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to rooms",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
             }
 
             Column(
@@ -355,6 +364,7 @@ private fun ActiveGroupRoomConversation(
                 Text(
                     text = room.name.ifBlank { room.roomId },
                     style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -397,7 +407,11 @@ private fun ActiveGroupRoomConversation(
                         )
                         .testTag(AgentsStudioTestTags.ROOM_MEMBERS_BUTTON),
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Room members and routing")
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Room members and routing",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         }
@@ -688,6 +702,7 @@ private fun RoomEventCard(
                     Text(
                         text = senderLabel,
                         style = MaterialTheme.typography.labelLargeEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 SelectionContainer {

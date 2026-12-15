@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -821,5 +822,24 @@ class Wave5SystemIntegrationTest {
         assertNotNull(replyNotif)
         assertEquals(1, NotificationCompat.getActionCount(replyNotif))
         assertEquals("Reply", NotificationCompat.getAction(replyNotif, 0)?.title?.toString())
+    }
+
+    @Test
+    fun batteryOptimizationIntentBuilder_targetsDirectRequestOrSystemSettingsList() {
+        val requestIntent = HyloLiveUpdateManager.buildBatteryOptimizationSettingsIntent(
+            context = context,
+            isAlreadyIgnoring = false,
+        )
+        assertEquals(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, requestIntent.action)
+        assertEquals("package:${context.packageName}", requestIntent.data?.toString())
+        assertTrue((requestIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+
+        val listIntent = HyloLiveUpdateManager.buildBatteryOptimizationSettingsIntent(
+            context = context,
+            isAlreadyIgnoring = true,
+        )
+        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, listIntent.action)
+        assertNull(listIntent.data)
+        assertTrue((listIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
     }
 }

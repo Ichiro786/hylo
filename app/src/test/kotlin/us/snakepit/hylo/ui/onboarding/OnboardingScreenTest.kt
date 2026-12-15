@@ -2,6 +2,7 @@ package us.snakepit.hylo.ui.onboarding
 
 import android.content.Context
 import android.os.Looper
+import android.os.PowerManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -782,5 +783,49 @@ class OnboardingScreenTest {
 
         composeTestRule.onNodeWithText("Reconnect gateway").assertIsDisplayed()
         composeTestRule.onNodeWithText("Atelier Switchboard", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun batteryOptimizationCard_showsStrongRecommendationAndUpdatesOnResume() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        Shadows.shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+
+        val viewModel = buildViewModel()
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                OnboardingScreen(
+                    viewModel = viewModel,
+                    onOnboardingComplete = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag(OnboardingTestTags.BATTERY_OPTIMIZATION_CARD)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Strongly recommended").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag(OnboardingTestTags.BATTERY_OPTIMIZATION_BUTTON)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        // Simulate returning from system battery settings with unrestricted usage enabled
+        Shadows.shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag(OnboardingTestTags.BATTERY_OPTIMIZATION_CARD)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Battery optimization disabled").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(OnboardingTestTags.BATTERY_OPTIMIZATION_BUTTON).assertDoesNotExist()
     }
 }

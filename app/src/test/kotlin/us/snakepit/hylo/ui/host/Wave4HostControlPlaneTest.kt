@@ -2,11 +2,15 @@ package us.snakepit.hylo.ui.host
 
 import android.content.Context
 import android.os.Looper
+import android.os.PowerManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -15,6 +19,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -513,6 +518,71 @@ class Wave4HostControlPlaneTest {
         composeTestRule.onNodeWithText("Paired Hosts").assertIsDisplayed()
         composeTestRule.onNodeWithText("Host Diagnostics").assertIsDisplayed()
         composeTestRule.onNodeWithText("Add Host").assertIsDisplayed()
+    }
+
+    @Test
+    fun hostConfig_showsBatteryOptimizationStatusAndDarkModeLightInk() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        Shadows.shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+        var capturedDarkContentColor = Color.Unspecified
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(darkTheme = true, animatePaletteTransition = false) {
+                capturedDarkContentColor = LocalContentColor.current
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        assertTrue(
+            "Expected light root ink in dark Host screen, got $capturedDarkContentColor",
+            capturedDarkContentColor.luminance() > 0.5f,
+        )
+
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.CONFIG.name}").performClick()
+        waitUntil { viewModel.uiState.value.configSchemaFields.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_BATTERY_OPTIMIZATION_ROW).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Strongly recommended: disable", substring = true).assertIsDisplayed()
+
+        // Searchable by "battery"
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextInput("battery")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_BATTERY_OPTIMIZATION_ROW).assertIsDisplayed()
+
+        // Drill into Android 16 System screen (resets query) and verify Background Reliability section
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextReplacement("")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("BACKGROUND RELIABILITY").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_SYSTEM_BATTERY_OPTIMIZATION_ROW).assertIsDisplayed()
+
+        // Simulate user granting unrestricted battery optimization and returning (ON_RESUME)
+        Shadows.shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Unrestricted", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Unrestricted", substring = true).assertIsDisplayed()
     }
 
     private fun createHostDispatcher(): Dispatcher = object : Dispatcher() {

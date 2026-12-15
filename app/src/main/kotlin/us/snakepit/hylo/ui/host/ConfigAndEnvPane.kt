@@ -51,6 +51,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -241,9 +243,25 @@ private fun SchemaConfigSubPane(
     var editingDotKey by remember { mutableStateOf<String?>(null) }
 
     val haptics = rememberHyloHaptics()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val calmerMotion = LocalHyloCalmerMotion.current
     val trimmedQuery = searchQuery.trim()
     val activeCategory = uiState.selectedConfigCategory?.takeIf { trimmedQuery.isBlank() }
+
+    var batteryOptimizationIgnored by remember(context) {
+        mutableStateOf(HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryOptimizationIgnored =
+                    HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var categoryBackProgress by remember { mutableFloatStateOf(0f) }
     var categoryBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
@@ -344,8 +362,20 @@ private fun SchemaConfigSubPane(
             )
     }
 
+    val matchesAppBatteryOptimization = remember(trimmedQuery) {
+        trimmedQuery.isNotBlank() &&
+            "App settings Battery optimization Unrestricted background Doze keep alive live connection recommended".contains(
+                trimmedQuery,
+                ignoreCase = true,
+            )
+    }
+
     val matchesAnyAppSetting =
-        matchesAppAppearance || matchesAppAndroid16 || matchesAppLinkPreviews || matchesAppCronNotifications
+        matchesAppAppearance ||
+            matchesAppAndroid16 ||
+            matchesAppLinkPreviews ||
+            matchesAppCronNotifications ||
+            matchesAppBatteryOptimization
 
     val spatialSpec = HyloMotion.spatialDefault<IntOffset>()
     val fadeSpec = HyloMotion.effectsFast<Float>()
@@ -400,6 +430,7 @@ private fun SchemaConfigSubPane(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -423,6 +454,7 @@ private fun SchemaConfigSubPane(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back to settings categories",
+                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                     HyloCategoryIconBadge(
@@ -439,6 +471,7 @@ private fun SchemaConfigSubPane(
                         Text(
                             text = humanizeConfigCategory(animatedCategory),
                             style = MaterialTheme.typography.titleLargeEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -641,10 +674,15 @@ private fun SchemaConfigSubPane(
                             showAndroid16 = matchesAppAndroid16,
                             showLinkPreviews = matchesAppLinkPreviews,
                             showCronNotifications = matchesAppCronNotifications,
+                            showBatteryOptimization = matchesAppBatteryOptimization,
+                            batteryOptimizationIgnored = batteryOptimizationIgnored,
                             onOpenAppearanceSheet = onOpenAppearanceSheet,
                             onOpenAndroid16System = {
                                 searchQuery = ""
                                 viewModel.selectConfigCategory(APP_ANDROID16_CATEGORY_KEY)
+                            },
+                            onOpenBatteryOptimizationSettings = {
+                                HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
                             },
                             linkPreviewsEnabled = linkPreviewsEnabled,
                             onLinkPreviewsChange = onLinkPreviewsChange,
@@ -717,9 +755,14 @@ private fun SchemaConfigSubPane(
                         showAndroid16 = true,
                         showLinkPreviews = true,
                         showCronNotifications = true,
+                        showBatteryOptimization = true,
+                        batteryOptimizationIgnored = batteryOptimizationIgnored,
                         onOpenAppearanceSheet = onOpenAppearanceSheet,
                         onOpenAndroid16System = {
                             viewModel.selectConfigCategory(APP_ANDROID16_CATEGORY_KEY)
+                        },
+                        onOpenBatteryOptimizationSettings = {
+                            HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
                         },
                         linkPreviewsEnabled = linkPreviewsEnabled,
                         onLinkPreviewsChange = onLinkPreviewsChange,
@@ -813,8 +856,11 @@ private fun AppSettingsGroup(
     showAndroid16: Boolean,
     showLinkPreviews: Boolean,
     showCronNotifications: Boolean,
+    showBatteryOptimization: Boolean,
+    batteryOptimizationIgnored: Boolean,
     onOpenAppearanceSheet: () -> Unit,
     onOpenAndroid16System: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
     linkPreviewsEnabled: Boolean,
     onLinkPreviewsChange: (Boolean) -> Unit,
     cronNotificationsEnabled: Boolean,
@@ -856,6 +902,18 @@ private fun AppSettingsGroup(
                             onOpenAndroid16System()
                         },
                         modifier = Modifier.testTag(HostControlTestTags.APP_ANDROID16_ROW),
+                    )
+                }
+            }
+            if (showBatteryOptimization) {
+                HyloSegmentedCardItem {
+                    BatteryOptimizationSettingsRow(
+                        batteryOptimizationIgnored = batteryOptimizationIgnored,
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onOpenBatteryOptimizationSettings()
+                        },
+                        modifier = Modifier.testTag(HostControlTestTags.APP_BATTERY_OPTIMIZATION_ROW),
                     )
                 }
             }
@@ -958,10 +1016,15 @@ private fun Android16SystemSubScreen(
     var notificationsGranted by remember {
         mutableStateOf(HyloLiveUpdateManager.canPostNotifications(context))
     }
+    var batteryOptimizationIgnored by remember(context) {
+        mutableStateOf(HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context))
+    }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsGranted = HyloLiveUpdateManager.canPostNotifications(context)
+                batteryOptimizationIgnored =
+                    HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -992,6 +1055,7 @@ private fun Android16SystemSubScreen(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -1012,6 +1076,7 @@ private fun Android16SystemSubScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back to settings categories",
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 HyloCategoryIconBadge(
@@ -1028,6 +1093,7 @@ private fun Android16SystemSubScreen(
                     Text(
                         text = "Android 16 System",
                         style = MaterialTheme.typography.titleLargeEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1106,6 +1172,29 @@ private fun Android16SystemSubScreen(
                 }
             }
 
+            item(key = "android16_reliability") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "BACKGROUND RELIABILITY",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    HyloSegmentedCardGroup {
+                        HyloSegmentedCardItem {
+                            BatteryOptimizationSettingsRow(
+                                batteryOptimizationIgnored = batteryOptimizationIgnored,
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
+                                },
+                                modifier = Modifier.testTag(HostControlTestTags.APP_SYSTEM_BATTERY_OPTIMIZATION_ROW),
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "android16_widgets") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -1133,6 +1222,40 @@ private fun Android16SystemSubScreen(
             }
         }
     }
+}
+
+@Composable
+private fun BatteryOptimizationSettingsRow(
+    batteryOptimizationIgnored: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AppSettingsNavigationRow(
+        categoryKey = if (batteryOptimizationIgnored) "updates" else "security",
+        icon = if (batteryOptimizationIgnored) {
+            Icons.Rounded.BatteryChargingFull
+        } else {
+            Icons.Rounded.BatteryAlert
+        },
+        title = "Battery optimization",
+        subtitle = if (batteryOptimizationIgnored) {
+            "Unrestricted — recommended for reliable live gateway sessions"
+        } else {
+            "Strongly recommended: disable so live turns and alerts stay reliable"
+        },
+        onClick = onClick,
+        trailingIcon = if (batteryOptimizationIgnored) {
+            Icons.Rounded.Check
+        } else {
+            Icons.AutoMirrored.Filled.KeyboardArrowRight
+        },
+        trailingTint = if (batteryOptimizationIgnored) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1220,6 +1343,7 @@ private fun CategoryMenuRow(
             Text(
                 text = humanizeConfigCategory(category),
                 style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1294,6 +1418,7 @@ private fun SettingFieldRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1995,6 +2120,7 @@ private fun EnvSecretsSubPane(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -2007,7 +2133,11 @@ private fun EnvSecretsSubPane(
                 ) {
                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Protected .env Vault", style = MaterialTheme.typography.titleSmallEmphasized)
+                        Text(
+                            text = "Protected .env Vault",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
                         Text(
                             text = "Screen capture is blocked (FLAG_SECURE) while editing secrets.",
                             style = MaterialTheme.typography.bodySmall,
@@ -2070,6 +2200,11 @@ private fun EnvSecretsSubPane(
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (entry.isSet) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         ) {
                             Text(

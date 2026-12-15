@@ -185,6 +185,7 @@ private fun SkillsHubSubPane(
                 Text(
                     text = "Skills Hub · Featured",
                     style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -276,7 +277,11 @@ private fun SkillsHubSubPane(
                         if (uiState.isLoadingSkills) {
                             HyloLoadingIndicator(modifier = Modifier.size(20.dp))
                         } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh skills")
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh skills",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
@@ -289,6 +294,7 @@ private fun SkillsHubSubPane(
                 Text(
                     text = "Hub Search Results (${uiState.skillHubSearchResults.size})",
                     style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -345,6 +351,7 @@ private fun SkillsHubSubPane(
             Text(
                 text = "Installed Skills (${uiState.installedSkills.size})",
                 style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
@@ -494,7 +501,11 @@ private fun InstalledSkillRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(skill.name, style = MaterialTheme.typography.titleSmallEmphasized)
+                    Text(
+                        text = skill.name,
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Text(
                         text = "${skill.provenance}${skill.category?.let { " · $it" }.orEmpty()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
@@ -673,12 +684,17 @@ private fun ToolsetsSubPane(
                 Text(
                     text = "Toolsets (${uiState.toolsets.size})",
                     style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 IconButton(onClick = viewModel::refreshToolsets) {
                     if (uiState.isLoadingToolsets) {
                         HyloLoadingIndicator(modifier = Modifier.size(20.dp))
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh toolsets")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh toolsets",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }
@@ -783,12 +799,17 @@ private fun PluginsSubPane(
                 Text(
                     text = "Plugins (${uiState.plugins.size})",
                     style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 IconButton(onClick = viewModel::refreshPlugins) {
                     if (uiState.isLoadingPlugins) {
                         HyloLoadingIndicator(modifier = Modifier.size(20.dp))
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh plugins")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh plugins",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }

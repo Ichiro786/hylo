@@ -50,7 +50,9 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -113,6 +116,7 @@ fun HyloSegmentedCardGroup(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(outerRadius),
         color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = MaterialTheme.colorScheme.amoledHairline(),
     ) {
         Column(
@@ -127,6 +131,7 @@ fun HyloSegmentedCardGroup(
 fun HyloSegmentedCardItem(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    contentColor: Color = contentColorFor(containerColor).takeOrElse { MaterialTheme.colorScheme.onSurface },
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
@@ -137,6 +142,7 @@ fun HyloSegmentedCardItem(
             enabled = enabled,
             shape = HyloShapeTokens.ExtraSmall,
             color = containerColor,
+            contentColor = contentColor,
             modifier = modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -145,6 +151,7 @@ fun HyloSegmentedCardItem(
         Surface(
             shape = HyloShapeTokens.ExtraSmall,
             color = containerColor,
+            contentColor = contentColor,
             modifier = modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -164,6 +171,7 @@ fun HyloGroupedRowContainer(
     outerRadius: Dp = 24.dp,
     innerRadius: Dp = 4.dp,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    contentColor: Color = contentColorFor(containerColor).takeOrElse { MaterialTheme.colorScheme.onSurface },
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
@@ -181,6 +189,7 @@ fun HyloGroupedRowContainer(
             enabled = enabled,
             shape = shape,
             color = containerColor,
+            contentColor = contentColor,
             border = border,
             modifier = modifier.fillMaxWidth(),
         ) {
@@ -190,6 +199,7 @@ fun HyloGroupedRowContainer(
         Surface(
             shape = shape,
             color = containerColor,
+            contentColor = contentColor,
             border = border,
             modifier = modifier.fillMaxWidth(),
         ) {
@@ -321,11 +331,21 @@ fun <T> HyloConnectedButtonGroup(
 ) {
     if (items.isEmpty()) return
     val haptics = rememberHyloHaptics()
+    val scheme = MaterialTheme.colorScheme
+    val buttonColors = ToggleButtonDefaults.colors(
+        containerColor = scheme.surfaceContainer,
+        contentColor = scheme.onSurface,
+        disabledContainerColor = scheme.onSurface.copy(alpha = 0.1f),
+        disabledContentColor = scheme.onSurfaceVariant.copy(alpha = 0.38f),
+        checkedContainerColor = scheme.primary,
+        checkedContentColor = scheme.onPrimary,
+    )
 
     Surface(
         shape = HyloShapeTokens.LargeIncreased,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = MaterialTheme.colorScheme.amoledHairline(),
+        color = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
+        border = scheme.amoledHairline(),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -372,6 +392,7 @@ fun <T> HyloConnectedButtonGroup(
                             haptics(HyloHapticEvent.TICK)
                             onSelect(item)
                         },
+                        colors = buttonColors,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = buttonModifier,
                         content = buttonContent,
@@ -389,6 +410,7 @@ fun <T> HyloConnectedButtonGroup(
                             onSelect(item)
                         },
                         shapes = shapes,
+                        colors = buttonColors,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = buttonModifier,
                         content = buttonContent,
@@ -468,6 +490,7 @@ fun HyloSegmentedDropdownMenu(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = if (isDarkSurface) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
             shadowElevation = 6.dp,
         ) {
@@ -519,6 +542,7 @@ fun HyloCenteredSegmentedMenu(
         Surface(
             shape = HyloShapeTokens.ExtraLarge,
             color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = if (isDarkSurface) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
             shadowElevation = 6.dp,
             modifier = modifier
@@ -589,6 +613,7 @@ fun HyloSegmentedMenuItem(
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = scheme.surfaceContainerHigh,
+        contentColor = fgColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
         DropdownMenuItem(
@@ -639,6 +664,7 @@ fun HyloBottomSheet(
         sheetState = sheetState,
         shape = MaterialTheme.shapes.extraLarge,
         containerColor = containerColor,
+        contentColor = contentColorFor(containerColor).takeOrElse { MaterialTheme.colorScheme.onSurface },
         dragHandle = null,
         properties = properties,
     ) {

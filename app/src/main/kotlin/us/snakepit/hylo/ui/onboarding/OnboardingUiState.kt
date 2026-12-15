@@ -12,6 +12,8 @@ object OnboardingTestTags {
     const val ADVANCED_NETWORK_TOGGLE = "toggle_advanced_network_options"
     const val ALLOW_CLEARTEXT_SWITCH = "allow_private_cleartext_switch"
     const val CHECK_HOST_BUTTON = "check_host_button"
+    const val BATTERY_OPTIMIZATION_CARD = "onboarding_battery_optimization_card"
+    const val BATTERY_OPTIMIZATION_BUTTON = "onboarding_battery_optimization_button"
     const val PROBE_ERROR_CARD = "onboarding_probe_error_card"
     const val PROVIDER_CARD_PREFIX = "provider_card_"
     const val CANCEL_PKCE_BUTTON = "cancel_pkce_button"

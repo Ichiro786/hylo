@@ -227,7 +227,11 @@ private fun SubagentsSubPane(
                                 style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
                                 modifier = Modifier.weight(1f),
                             )
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ) {
                                 Text(
                                     text = sub.status ?: "running",
                                     style = MaterialTheme.typography.labelSmall,
@@ -484,7 +488,11 @@ private fun BackgroundProcessesSubPane(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
                                 Text(
                                     text = proc.status.ifBlank { "running" },
                                     style = MaterialTheme.typography.labelSmall,
@@ -776,7 +784,11 @@ private fun MemoryLearningGraphSubPane(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
                             Text(
                                 text = node.kind,
                                 style = MaterialTheme.typography.labelSmall,

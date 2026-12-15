@@ -314,6 +314,7 @@ fun StudioDeckShell(
         Surface(
             modifier = modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Row(modifier = Modifier.fillMaxSize()) {
                 WideNavigationRail(
@@ -460,6 +461,7 @@ fun StudioDeckShell(
         Surface(
             modifier = modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             ChatThreadScreen(
                 uiState = chatThreadState,
@@ -567,11 +569,12 @@ fun StudioDeckShell(
             88.dp
         }
 
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface),
+        Surface(
+            modifier = modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalHyloFloatingBarInset provides floatingBarInset) {
                 StudioMainWorkspace(
                     uiState = uiState,
@@ -637,6 +640,7 @@ fun StudioDeckShell(
                         backdropState = shellBackdropState,
                     )
                 }
+            }
             }
         }
     }

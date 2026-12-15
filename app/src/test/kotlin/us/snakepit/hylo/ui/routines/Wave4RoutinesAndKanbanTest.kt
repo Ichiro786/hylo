@@ -323,6 +323,32 @@ class Wave4RoutinesAndKanbanTest {
         waitUntil { commentsAdded.contains("Looks solid") }
     }
 
+    @Test
+    fun routinesHub_omitsTopRefreshButton() {
+        val viewModel = RoutinesViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(darkTheme = true, animatePaletteTransition = false) {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                RoutinesHubScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenSession = { _, _, _, _, _ -> },
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(RoutinesTestTags.REFRESH_BUTTON).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("${RoutinesTestTags.TAB_PREFIX}${RoutinesHubTab.CRON.name}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${RoutinesTestTags.TAB_PREFIX}${RoutinesHubTab.KANBAN.name}").assertIsDisplayed()
+    }
+
     private fun createWave4Dispatcher(): Dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val method = request.method.orEmpty()

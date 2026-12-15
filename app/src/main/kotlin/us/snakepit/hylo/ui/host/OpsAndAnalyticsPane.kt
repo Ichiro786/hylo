@@ -188,7 +188,11 @@ private fun AnalyticsSubPane(
             if (usage.byModel.isNotEmpty()) {
                 val topModels = usage.byModel.take(10)
                 item(key = "analytics_models_header") {
-                    Text("By Model", style = MaterialTheme.typography.titleSmallEmphasized)
+                    Text(
+                        text = "By Model",
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
                 itemsIndexed(
                     items = topModels,

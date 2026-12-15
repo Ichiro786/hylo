@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -72,8 +73,12 @@ fun HyloExpressiveTheme(
             motionScheme = motionScheme,
             shapes = shapes,
             typography = resolvedTypography,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides colorScheme.onSurface,
+                content = content,
+            )
+        }
     }
 }
 

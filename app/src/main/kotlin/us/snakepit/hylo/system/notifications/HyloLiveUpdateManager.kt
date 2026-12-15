@@ -1,5 +1,7 @@
 package us.snakepit.hylo.system.notifications
 
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,12 +10,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -983,5 +987,47 @@ class HyloLiveUpdateManager private constructor(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
+
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+
+        @SuppressLint("BatteryLife")
+        fun buildBatteryOptimizationSettingsIntent(
+            context: Context,
+            isAlreadyIgnoring: Boolean = isIgnoringBatteryOptimizations(context),
+        ): Intent {
+            val intent = if (!isAlreadyIgnoring) {
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    "package:${context.packageName}".toUri(),
+                )
+            } else {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            }
+            if (context !is Activity) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return intent
+        }
+
+        fun openBatteryOptimizationSettings(context: Context): Boolean {
+            val candidates = listOf(
+                buildBatteryOptimizationSettingsIntent(context),
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri(),
+                ).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+            return candidates.any { candidate ->
+                runCatching { context.startActivity(candidate) }.isSuccess
+            }
+        }
     }
 }

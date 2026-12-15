@@ -324,7 +324,11 @@ private fun AgentsProfilesPane(
                     if (uiState.isLoadingProfiles) {
                         HyloLoadingIndicator(modifier = Modifier.size(20.dp), contentDescription = "Refreshing agents")
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh agents")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh agents",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }
@@ -353,7 +357,12 @@ private fun AgentsProfilesPane(
                 shapes = ListItemDefaults.segmentedShapes(index = index, count = uiState.profiles.size),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedLeadingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTrailingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedSupportingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

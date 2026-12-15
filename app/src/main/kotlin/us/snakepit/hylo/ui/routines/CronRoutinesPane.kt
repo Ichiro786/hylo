@@ -115,6 +115,7 @@ internal fun CronRoutinesPane(
                     Text(
                         text = "Scheduled Routines (${uiState.cronJobs.size})",
                         style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = "Automated prompts & monitors across your Hermes profiles",
@@ -394,6 +395,7 @@ private fun CronJobCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ) {
                     Text(
                         text = "Last error: ${job.lastError}",
@@ -1144,6 +1146,11 @@ private fun InboxEntryCard(
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        contentColor = if (item.unread) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
         },
         modifier = Modifier.testTag("${RoutinesTestTags.INBOX_ITEM_PREFIX}${item.sessionId}"),
     ) {

@@ -19,6 +19,8 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,6 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -42,6 +46,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -387,5 +392,61 @@ class EssentialsM3ePrimitivesTest {
         assertEquals(1, actionClicks)
         composeTestRule.onNodeWithTag("centered_menu").assertDoesNotExist()
         assertEquals(null, spotlightDuringOpen)
+    }
+
+    @Test
+    fun darkAndAmoledThemes_provideLightContentColorAcrossContainers() {
+        var amoledBlack by mutableStateOf(false)
+        var rootContentColor = Color.Unspecified
+        var groupContentColor = Color.Unspecified
+        var cardItemContentColor = Color.Unspecified
+        var alphaRowContentColor = Color.Unspecified
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(
+                darkTheme = true,
+                amoledBlack = amoledBlack,
+                animatePaletteTransition = false,
+            ) {
+                rootContentColor = LocalContentColor.current
+                Column {
+                    HyloConnectedButtonGroup(
+                        items = listOf("7d", "30d"),
+                        selectedItem = "7d",
+                        onSelect = {},
+                        labelProvider = { it },
+                        itemTestTag = { "dark_opt_$it" },
+                    )
+                    HyloSegmentedCardGroup {
+                        groupContentColor = LocalContentColor.current
+                        HyloSegmentedCardItem {
+                            cardItemContentColor = LocalContentColor.current
+                            Text("Dark Card Item", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                    HyloGroupedRowContainer(
+                        index = 0,
+                        count = 1,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    ) {
+                        alphaRowContentColor = LocalContentColor.current
+                        Text("Unread Inbox Item", modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertTrue("Expected light root ink in dark theme, got $rootContentColor", rootContentColor.luminance() > 0.5f)
+        assertTrue("Expected light group ink in dark theme, got $groupContentColor", groupContentColor.luminance() > 0.5f)
+        assertTrue("Expected light item ink in dark theme, got $cardItemContentColor", cardItemContentColor.luminance() > 0.5f)
+        assertTrue("Expected light alpha row ink in dark theme, got $alphaRowContentColor", alphaRowContentColor.luminance() > 0.5f)
+        composeTestRule.onNodeWithTag("dark_opt_7d").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dark_opt_30d").assertIsDisplayed()
+
+        amoledBlack = true
+        composeTestRule.waitForIdle()
+        assertTrue("Expected light root ink in AMOLED theme, got $rootContentColor", rootContentColor.luminance() > 0.5f)
+        assertTrue("Expected light item ink in AMOLED theme, got $cardItemContentColor", cardItemContentColor.luminance() > 0.5f)
     }
 }

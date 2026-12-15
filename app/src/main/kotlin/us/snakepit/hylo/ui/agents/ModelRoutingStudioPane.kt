@@ -106,6 +106,7 @@ fun ModelRoutingStudioPane(
                     Text(
                         text = "Routing Studio · @${uiState.activeProfileName}",
                         style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = "Profile defaults, quotas, MoA, fallbacks & key pools",
@@ -123,7 +124,11 @@ fun ModelRoutingStudioPane(
                     if (uiState.isLoadingModels) {
                         HyloLoadingIndicator(modifier = Modifier.size(20.dp), contentDescription = "Refreshing models")
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh models and quotas")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh models and quotas",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }

@@ -623,7 +623,11 @@ private fun GitManagerSubPane(
         // Changed files list
         if (uiState.gitReviewFiles.isNotEmpty() || status.files.isNotEmpty()) {
             item(key = "git_files_header") {
-                Text("Changed Files", style = MaterialTheme.typography.titleSmallEmphasized)
+                Text(
+                    text = "Changed Files",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
             val displayFiles = if (uiState.gitReviewFiles.isNotEmpty()) {
                 uiState.gitReviewFiles
@@ -713,7 +717,11 @@ private fun GitManagerSubPane(
         if (uiState.gitBranches.isNotEmpty()) {
             item(key = "git_branches") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Branches", style = MaterialTheme.typography.titleSmallEmphasized)
+                    Text(
+                        text = "Branches",
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -738,7 +746,11 @@ private fun GitManagerSubPane(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Worktrees (${uiState.gitWorktrees.size})", style = MaterialTheme.typography.titleSmallEmphasized)
+                Text(
+                    text = "Worktrees (${uiState.gitWorktrees.size})",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 OutlinedButton(
                     onClick = { showAddWorktreeSheet = true },
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -791,7 +803,11 @@ private fun GitManagerSubPane(
                             modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                         ) { Text("Remove") }
                     } else {
-                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
                             Text(
                                 text = "main",
                                 style = MaterialTheme.typography.labelSmall,
@@ -805,7 +821,11 @@ private fun GitManagerSubPane(
 
         if (uiState.gitPrs.isNotEmpty()) {
             item(key = "git_prs_header") {
-                Text("Pull Requests (${uiState.gitPrs.size})", style = MaterialTheme.typography.titleSmallEmphasized)
+                Text(
+                    text = "Pull Requests (${uiState.gitPrs.size})",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
             itemsIndexed(
                 items = uiState.gitPrs,

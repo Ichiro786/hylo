@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,7 +74,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +90,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -97,6 +104,7 @@ import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.GatewayHostProbe
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
 
 /**
  * Abstraction over RFC 8252 Chrome Custom Tabs launching (`D8`) so Robolectric UI tests can
@@ -138,7 +146,22 @@ fun OnboardingScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var isIgnoringBatteryOptimizations by remember(context) {
+        mutableStateOf(HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOptimizations =
+                    HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(viewModel, context, authTabLauncher) {
         viewModel.effects.collect { effect ->
@@ -184,6 +207,10 @@ fun OnboardingScreen(
         onVerifySessionToken = viewModel::verifyAndSaveSessionToken,
         modifier = modifier,
         onNavigateBack = onNavigateBack,
+        isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+        onOpenBatteryOptimizationSettings = {
+            HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
+        },
     )
 }
 
@@ -205,6 +232,8 @@ internal fun OnboardingContent(
     onVerifySessionToken: () -> Unit,
     modifier: Modifier = Modifier,
     onNavigateBack: (() -> Unit)? = null,
+    isIgnoringBatteryOptimizations: Boolean = true,
+    onOpenBatteryOptimizationSettings: () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -270,6 +299,13 @@ internal fun OnboardingContent(
                 onCheckHost = onCheckHost,
             )
 
+            if (onNavigateBack == null || !isIgnoringBatteryOptimizations) {
+                BatteryOptimizationRecommendationCard(
+                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                    onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                )
+            }
+
             if (uiState.probeError != null) {
                 Surface(
                     modifier = Modifier
@@ -313,6 +349,115 @@ internal fun OnboardingContent(
             onVerify = onVerifySessionToken,
             onDismiss = onDismissSessionTokenSheet,
         )
+    }
+}
+
+@Composable
+private fun BatteryOptimizationRecommendationCard(
+    isIgnoringBatteryOptimizations: Boolean,
+    onOpenBatteryOptimizationSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (isIgnoringBatteryOptimizations) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag(OnboardingTestTags.BATTERY_OPTIMIZATION_CARD),
+            shape = MaterialTheme.shapes.largeIncreased,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Battery optimization disabled",
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Hylo can keep live gateway turns and alerts reliable in the background.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag(OnboardingTestTags.BATTERY_OPTIMIZATION_CARD),
+            shape = MaterialTheme.shapes.largeIncreased,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryAlert,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = "Disable battery optimization",
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.full,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary,
+                    ) {
+                        Text(
+                            text = "Strongly recommended",
+                            style = MaterialTheme.typography.labelSmallEmphasized,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "Android battery optimization can drop Hylo's live gateway connection and delay streaming replies, approval prompts, and routine alerts. Allow unrestricted background usage for the best experience.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    onClick = onOpenBatteryOptimizationSettings,
+                    shape = MaterialTheme.shapes.full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.BATTERY_OPTIMIZATION_BUTTON),
+                ) {
+                    Text(
+                        text = "Disable battery optimization",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+        }
     }
 }
 
