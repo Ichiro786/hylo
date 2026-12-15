@@ -1,4 +1,17 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
+val hyloLocalProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun releaseSigningProp(key: String): String? =
+    providers.gradleProperty(key).orNull?.takeIf { it.isNotBlank() }
+        ?: hyloLocalProps.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(key)?.takeIf { it.isNotBlank() }
 
 plugins {
     alias(libs.plugins.android.application)
@@ -18,14 +31,38 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val keystorePath = releaseSigningProp("HYLO_KEYSTORE_PATH")
+    val keystorePassword = releaseSigningProp("HYLO_KEYSTORE_PASSWORD")
+    val keyAliasName = releaseSigningProp("HYLO_KEY_ALIAS")
+    val keyPasswordValue = releaseSigningProp("HYLO_KEY_PASSWORD")
+    val keystoreFile = keystorePath?.let { file(it) }?.takeIf { it.isFile }
+    val hasReleaseSigning = keystoreFile != null &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

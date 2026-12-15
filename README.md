@@ -1,0 +1,174 @@
+<div align="center">
+
+# Hylo
+
+**Native Android Material 3 Expressive client and control plane for [Hermes Agent](https://github.com/NousResearch/hermes-agent)**
+
+[![Android 10+](https://img.shields.io/badge/Android-10%2B%20(API%2029%E2%80%9336)-3DDC84?logo=android&logoColor=white)](app/build.gradle.kts)
+[![Compose M3E](https://img.shields.io/badge/Compose%20M3E-1.5.0-6750A4?logo=jetpackcompose&logoColor=white)](gradle/libs.versions.toml)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3.20-7F52FF?logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-purple)](CHANGELOG.md)
+
+</div>
+
+---
+
+## Overview
+
+Hylo (`us.snakepit.hylo`) is a native Jetpack Compose Android companion and full operational control plane for the canonical **Hermes Gateway Webapp** (`hermes webapp` / `hermes gateway`). It pairs Material 3 Expressive motion, HCT per-agent theming, and Android 16 system integration with hardware-backed credential security and offline-resilient session delivery.
+
+---
+
+## Screenshots
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <strong>Chats Hub</strong><br>
+      <img src="docs/screenshots/01-chats-hub.png" width="240" alt="Chats Hub showing pinned threads, pill filters, dual M3E FABs, and frosted navigation bar" />
+    </td>
+    <td align="center" width="33%">
+      <strong>Active Chat &amp; Inline GenUI</strong><br>
+      <img src="docs/screenshots/02-active-chat-genui.png" width="240" alt="Active chat showing Markdown, LaTeX math, inline GenUI KPIs and combo chart, and frosted composer bar" />
+    </td>
+    <td align="center" width="33%">
+      <strong>Multi-Agent Studio</strong><br>
+      <img src="docs/screenshots/03-agents-studio.png" width="240" alt="Agents Studio displaying hero agent identity card, polygon avatar, and profile switcher" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <strong>Routines &amp; Kanban</strong><br>
+      <img src="docs/screenshots/04-routines-kanban.png" width="240" alt="Routines hub showing native Kanban task columns and agent assignments" />
+    </td>
+    <td align="center" width="33%">
+      <strong>Host Control &amp; App Settings</strong><br>
+      <img src="docs/screenshots/05-host-settings.png" width="240" alt="Host Config Settings showing APP SETTINGS and categorized Hermes Gateway configuration" />
+    </td>
+    <td align="center" width="33%">
+      <strong>Appearance &amp; Motion</strong><br>
+      <img src="docs/screenshots/06-appearance-sheet.png" width="240" alt="Appearance and motion sheet with Agent, Dynamic, and Hylo palettes, Dark/Light/AMOLED, and Calmer Motion" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Key Capabilities
+
+- **Chats Hub & Streaming Timeline**
+  - Unified live + stored session roster with pinned threads, search, **Cron** / **Other profiles** / **Archived** pill filters, swipe-to-pin/archive gestures, and dual M3E FABs (**New chat** + **New chat with agent**).
+  - Live WebSocket (`hermes-gateway-v1`) streaming with CommonMark Markdown tables/strikethrough, syntax-highlighted code blocks, inline and display LaTeX math blocks, HTTPS link preview cards, collapsible thinking traces, and grouped tool pills using wavy progress indicators.
+  - Floating frosted composer dock with split send modes (**Send**, **Steer**, **Queue**, **Background**, `/btw`), per-chat model & centered reasoning-effort picker, image attachments, slash-command autocomplete, automatic session titling, Room-backed crash-durable submission outbox, and checkpoint/transcript rewind.
+  - Bidirectional `server_requests` cards for command approvals (guarded by a 2-step arming control), structured clarifications, and `FLAG_SECURE` secret/vault sheets.
+- **Native Inline GenUI (`:core:genui`)**
+  - Renders `::blocks{id="<8hex>"}` Living Boards directly inside the chat timeline alongside fullscreen expand views, Compose Canvas charts, KPI grids, interactive checklists synced to `/api/plugins/hermes-genui/blocks/*`, and formula simulation blocks.
+- **Multi-Agent Studio & Capabilities**
+  - Create, clone, rename, export, and customize Agent profiles, edit `SOUL.md`, assign per-agent default models and polygon shapes/HCT colors, coordinate Multi-Bot **Group Rooms** (`groups.*`), manage **Models & Routing** (MoA, fallback, auxiliary tasks, credential pools, account usage gauges), browse **Skills**, toggle **Toolsets**, inspect **Plugins**, and configure **MCP Servers**.
+- **Routines, Kanban & Host Control Plane**
+  - Manage **Cron** jobs, **Blueprints**, **Inbox** runs, and native **Kanban** boards.
+  - Full remote host control across **Workspace** (Files editor, multipart upload, Git stage/diff/commit/push/PR/worktrees), **Runtime** (Subagents, Background Processes, Memory & Learning Graph), **Config** (App Settings, Android 16 System controls, searchable schema config menus, raw YAML, `.env` secrets), and **Ops** (Analytics, Live Logs, Doctor, Security Audit, Hermes Update).
+- **Android 16 Integration & Security**
+  - Promoted Android 16 **Live Updates** (`Notification.ProgressStyle`), high-priority approval alerts, Quick Settings tile, Android Share Sheet receiver (`text/plain` & `image/*`), and Material 3 Expressive Home Widgets (**Quick Launcher** & **Recent Chats**).
+  - Hardware-backed Android Keystore AES-GCM token storage, RFC 8252 loopback PKCE broker + Deployment Session Token auth, singleflight token refresh, and a fail-closed cleartext policy (HTTPS everywhere; HTTP/WS allowed only after explicit opt-in and DNS resolution inside loopback, RFC1918, IPv6 ULA, or Tailscale CGNAT `100.64.0.0/10`).
+
+---
+
+## Architecture & Modules
+
+| Module | Purpose |
+| :--- | :--- |
+| `:app` | Material 3 Expressive UI (`Chats`, `Agents`, `Routines`, `Host`), Hilt DI, Android 16 notifications, QS tile, Share receiver, and Home Widgets |
+| `:core:protocol` | Canonical Hermes Gateway Webapp REST, JSON-RPC 2.0, and WebSocket models (`HyloJson`) |
+| `:core:designsystem` | `HyloExpressiveTheme`, MaterialKolor HCT palettes, `Google Sans Flex` & `JetBrains Mono` typography, spatial/effects `MotionScheme`, haptics, and quarantined `ExpressivePrimitives` |
+| `:core:security` | Android Keystore AES-GCM vault, RFC 8252 loopback PKCE server, and fail-closed `EndpointSecurityValidator` |
+| `:core:database` | Room persistence (`MachineEntity`, `AgentProfileEntity`, `SessionSummaryEntity`, `PendingSubmissionEntity`) and DataStore preferences |
+| `:core:network` | OkHttp stack with DNS-validated cleartext policy, singleflight token refresh, REST client, and multiplexed `/api/ws` `GatewaySessionEngine` |
+| `:core:genui` | Tolerant GenUI AST parser, formula evaluator, safety filter, Compose Canvas charts, and interactive Living Board host |
+
+---
+
+## Prerequisites
+
+- **JDK 21** (required to run Gradle/Kotlin Android builds)
+- **Android SDK** targeting **API 36** (`minSdk = 29`, `targetSdk = 36`, `compileSdk = 36`)
+- A reachable **Hermes Gateway Webapp** host (`hermes webapp` / `hermes gateway`, HTTPS tunnel or opt-in private LAN / Tailscale IP)
+
+---
+
+## Quick Start
+
+1. **Clone the repository**
+
+   ```bash
+   git clone https://github.com/jcrabapple/hylo.git
+   cd hylo
+   ```
+
+2. **Build the debug APK**
+
+   ```bash
+   export JAVA_HOME=/path/to/jdk-21
+   export ANDROID_HOME=/path/to/Android/Sdk
+   ./gradlew :app:assembleDebug
+   ```
+
+3. *(Optional)* **Build a signed release APK**
+
+   Signing properties are read from Gradle properties, gitignored `local.properties`, or environment variables (`HYLO_KEYSTORE_PATH`, `HYLO_KEYSTORE_PASSWORD`, `HYLO_KEY_ALIAS`, `HYLO_KEY_PASSWORD`). When omitted, `:app:assembleRelease` falls back to an unsigned release build.
+
+   ```bash
+   ./gradlew :app:assembleRelease
+   ```
+
+4. **Install onto a device or emulator and connect**
+
+   ```bash
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+   Open **Hylo**, enter your Hermes Gateway URL (enable **Allow private LAN or Tailscale HTTP** under **Advanced network options** when connecting over plain LAN/Tailscale HTTP), tap **Check host**, and sign in via PKCE or Deployment Session Token.
+
+---
+
+## Verification
+
+Run all unit test suites across every module plus Android Lint:
+
+```bash
+./gradlew \
+  :core:protocol:test \
+  :core:database:testDebugUnitTest \
+  :core:designsystem:testDebugUnitTest \
+  :core:genui:testDebugUnitTest \
+  :core:network:testDebugUnitTest \
+  :core:security:testDebugUnitTest \
+  :app:testDebugUnitTest \
+  :app:lintDebug
+```
+
+Expected result:
+- `BUILD SUCCESSFUL` with **0** test failures, errors, or skipped cases across all 7 modules.
+- `app/build/reports/lint-results-debug.txt` reports **0** lint errors.
+
+---
+
+## Troubleshooting
+
+- **Cleartext HTTP connection rejected on LAN or Tailscale (`100.64.x.y`)**
+  Hylo fails closed on cleartext traffic unless **Allow private LAN or Tailscale HTTP** is enabled in onboarding (or machine settings) *and* DNS resolves strictly to loopback, RFC1918, IPv6 ULA, or `100.64.0.0/10`. Public hosts must use `https://`.
+- **Host check opens Deployment Session Token instead of OAuth/PKCE**
+  When `/api/auth/providers` returns an empty provider list, Hermes Gateway is configured for token authentication; paste `HERMES_DASHBOARD_SESSION_TOKEN` in the `FLAG_SECURE` sheet to verify via `/api/auth/me`.
+- **Live Updates appear as standard notifications on Android 16**
+  Open **Host > Config > Settings > APP SETTINGS > Android 16 System > Live Updates Settings** and ensure promoted ongoing notifications and app notification permissions are enabled.
+- **Gradle build fails with Java toolchain / class file errors**
+  Verify `JAVA_HOME` points to JDK 21 (AGP `8.13.2` and Kotlin `2.3.20` require Java 17–21 runtime).
+
+---
+
+## License & Notices
+
+- Licensed under the [MIT License](LICENSE).
+- Release history is tracked in [CHANGELOG.md](CHANGELOG.md).
+- Bundled SIL Open Font License typefaces (`Google Sans Flex`, `JetBrains Mono`) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

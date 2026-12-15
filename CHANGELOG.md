@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to Hylo are documented in this file.
+
+## [1.0.0] - 2026-12-15
+
+Initial public release targeting Android 10+ (API 29, target SDK 36 / Android 16) and built with Jetpack Compose Material 3 Expressive (`1.5.0`) for the canonical **Hermes Gateway Webapp**.
+
+### Added
+- **Foundation, Material 3 Expressive Design System & Gateway Auth**
+  - Multi-module Android architecture (`:core:protocol`, `:core:designsystem`, `:core:security`, `:core:database`, `:core:network`, `:core:genui`, `:app`).
+  - `HyloExpressiveTheme` with Dynamic Color, Hylo Signature HCT, Per-Agent HCT seed palettes, Light/Dark + AMOLED Pure-Black modes, `Google Sans Flex` + `JetBrains Mono` variable typography, physics-based `MotionScheme`, and a Calmer Motion accessibility toggle.
+  - Strictly quarantined `@ExperimentalMaterial3ExpressiveApi` wrappers and M3E Essentials-style segmented settings containers.
+  - Android Keystore AES-GCM credential vault, RFC 8252 loopback PKCE broker, Deployment Session Token onboarding, singleflight token refresh, fail-closed cleartext IP policy (HTTPS always; HTTP restricted to explicit opt-in on loopback, RFC1918, IPv6 ULA, and Tailscale CGNAT `100.64.0.0/10`), and `/api/ws` subprotocol ticket WebSocket engine.
+- **Expressive Chat, Turn Authority & Inline GenUI**
+  - Session hub with stored/live merge, search, pinned threads, Cron and Other Profiles pill filters, swipe actions, and dual M3E FABs.
+  - Streaming Markdown timeline with syntax-highlighted code blocks, inline & display LaTeX math, HTTPS link preview strip (toggleable in Settings), collapsible thinking traces, grouped tool pills with `LinearWavyProgressIndicator`, and automatic session title generation.
+  - Native Compose GenUI engine (`:core:genui`) with 39-block tolerant AST, interactive Canvas charts, formula/simulation evaluator, Living Board persistence, and Full-Screen Expand view.
+  - Floating M3E composer dock with `SplitButtonLayout` modes (Send, Steer, Queue, Background, `/btw`), per-chat model & centered thinking-level switcher, image attachments, slash command autocomplete, crash-durable Room submission outbox, history rewind/edit/checkpoint rollback, and `server_requests` cards (`ApprovalCard` with 2-step arming guard, `ClarifyCard`, and `FLAG_SECURE` Secret/Vault sheets).
+- **Multi-Agent Studio, Group Rooms & Capabilities**
+  - Agent profiles CRUD, `SOUL.md` editor, per-agent default model, custom `MaterialShapes` polygon avatar & HCT hue picker, export/import, and Bot Chat launch.
+  - Multi-bot Group Rooms (`groups.*`), provider-aware Models & Routing studio (MoA/fallback/auxiliary/credential pools + account usage quota rings), Skills Hub carousel, Toolsets, Plugins, and MCP Server + OAuth manager.
+- **Routines, Kanban, Workspace & Host Control Plane**
+  - Cron Routines CRUD, pause/resume/trigger, Automation Blueprints gallery, Cron Runs inbox, and Kanban board (`kanban.*`) with status transitions and comments.
+  - Host Control Plane (`Workspace | Runtime | Config | Ops`) featuring remote workspace file browser/editor/upload, Git stage/diff/commit/push/PR/worktree tools, Subagent & Background Process controls, Memory & Learning Graph viewer, searchable menu-organized Schema Config + `.env` Secrets + **APP SETTINGS** section, Usage Analytics, Live Logs, Doctor/Audit/Update runner, and Android 16 System sub-screen.
+- **Android 16 System Integration & Branding**
+  - Android 16 `ProgressStyle` Live Updates for active turns and subagents plus high-priority background approval/clarify alerts.
+  - Quick Settings tile (`TileService`), system Share Sheet target (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), M3E Home Screen widgets (Quick Launcher & Recent Chats), and custom H-Spark launcher emblem.
