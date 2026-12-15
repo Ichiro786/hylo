@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -116,7 +117,12 @@ private fun SubagentsSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "delegation_controls") {
@@ -414,7 +420,12 @@ private fun BackgroundProcessesSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (uiState.backgroundProcesses.isEmpty()) {
@@ -591,7 +602,12 @@ private fun MemoryLearningGraphSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "memory_summary_card") {

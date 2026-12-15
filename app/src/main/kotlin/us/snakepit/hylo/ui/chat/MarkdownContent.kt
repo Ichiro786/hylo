@@ -92,6 +92,11 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
+import us.snakepit.hylo.core.designsystem.component.ExtractedMarkdownMath
+import us.snakepit.hylo.core.designsystem.component.HyloMathBlockCard
+import us.snakepit.hylo.core.designsystem.component.appendLatexInlineMath
+import us.snakepit.hylo.core.designsystem.component.extractMarkdownMath
+import us.snakepit.hylo.core.designsystem.component.splitTextByMathSentinels
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
@@ -173,6 +178,11 @@ internal sealed interface MdBlockNode {
     ) : MdBlockNode
 
     @Immutable
+    data class MathBlock(
+        val latex: String,
+    ) : MdBlockNode
+
+    @Immutable
     data class QuoteBlock(
         val children: List<MdBlockNode>,
     ) : MdBlockNode
@@ -202,6 +212,12 @@ internal sealed interface MdInlineNode {
     data class CodeSpan(val code: String) : MdInlineNode
 
     @Immutable
+    data class InlineMath(val latex: String) : MdInlineNode
+
+    @Immutable
+    data class BlockMathSentinel(val latex: String) : MdInlineNode
+
+    @Immutable
     data class Bold(val children: List<MdInlineNode>) : MdInlineNode
 
     @Immutable
@@ -228,55 +244,83 @@ private val sharedMarkdownParser: Parser by lazy {
         .build()
 }
 
+private val MATH_FENCE_LANGUAGES = setOf("math", "latex", "tex")
+
 internal fun parseMarkdownBlocks(raw: String): List<MdBlockNode> {
-    val doc = sharedMarkdownParser.parse(raw) as? Document ?: return emptyList()
-    return collectChildBlocks(doc)
+    val extracted = extractMarkdownMath(raw)
+    val doc = sharedMarkdownParser.parse(extracted.processedMarkdown) as? Document ?: return emptyList()
+    return collectChildBlocks(doc, extracted)
 }
 
-private fun collectChildBlocks(parent: Node): List<MdBlockNode> {
+private fun collectChildBlocks(
+    parent: Node,
+    extracted: ExtractedMarkdownMath,
+): List<MdBlockNode> {
     val out = mutableListOf<MdBlockNode>()
     var cursor: Node? = parent.firstChild
     while (cursor != null) {
         when (val node = cursor) {
             is Heading -> out += MdBlockNode.HeadingBlock(
                 level = node.level.coerceIn(1, 6),
-                inlines = collectInlines(node),
+                inlines = collectInlines(node, extracted, allowBlockSentinelMarker = false),
             )
             is Paragraph -> {
-                val inlines = collectInlines(node)
-                if (inlines.isNotEmpty()) {
-                    out += MdBlockNode.ParagraphBlock(inlines)
+                val rawInlines = collectInlines(node, extracted, allowBlockSentinelMarker = true)
+                var currentInline = mutableListOf<MdInlineNode>()
+                for (inline in rawInlines) {
+                    if (inline is MdInlineNode.BlockMathSentinel) {
+                        val trimmedParagraph = trimEdgeWhitespaceInlines(currentInline)
+                        if (trimmedParagraph.isNotEmpty()) {
+                            out += MdBlockNode.ParagraphBlock(trimmedParagraph)
+                        }
+                        currentInline = mutableListOf()
+                        out += MdBlockNode.MathBlock(inline.latex)
+                    } else {
+                        currentInline += inline
+                    }
+                }
+                val trailingParagraph = trimEdgeWhitespaceInlines(currentInline)
+                if (trailingParagraph.isNotEmpty()) {
+                    out += MdBlockNode.ParagraphBlock(trailingParagraph)
                 }
             }
-            is FencedCodeBlock -> out += MdBlockNode.CodeBlock(
-                language = node.info?.trim()?.substringBefore(' ').orEmpty(),
-                code = node.literal?.trimEnd('\n', '\r').orEmpty(),
-            )
+            is FencedCodeBlock -> {
+                val language = node.info?.trim()?.substringBefore(' ').orEmpty()
+                val code = node.literal?.trimEnd('\n', '\r').orEmpty()
+                if (language.lowercase() in MATH_FENCE_LANGUAGES && code.isNotBlank()) {
+                    out += MdBlockNode.MathBlock(code)
+                } else {
+                    out += MdBlockNode.CodeBlock(
+                        language = language,
+                        code = code,
+                    )
+                }
+            }
             is IndentedCodeBlock -> out += MdBlockNode.CodeBlock(
                 language = "",
                 code = node.literal?.trimEnd('\n', '\r').orEmpty(),
             )
             is BlockQuote -> out += MdBlockNode.QuoteBlock(
-                children = collectChildBlocks(node),
+                children = collectChildBlocks(node, extracted),
             )
             is BulletList -> out += MdBlockNode.ListBlock(
                 ordered = false,
                 startNumber = 1,
-                items = collectListItems(node),
+                items = collectListItems(node, extracted),
             )
             is OrderedList -> out += MdBlockNode.ListBlock(
                 ordered = true,
                 startNumber = node.markerStartNumber ?: 1,
-                items = collectListItems(node),
+                items = collectListItems(node, extracted),
             )
-            is TableBlock -> out += extractTableBlock(node)
+            is TableBlock -> out += extractTableBlock(node, extracted)
             is ThematicBreak -> out += MdBlockNode.DividerBlock
             else -> {
-                val fallback = collectChildBlocks(node)
+                val fallback = collectChildBlocks(node, extracted)
                 if (fallback.isNotEmpty()) {
                     out += fallback
                 } else {
-                    val inlineFallback = collectInlines(node)
+                    val inlineFallback = collectInlines(node, extracted, allowBlockSentinelMarker = false)
                     if (inlineFallback.isNotEmpty()) {
                         out += MdBlockNode.ParagraphBlock(inlineFallback)
                     }
@@ -288,19 +332,25 @@ private fun collectChildBlocks(parent: Node): List<MdBlockNode> {
     return out
 }
 
-private fun collectListItems(listParent: Node): List<List<MdBlockNode>> {
+private fun collectListItems(
+    listParent: Node,
+    extracted: ExtractedMarkdownMath,
+): List<List<MdBlockNode>> {
     val items = mutableListOf<List<MdBlockNode>>()
     var child = listParent.firstChild
     while (child != null) {
         if (child is ListItem) {
-            items += collectChildBlocks(child)
+            items += collectChildBlocks(child, extracted)
         }
         child = child.next
     }
     return items
 }
 
-private fun extractTableBlock(table: TableBlock): MdBlockNode.GfmTableBlock {
+private fun extractTableBlock(
+    table: TableBlock,
+    extracted: ExtractedMarkdownMath,
+): MdBlockNode.GfmTableBlock {
     val headers = mutableListOf<List<MdInlineNode>>()
     val bodyRows = mutableListOf<List<List<MdInlineNode>>>()
 
@@ -312,7 +362,7 @@ private fun extractTableBlock(table: TableBlock): MdBlockNode.GfmTableBlock {
                 var cell = firstRow?.firstChild
                 while (cell != null) {
                     if (cell is TableCell) {
-                        headers += collectInlines(cell)
+                        headers += collectInlines(cell, extracted, allowBlockSentinelMarker = false)
                     }
                     cell = cell.next
                 }
@@ -325,7 +375,7 @@ private fun extractTableBlock(table: TableBlock): MdBlockNode.GfmTableBlock {
                         var cell = row.firstChild
                         while (cell != null) {
                             if (cell is TableCell) {
-                                cells += collectInlines(cell)
+                                cells += collectInlines(cell, extracted, allowBlockSentinelMarker = false)
                             }
                             cell = cell.next
                         }
@@ -340,27 +390,70 @@ private fun extractTableBlock(table: TableBlock): MdBlockNode.GfmTableBlock {
     return MdBlockNode.GfmTableBlock(headers = headers, rows = bodyRows)
 }
 
-private fun collectInlines(parent: Node): List<MdInlineNode> {
+private fun collectInlines(
+    parent: Node,
+    extracted: ExtractedMarkdownMath,
+    allowBlockSentinelMarker: Boolean,
+): List<MdInlineNode> {
     val out = mutableListOf<MdInlineNode>()
     var cursor = parent.firstChild
     while (cursor != null) {
         when (val node = cursor) {
-            is CmText -> out += MdInlineNode.Plain(node.literal.orEmpty())
+            is CmText -> {
+                for (segment in splitTextByMathSentinels(node.literal.orEmpty(), extracted)) {
+                    when {
+                        segment.inlineFormula != null -> out += MdInlineNode.InlineMath(segment.inlineFormula!!)
+                        segment.blockFormula != null -> {
+                            out += if (allowBlockSentinelMarker) {
+                                MdInlineNode.BlockMathSentinel(segment.blockFormula!!)
+                            } else {
+                                MdInlineNode.InlineMath(segment.blockFormula!!)
+                            }
+                        }
+                        segment.text.isNotEmpty() -> out += MdInlineNode.Plain(segment.text)
+                    }
+                }
+            }
             is SoftLineBreak -> out += MdInlineNode.Plain("\n")
             is HardLineBreak -> out += MdInlineNode.Plain("\n")
             is Code -> out += MdInlineNode.CodeSpan(node.literal.orEmpty())
-            is StrongEmphasis -> out += MdInlineNode.Bold(collectInlines(node))
-            is Emphasis -> out += MdInlineNode.Italic(collectInlines(node))
-            is Strikethrough -> out += MdInlineNode.Strike(collectInlines(node))
+            is StrongEmphasis -> out += MdInlineNode.Bold(collectInlines(node, extracted, allowBlockSentinelMarker = false))
+            is Emphasis -> out += MdInlineNode.Italic(collectInlines(node, extracted, allowBlockSentinelMarker = false))
+            is Strikethrough -> out += MdInlineNode.Strike(collectInlines(node, extracted, allowBlockSentinelMarker = false))
             is Link -> out += MdInlineNode.SafeLink(
                 url = GenUiSafetyFilter.sanitizeHttpUrl(node.destination),
-                children = collectInlines(node),
+                children = collectInlines(node, extracted, allowBlockSentinelMarker = false),
             )
-            else -> out += collectInlines(node)
+            else -> out += collectInlines(node, extracted, allowBlockSentinelMarker = false)
         }
         cursor = cursor.next
     }
     return out
+}
+
+private fun trimEdgeWhitespaceInlines(inlines: List<MdInlineNode>): List<MdInlineNode> {
+    val mutable = inlines.toMutableList()
+    while (mutable.isNotEmpty()) {
+        val first = mutable.first() as? MdInlineNode.Plain ?: break
+        val trimmed = first.text.trimStart()
+        if (trimmed.isEmpty()) {
+            mutable.removeAt(0)
+        } else {
+            if (trimmed != first.text) mutable[0] = MdInlineNode.Plain(trimmed)
+            break
+        }
+    }
+    while (mutable.isNotEmpty()) {
+        val last = mutable.last() as? MdInlineNode.Plain ?: break
+        val trimmed = last.text.trimEnd()
+        if (trimmed.isEmpty()) {
+            mutable.removeAt(mutable.lastIndex)
+        } else {
+            if (trimmed != last.text) mutable[mutable.lastIndex] = MdInlineNode.Plain(trimmed)
+            break
+        }
+    }
+    return mutable
 }
 
 @Composable
@@ -404,6 +497,13 @@ private fun MarkdownBlockView(
                 language = block.language,
                 code = block.code,
                 copyTestTag = "${ChatTestTags.CHAT_CODE_COPY_PREFIX}$blockKey",
+            )
+        }
+
+        is MdBlockNode.MathBlock -> {
+            HyloMathBlockCard(
+                latex = block.latex,
+                copyTestTag = "${ChatTestTags.CHAT_MATH_COPY_PREFIX}$blockKey",
             )
         }
 
@@ -666,6 +766,22 @@ private fun buildInlineAnnotatedString(
                     ) {
                         append("\u00A0${node.code}\u00A0")
                     }
+                }
+                is MdInlineNode.InlineMath -> {
+                    appendLatexInlineMath(
+                        latex = node.latex,
+                        mathColor = colorScheme.onSurface,
+                        accentColor = colorScheme.primary,
+                        baseFontSize = 16.sp,
+                    )
+                }
+                is MdInlineNode.BlockMathSentinel -> {
+                    appendLatexInlineMath(
+                        latex = node.latex,
+                        mathColor = colorScheme.onSurface,
+                        accentColor = colorScheme.primary,
+                        baseFontSize = 16.sp,
+                    )
                 }
                 is MdInlineNode.Bold -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {

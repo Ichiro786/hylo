@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.hyloMarquee
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
@@ -137,7 +138,12 @@ private fun FilesBrowserSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "fs_toolbar") {
@@ -477,7 +483,12 @@ private fun GitManagerSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Branch & Status summary card

@@ -71,6 +71,7 @@ object ChatTestTags {
     const val CHAT_TOOL_WAVY_BAR_PREFIX = "chat_tool_wavy_bar_"
     const val CHAT_COMPACTION_DIVIDER_PREFIX = "chat_compaction_divider_"
     const val CHAT_CODE_COPY_PREFIX = "chat_code_copy_"
+    const val CHAT_MATH_COPY_PREFIX = "chat_math_copy_"
 
     const val CHAT_COMPOSER_BAR = "chat_composer_bar"
     const val CHAT_ATTACH_PHOTO_BUTTON = "chat_attach_photo_button"

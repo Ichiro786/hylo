@@ -70,6 +70,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -345,7 +346,12 @@ private fun KanbanColumnLane(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(10.dp),
+                    contentPadding = PaddingValues(
+                        start = 10.dp,
+                        top = 10.dp,
+                        end = 10.dp,
+                        bottom = 10.dp + LocalHyloFloatingBarInset.current,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(column.tasks, key = { it.id }) { task ->

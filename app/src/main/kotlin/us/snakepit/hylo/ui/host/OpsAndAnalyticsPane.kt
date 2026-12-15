@@ -63,6 +63,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloExpandableSection
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -127,7 +128,12 @@ private fun AnalyticsSubPane(
     val usage = uiState.usageAnalytics
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "analytics_window") {
@@ -356,7 +362,12 @@ private fun LiveLogsSubPane(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = 12.dp,
+                        end = 12.dp,
+                        bottom = 12.dp + LocalHyloFloatingBarInset.current,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(uiState.logLines.size) { index ->
@@ -384,7 +395,12 @@ private fun MaintenanceAndControlsSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Diagnostics & Security Audit Card

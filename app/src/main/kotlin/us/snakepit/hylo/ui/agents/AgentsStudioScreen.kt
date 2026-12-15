@@ -84,6 +84,7 @@ import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.hyloMarquee
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -274,7 +275,12 @@ private fun AgentsProfilesPane(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 12.dp,
+            end = 16.dp,
+            bottom = 12.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (activeProfile != null) {

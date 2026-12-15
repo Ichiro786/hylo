@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -21,8 +22,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -63,6 +68,11 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
+import us.snakepit.hylo.core.designsystem.component.ExtractedMarkdownMath
+import us.snakepit.hylo.core.designsystem.component.HyloLatexBlockMathView
+import us.snakepit.hylo.core.designsystem.component.appendLatexInlineMath
+import us.snakepit.hylo.core.designsystem.component.extractMarkdownMath
+import us.snakepit.hylo.core.designsystem.component.splitTextByMathSentinels
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.genui.model.GenUiAlign
@@ -130,7 +140,8 @@ fun buildGenUiInlineAnnotatedString(
     onOpenUrl: ((String) -> Unit)? = null,
 ): AnnotatedString {
     if (markdown.isEmpty()) return AnnotatedString("")
-    val root = SHARED_MARKDOWN_PARSER.parse(markdown)
+    val extracted = extractMarkdownMath(markdown)
+    val root = SHARED_MARKDOWN_PARSER.parse(extracted.processedMarkdown)
     return buildAnnotatedString {
         var child = root.firstChild
         var isFirstBlock = true
@@ -140,6 +151,7 @@ fun buildGenUiInlineAnnotatedString(
             }
             appendInlineChildren(
                 parent = child,
+                extracted = extracted,
                 linkColor = linkColor,
                 codeBackground = codeBackground,
                 monoFontFamily = monoFontFamily,
@@ -153,6 +165,7 @@ fun buildGenUiInlineAnnotatedString(
 
 private fun AnnotatedString.Builder.appendInlineChildren(
     parent: Node,
+    extracted: ExtractedMarkdownMath,
     linkColor: Color,
     codeBackground: Color,
     monoFontFamily: FontFamily,
@@ -161,7 +174,20 @@ private fun AnnotatedString.Builder.appendInlineChildren(
     var node = parent.firstChild
     while (node != null) {
         when (node) {
-            is CmText -> append(node.literal)
+            is CmText -> {
+                for (segment in splitTextByMathSentinels(node.literal.orEmpty(), extracted)) {
+                    val mathFormula = segment.inlineFormula ?: segment.blockFormula
+                    when {
+                        mathFormula != null -> appendLatexInlineMath(
+                            latex = mathFormula,
+                            mathColor = Color.Unspecified,
+                            accentColor = linkColor,
+                            baseFontSize = 14.sp,
+                        )
+                        segment.text.isNotEmpty() -> append(segment.text)
+                    }
+                }
+            }
             is SoftLineBreak -> append('\n')
             is HardLineBreak -> append('\n')
             is Code -> {
@@ -177,17 +203,17 @@ private fun AnnotatedString.Builder.appendInlineChildren(
             }
             is Emphasis -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
                 }
             }
             is StrongEmphasis -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
                 }
             }
             is Strikethrough -> {
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                    appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
                 }
             }
             is Link -> {
@@ -209,13 +235,13 @@ private fun AnnotatedString.Builder.appendInlineChildren(
                         LinkAnnotation.Url(url = safeUrl, styles = linkStyles)
                     }
                     withLink(annotation) {
-                        appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+                        appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
                     }
                 } else {
-                    appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
                 }
             }
-            else -> appendInlineChildren(node, linkColor, codeBackground, monoFontFamily, onOpenUrl)
+            else -> appendInlineChildren(node, extracted, linkColor, codeBackground, monoFontFamily, onOpenUrl)
         }
         node = node.next
     }
@@ -230,14 +256,19 @@ fun GenUiMarkdownFallbackView(
     modifier: Modifier = Modifier,
     onOpenUrl: ((String) -> Unit)? = null,
 ) {
-    val document = remember(markdown) { SHARED_MARKDOWN_PARSER.parse(markdown) }
+    val parsed = remember(markdown) {
+        val extracted = extractMarkdownMath(markdown)
+        extracted to SHARED_MARKDOWN_PARSER.parse(extracted.processedMarkdown)
+    }
+    val extracted = parsed.first
+    val document = parsed.second
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         var block = document.firstChild
         while (block != null) {
-            RenderMarkdownBlockNode(node = block, onOpenUrl = onOpenUrl)
+            RenderMarkdownBlockNode(node = block, extracted = extracted, onOpenUrl = onOpenUrl)
             block = block.next
         }
     }
@@ -246,6 +277,7 @@ fun GenUiMarkdownFallbackView(
 @Composable
 private fun RenderMarkdownBlockNode(
     node: Node,
+    extracted: ExtractedMarkdownMath,
     onOpenUrl: ((String) -> Unit)?,
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
@@ -257,18 +289,29 @@ private fun RenderMarkdownBlockNode(
                 2 -> MaterialTheme.typography.titleMediumEmphasized
                 else -> MaterialTheme.typography.titleSmallEmphasized
             }
-            val text = remember(node, linkColor, codeBackground) {
+            val text = remember(node, extracted, linkColor, codeBackground) {
                 buildAnnotatedString {
-                    appendInlineChildren(node, linkColor, codeBackground, HyloMonoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, HyloMonoFontFamily, onOpenUrl)
                 }
             }
             Text(text = text, style = style, color = MaterialTheme.colorScheme.onSurface)
         }
 
         is Paragraph -> {
-            val text = remember(node, linkColor, codeBackground) {
+            val soleChild = node.firstChild
+            if (soleChild is CmText && soleChild.next == null) {
+                val segments = splitTextByMathSentinels(soleChild.literal.orEmpty(), extracted)
+                val nonEmpty = segments.filter {
+                    it.blockFormula != null || it.inlineFormula != null || it.text.isNotBlank()
+                }
+                if (nonEmpty.size == 1 && nonEmpty.first().blockFormula != null) {
+                    RenderGenUiMathBlock(latex = nonEmpty.first().blockFormula!!)
+                    return
+                }
+            }
+            val text = remember(node, extracted, linkColor, codeBackground) {
                 buildAnnotatedString {
-                    appendInlineChildren(node, linkColor, codeBackground, HyloMonoFontFamily, onOpenUrl)
+                    appendInlineChildren(node, extracted, linkColor, codeBackground, HyloMonoFontFamily, onOpenUrl)
                 }
             }
             Text(
@@ -279,24 +322,30 @@ private fun RenderMarkdownBlockNode(
         }
 
         is FencedCodeBlock -> {
-            Surface(
-                shape = HyloShapeTokens.Medium,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = node.literal.trimEnd('\n'),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = HyloMonoFontFamily,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                )
+            val language = node.info?.trim()?.substringBefore(' ')?.lowercase().orEmpty()
+            val body = node.literal.trimEnd('\n')
+            if (language in setOf("math", "latex", "tex") && body.isNotBlank()) {
+                RenderGenUiMathBlock(latex = body)
+            } else {
+                Surface(
+                    shape = HyloShapeTokens.Medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = HyloMonoFontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    )
+                }
             }
         }
 
@@ -334,7 +383,7 @@ private fun RenderMarkdownBlockNode(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     var child = node.firstChild
                     while (child != null) {
-                        RenderMarkdownBlockNode(child, onOpenUrl)
+                        RenderMarkdownBlockNode(child, extracted, onOpenUrl)
                         child = child.next
                     }
                 }
@@ -355,7 +404,7 @@ private fun RenderMarkdownBlockNode(
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 var sub = item.firstChild
                                 while (sub != null) {
-                                    RenderMarkdownBlockNode(sub, onOpenUrl)
+                                    RenderMarkdownBlockNode(sub, extracted, onOpenUrl)
                                     sub = sub.next
                                 }
                             }
@@ -381,7 +430,7 @@ private fun RenderMarkdownBlockNode(
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 var sub = item.firstChild
                                 while (sub != null) {
-                                    RenderMarkdownBlockNode(sub, onOpenUrl)
+                                    RenderMarkdownBlockNode(sub, extracted, onOpenUrl)
                                     sub = sub.next
                                 }
                             }
@@ -398,7 +447,42 @@ private fun RenderMarkdownBlockNode(
         }
 
         is TableBlock -> {
-            RenderGfmTable(table = node, onOpenUrl = onOpenUrl)
+            RenderGfmTable(table = node, extracted = extracted, onOpenUrl = onOpenUrl)
+        }
+    }
+}
+
+@Composable
+private fun RenderGenUiMathBlock(latex: String) {
+    Surface(
+        shape = HyloShapeTokens.Medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Math formula: $latex" },
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val minW = maxWidth
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = minW)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HyloLatexBlockMathView(
+                        latex = latex,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        baseFontSize = 16.sp,
+                    )
+                }
+            }
         }
     }
 }
@@ -406,6 +490,7 @@ private fun RenderMarkdownBlockNode(
 @Composable
 private fun RenderGfmTable(
     table: TableBlock,
+    extracted: ExtractedMarkdownMath,
     onOpenUrl: ((String) -> Unit)?,
 ) {
     val headers = mutableListOf<List<Node>>()
@@ -453,7 +538,7 @@ private fun RenderGfmTable(
                 ) {
                     for (cell in headerRow) {
                         val text = buildAnnotatedString {
-                            appendInlineChildren(cell, linkColor, codeBg, HyloMonoFontFamily, onOpenUrl)
+                            appendInlineChildren(cell, extracted, linkColor, codeBg, HyloMonoFontFamily, onOpenUrl)
                         }
                         Text(
                             text = text,
@@ -473,7 +558,7 @@ private fun RenderGfmTable(
                 Row(modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)) {
                     for (cell in row) {
                         val text = buildAnnotatedString {
-                            appendInlineChildren(cell, linkColor, codeBg, HyloMonoFontFamily, onOpenUrl)
+                            appendInlineChildren(cell, extracted, linkColor, codeBg, HyloMonoFontFamily, onOpenUrl)
                         }
                         Text(
                             text = text,

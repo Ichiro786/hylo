@@ -74,6 +74,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloMultiBrowseCarousel
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -162,7 +163,10 @@ private fun SkillsHubSubPane(
     var pendingUninstallSkill by remember { mutableStateOf<InstalledSkillItem?>(null) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 10.dp),
+        contentPadding = PaddingValues(
+            top = 10.dp,
+            bottom = 10.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!uiState.activeBackgroundActionLabel.isNullOrBlank()) {
@@ -664,7 +668,12 @@ private fun ToolsetsSubPane(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 10.dp,
+            end = 16.dp,
+            bottom = 10.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "toolsets_header") {
@@ -769,7 +778,12 @@ private fun PluginsSubPane(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 10.dp,
+            end = 16.dp,
+            bottom = 10.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "plugins_header") {
@@ -878,7 +892,12 @@ private fun McpSubPane(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 10.dp,
+            end = 16.dp,
+            bottom = 10.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "mcp_top_bar") {

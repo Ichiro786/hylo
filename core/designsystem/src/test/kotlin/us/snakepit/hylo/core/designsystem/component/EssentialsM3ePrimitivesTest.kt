@@ -3,6 +3,7 @@ package us.snakepit.hylo.core.designsystem.component
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -23,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -259,5 +261,87 @@ class EssentialsM3ePrimitivesTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("badge_agent").assertIsDisplayed()
         composeTestRule.onNodeWithTag("badge_security").assertIsDisplayed()
+    }
+
+    @Test
+    fun backdropState_invalidateIncrementsDrawTick() {
+        var latestTick = -1L
+
+        composeTestRule.setContent {
+            val backdropState = rememberHyloBackdropState()
+            latestTick = backdropState.drawTick
+            Button(
+                onClick = { backdropState.invalidate() },
+                modifier = Modifier.testTag("invalidate_backdrop"),
+            ) {
+                Text("Invalidate")
+            }
+        }
+
+        val initialTick = latestTick
+        composeTestRule.onNodeWithTag("invalidate_backdrop").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(initialTick + 1L, latestTick)
+    }
+
+    @Test
+    fun floatingBottomBarAndComposerBar_renderWithFrostedBackdropState() {
+        val navItems = listOf(
+            HyloNavBarItem(
+                key = "chats",
+                label = "Chats",
+                selectedIcon = Icons.AutoMirrored.Filled.Chat,
+                unselectedIcon = Icons.AutoMirrored.Outlined.Chat,
+                testTag = "frosted_nav_CHATS",
+            ),
+            HyloNavBarItem(
+                key = "host",
+                label = "Host",
+                selectedIcon = Icons.Filled.Dns,
+                unselectedIcon = Icons.Outlined.Dns,
+                testTag = "frosted_nav_HOST",
+            ),
+        )
+        var selectedIndex by mutableIntStateOf(0)
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                val backdropState = rememberHyloBackdropState()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .hyloBackdropSource(state = backdropState),
+                    ) {
+                        Text("Backdrop scroll item", modifier = Modifier.padding(16.dp))
+                    }
+                    HyloFloatingComposerBar(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(16.dp)
+                            .testTag("frosted_composer"),
+                        backdropState = backdropState,
+                    ) {
+                        Text("Ask Default...", modifier = Modifier.padding(8.dp))
+                    }
+                    Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                        HyloFloatingBottomBar(
+                            items = navItems,
+                            selectedIndex = selectedIndex,
+                            onSelectIndex = { selectedIndex = it },
+                            modifier = Modifier.testTag("frosted_bar"),
+                            backdropState = backdropState,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("frosted_composer").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ask Default...").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("frosted_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("frosted_nav_HOST").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, selectedIndex)
     }
 }

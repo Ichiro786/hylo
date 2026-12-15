@@ -6,12 +6,18 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,7 +100,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -114,8 +119,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -140,6 +147,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.HyloBackdropState
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
@@ -148,9 +156,13 @@ import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSendButton
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSendMode
 import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
+import us.snakepit.hylo.core.designsystem.component.hyloBackdropSource
+import us.snakepit.hylo.core.designsystem.component.hyloFrostedGlass
 import us.snakepit.hylo.core.designsystem.component.hyloMarquee
+import us.snakepit.hylo.core.designsystem.component.rememberHyloBackdropState
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
@@ -249,6 +261,24 @@ fun ChatThreadScreen(
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
     var dockHeightPx by remember { mutableIntStateOf(0) }
+    var topHeaderHeightPx by remember { mutableIntStateOf(0) }
+    val chatBackdropState = rememberHyloBackdropState()
+    val topHeaderPadding = if (topHeaderHeightPx > 0) {
+        with(density) { topHeaderHeightPx.toDp() }
+    } else {
+        64.dp
+    }
+
+    LaunchedEffect(listState, chatBackdropState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect {
+            chatBackdropState.invalidate()
+        }
+    }
+    LaunchedEffect(uiState.timeline, uiState.pendingOutbox, uiState.isRunning) {
+        chatBackdropState.invalidate()
+    }
 
     val exportedMarkdown = uiState.exportedMarkdownEvent
     LaunchedEffect(exportedMarkdown) {
@@ -336,47 +366,19 @@ fun ChatThreadScreen(
         color = MaterialTheme.colorScheme.surface,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                ActiveChatTopBar(
-                    uiState = uiState,
-                    showBackButton = showBackButton,
-                    isExpandedWidth = isExpandedWidth,
-                    onBack = onNavigateBack,
-                    onOpenRename = { showRenameDialog = true },
-                    onOpenModelPicker = {
-                        showModelPickerSheet = true
-                        onLoadModelOptions()
-                    },
-                    onOpenUsageDetails = {
-                        showUsageSheet = true
-                        onLoadContextBreakdown()
-                    },
-                    onOpenCheckpoints = {
-                        showCheckpointsSheet = true
-                        onLoadCheckpoints()
-                    },
-                    onBranchSession = onBranchSession,
-                    onExportMarkdown = onExportMarkdown,
-                    onOpenAgentSwitcher = onOpenAgentSwitcher,
-                    onRequestUndo = { showUndoConfirmDialog = true },
-                    onArchiveSession = onArchiveSession,
-                    onRequestDelete = { showDeleteDialog = true },
-                )
-
-                if (connectionBannerContent != null) {
-                    connectionBannerContent()
-                }
-
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
-
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hyloBackdropSource(
+                        state = chatBackdropState,
+                        contentKey = uiState.timeline.size,
+                    ),
+            ) {
                 if (uiState.isLoadingTranscript && uiState.timeline.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxSize()
+                            .padding(top = topHeaderPadding),
                         contentAlignment = Alignment.Center,
                     ) {
                         HyloLoadingIndicator(
@@ -388,11 +390,10 @@ fun ChatThreadScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .testTag(ChatTestTags.CHAT_TIMELINE_LIST),
                         contentPadding = PaddingValues(
-                            top = 12.dp,
+                            top = topHeaderPadding + 12.dp,
                             bottom = dynamicBottomPadding,
                         ),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -526,16 +527,58 @@ fun ChatThreadScreen(
                 }
             }
 
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { topHeaderHeightPx = it.height }
+                    .hyloFrostedGlass(
+                        backdropState = chatBackdropState,
+                        shape = RectangleShape,
+                        blurRadius = 22.dp,
+                        showBorder = false,
+                        specularHighlight = false,
+                    ),
+            ) {
+                ActiveChatTopBar(
+                    uiState = uiState,
+                    showBackButton = showBackButton,
+                    isExpandedWidth = isExpandedWidth,
+                    onBack = onNavigateBack,
+                    onOpenRename = { showRenameDialog = true },
+                    onOpenModelPicker = {
+                        showModelPickerSheet = true
+                        onLoadModelOptions()
+                    },
+                    onOpenUsageDetails = {
+                        showUsageSheet = true
+                        onLoadContextBreakdown()
+                    },
+                    onOpenCheckpoints = {
+                        showCheckpointsSheet = true
+                        onLoadCheckpoints()
+                    },
+                    onBranchSession = onBranchSession,
+                    onExportMarkdown = onExportMarkdown,
+                    onOpenAgentSwitcher = onOpenAgentSwitcher,
+                    onRequestUndo = { showUndoConfirmDialog = true },
+                    onArchiveSession = onArchiveSession,
+                    onRequestDelete = { showDeleteDialog = true },
+                )
+
+                if (connectionBannerContent != null) {
+                    connectionBannerContent()
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+            }
+
             if (listState.canScrollForward && totalTimelineCount > 0) {
                 val jumpBottomOffset = with(density) { dockHeightPx.toDp() + 18.dp }.coerceAtLeast(96.dp)
-                SmallFloatingActionButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            listState.animateScrollToItem((totalTimelineCount - 1).coerceAtLeast(0))
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
@@ -545,11 +588,34 @@ fun ChatThreadScreen(
                             minWidth = HyloMotion.MinimumTouchTarget,
                             minHeight = HyloMotion.MinimumTouchTarget,
                         )
+                        .shadow(
+                            elevation = 6.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = 0.16f),
+                            spotColor = Color.Black.copy(alpha = 0.18f),
+                        )
+                        .hyloFrostedGlass(
+                            backdropState = chatBackdropState,
+                            shape = CircleShape,
+                            blurRadius = 18.dp,
+                            tintColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            fallbackColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+                        )
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            coroutineScope.launch {
+                                listState.animateScrollToItem((totalTimelineCount - 1).coerceAtLeast(0))
+                            }
+                        }
                         .testTag(ChatTestTags.CHAT_JUMP_TO_BOTTOM_BUTTON),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ArrowDownward,
                         contentDescription = "Jump to latest message",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -564,8 +630,8 @@ fun ChatThreadScreen(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.Transparent,
-                                0.28f to dockBackdropSurface.copy(alpha = 0.78f),
-                                1.0f to dockBackdropSurface,
+                                0.45f to dockBackdropSurface.copy(alpha = 0.14f),
+                                1.0f to dockBackdropSurface.copy(alpha = 0.28f),
                             ),
                         ),
                     )
@@ -648,6 +714,7 @@ fun ChatThreadScreen(
 
                     FloatingComposerDock(
                         uiState = uiState,
+                        backdropState = chatBackdropState,
                         onDraftChanged = onDraftChanged,
                         onLaunchPhotoPicker = {
                             photoPickerLauncher.launch(
@@ -881,6 +948,7 @@ private fun ActiveChatTopBar(
             }
         }
 
+        val calmerMotion = LocalHyloCalmerMotion.current
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -893,15 +961,33 @@ private fun ActiveChatTopBar(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = uiState.sessionTitle.ifBlank { "New chat" },
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag(ChatTestTags.CHAT_TITLE_BUTTON),
-            )
+            val displayedTitle = uiState.sessionTitle.ifBlank { "New chat" }
+            AnimatedContent(
+                targetState = displayedTitle,
+                transitionSpec = {
+                    if (calmerMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(tween(durationMillis = 220)) + slideInVertically(tween(durationMillis = 220)) { it / 3 })
+                            .togetherWith(fadeOut(tween(durationMillis = 140)))
+                    }
+                },
+                label = "chatHeaderTitle",
+            ) { titleText ->
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = if (titleText == displayedTitle) {
+                        Modifier.testTag(ChatTestTags.CHAT_TITLE_BUTTON)
+                    } else {
+                        Modifier
+                    },
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1953,6 +2039,7 @@ private fun QueuedAdmissionsStrip(
 @Composable
 private fun FloatingComposerDock(
     uiState: ChatThreadUiState,
+    backdropState: HyloBackdropState,
     onDraftChanged: (String) -> Unit,
     onLaunchPhotoPicker: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -1994,6 +2081,7 @@ private fun FloatingComposerDock(
 
     HyloFloatingComposerBar(
         modifier = Modifier.testTag(ChatTestTags.CHAT_COMPOSER_BAR),
+        backdropState = backdropState,
         topContent = if (uiState.draftAttachments.isNotEmpty()) {
             {
                 LazyRow(

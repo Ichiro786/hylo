@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LoadingIndicatorDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SplitButtonDefaults
@@ -64,6 +65,7 @@ import androidx.compose.material3.ToggleFloatingActionButtonDefaults
 import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
@@ -580,23 +583,11 @@ fun HyloFloatingComposerBar(
     shadowElevation: Dp = 6.dp,
     showBorder: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
     contentPadding: PaddingValues = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+    backdropState: HyloBackdropState? = null,
     topContent: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val border = if (showBorder) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    } else {
-        null
-    }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = shape,
-        color = containerColor,
-        contentColor = contentColor,
-        tonalElevation = tonalElevation,
-        shadowElevation = shadowElevation,
-        border = border,
-    ) {
+    val barContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (topContent != null) {
                 topContent()
@@ -611,6 +602,47 @@ fun HyloFloatingComposerBar(
                 content = content,
             )
         }
+    }
+
+    if (backdropState != null) {
+        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (isDarkSurface) 4.dp else 8.dp,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                    spotColor = Color.Black.copy(alpha = 0.18f),
+                )
+                .hyloFrostedGlass(
+                    backdropState = backdropState,
+                    shape = shape,
+                    blurRadius = 22.dp,
+                    fallbackColor = containerColor.copy(alpha = 0.94f),
+                ),
+        ) {
+            CompositionLocalProvider(LocalContentColor provides contentColor) {
+                barContent()
+            }
+        }
+    } else {
+        val border = if (showBorder) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        } else {
+            null
+        }
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = shape,
+            color = containerColor,
+            contentColor = contentColor,
+            tonalElevation = tonalElevation,
+            shadowElevation = shadowElevation,
+            border = border,
+            content = barContent,
+        )
     }
 }
 
@@ -768,6 +800,7 @@ fun HyloFloatingBottomBar(
     selectedIndex: Int,
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    backdropState: HyloBackdropState? = null,
 ) {
     if (items.isEmpty()) return
 
@@ -807,6 +840,111 @@ fun HyloFloatingBottomBar(
         launch { pillRight.animateTo(targetRight, if (movingRight) lead else trail) }
     }
 
+    val pillColor = colorScheme.secondaryContainer.copy(
+        alpha = if (backdropState != null) 0.84f else 1f,
+    )
+
+    val barInnerContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (pillPlaced) {
+                val pillWidthDp = with(density) { (pillRight.value - pillLeft.value).coerceAtLeast(0f).toDp() }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
+                        .width(pillWidthDp)
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .background(pillColor),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = selectedIndex == index
+                    val bounds = itemBounds[index]
+                    val coverage = if (pillPlaced && bounds != null && (bounds.second - bounds.first) > 0f) {
+                        val overlap = (minOf(bounds.second, pillRight.value) - maxOf(bounds.first, pillLeft.value))
+                            .coerceAtLeast(0f)
+                        (overlap / (bounds.second - bounds.first)).coerceIn(0f, 1f)
+                    } else if (isSelected) {
+                        1f
+                    } else {
+                        0f
+                    }
+                    val tint = lerp(
+                        colorScheme.onSurfaceVariant,
+                        colorScheme.onSecondaryContainer,
+                        coverage,
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected && !calmerMotion) 1.08f else 1f,
+                        animationSpec = HyloMotion.spatialFast(),
+                        label = "nav_icon_pop_$index",
+                    )
+                    val tagModifier = if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
+                    val initialFallbackBg = if (!pillPlaced && isSelected) {
+                        pillColor
+                    } else {
+                        Color.Transparent
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPlaced { coords ->
+                                val x = coords.positionInParent().x
+                                itemBounds[index] = x to (x + coords.size.width)
+                            }
+                            .then(tagModifier)
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = 52.dp,
+                            )
+                            .clip(HyloShapeTokens.Full)
+                            .background(initialFallbackBg)
+                            .clickable(role = Role.Tab) {
+                                haptics(HyloHapticEvent.TICK)
+                                onSelectIndex(index)
+                            }
+                            .semantics { this.selected = isSelected }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = tint,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .scale(iconScale),
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.label,
+                            style = if (isSelected) {
+                                MaterialTheme.typography.labelSmallEmphasized
+                            } else {
+                                MaterialTheme.typography.labelSmall
+                            },
+                            color = tint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -814,114 +952,39 @@ fun HyloFloatingBottomBar(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            modifier = modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth(),
-            shape = HyloShapeTokens.Full,
-            color = colorScheme.surfaceContainerHigh,
-            tonalElevation = 3.dp,
-            shadowElevation = 6.dp,
-            border = if (isDarkSurface) BorderStroke(1.dp, colorScheme.outlineVariant) else null,
-        ) {
+        if (backdropState != null) {
             Box(
-                modifier = Modifier
+                modifier = modifier
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
-                    .padding(4.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (pillPlaced) {
-                    val pillWidthDp = with(density) { (pillRight.value - pillLeft.value).coerceAtLeast(0f).toDp() }
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
-                            .width(pillWidthDp)
-                            .height(52.dp)
-                            .clip(CircleShape)
-                            .background(colorScheme.secondaryContainer),
+                    .shadow(
+                        elevation = if (isDarkSurface) 4.dp else 8.dp,
+                        shape = HyloShapeTokens.Full,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.16f),
+                        spotColor = Color.Black.copy(alpha = 0.18f),
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items.forEachIndexed { index, item ->
-                        val isSelected = selectedIndex == index
-                        val bounds = itemBounds[index]
-                        val coverage = if (pillPlaced && bounds != null && (bounds.second - bounds.first) > 0f) {
-                            val overlap = (minOf(bounds.second, pillRight.value) - maxOf(bounds.first, pillLeft.value))
-                                .coerceAtLeast(0f)
-                            (overlap / (bounds.second - bounds.first)).coerceIn(0f, 1f)
-                        } else if (isSelected) {
-                            1f
-                        } else {
-                            0f
-                        }
-                        val tint = lerp(
-                            colorScheme.onSurfaceVariant,
-                            colorScheme.onSecondaryContainer,
-                            coverage,
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected && !calmerMotion) 1.08f else 1f,
-                            animationSpec = HyloMotion.spatialFast(),
-                            label = "nav_icon_pop_$index",
-                        )
-                        val tagModifier = if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
-                        val initialFallbackBg = if (!pillPlaced && isSelected) {
-                            colorScheme.secondaryContainer
-                        } else {
-                            Color.Transparent
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .onPlaced { coords ->
-                                    val x = coords.positionInParent().x
-                                    itemBounds[index] = x to (x + coords.size.width)
-                                }
-                                .then(tagModifier)
-                                .defaultMinSize(
-                                    minWidth = HyloMotion.MinimumTouchTarget,
-                                    minHeight = 52.dp,
-                                )
-                                .clip(HyloShapeTokens.Full)
-                                .background(initialFallbackBg)
-                                .clickable(role = Role.Tab) {
-                                    haptics(HyloHapticEvent.TICK)
-                                    onSelectIndex(index)
-                                }
-                                .semantics { this.selected = isSelected }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .scale(iconScale),
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = item.label,
-                                style = if (isSelected) {
-                                    MaterialTheme.typography.labelSmallEmphasized
-                                } else {
-                                    MaterialTheme.typography.labelSmall
-                                },
-                                color = tint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
+                    .hyloFrostedGlass(
+                        backdropState = backdropState,
+                        shape = HyloShapeTokens.Full,
+                        blurRadius = 24.dp,
+                        fallbackColor = colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    ),
+            ) {
+                barInnerContent()
             }
+        } else {
+            Surface(
+                modifier = modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth(),
+                shape = HyloShapeTokens.Full,
+                color = colorScheme.surfaceContainerHigh,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
+                border = if (isDarkSurface) BorderStroke(1.dp, colorScheme.outlineVariant) else null,
+                content = barInnerContent,
+            )
         }
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -59,13 +60,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +88,9 @@ import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
+import us.snakepit.hylo.core.designsystem.component.hyloBackdropSource
+import us.snakepit.hylo.core.designsystem.component.rememberHyloBackdropState
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -130,7 +139,12 @@ private fun GroupRoomsRoster(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 12.dp,
+            end = 16.dp,
+            bottom = 12.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "rooms_top_actions") {
@@ -400,57 +414,91 @@ private fun ActiveGroupRoomConversation(
             }
         }
 
-        // Chronological Room Event Timeline
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(
-                items = uiState.activeRoomEvents,
-                key = { evt -> "${evt.seq}_${evt.eventId}" },
-            ) { evt ->
-                RoomEventCard(
-                    event = evt,
-                    onContinueDiscussion = { discussionId ->
-                        viewModel.continueRoomDiscussion(discussionId)
-                    },
-                )
+        // Chronological Room Event Timeline + Frosted Floating Composer
+        val roomListState = rememberLazyListState()
+        val roomBackdropState = rememberHyloBackdropState()
+        val density = LocalDensity.current
+        var roomComposerHeightPx by remember { mutableIntStateOf(0) }
+        val roomBottomPadding = if (roomComposerHeightPx > 0) {
+            with(density) { roomComposerHeightPx.toDp() + 16.dp }
+        } else {
+            112.dp
+        }
+        LaunchedEffect(roomListState, roomBackdropState) {
+            snapshotFlow {
+                roomListState.firstVisibleItemIndex to roomListState.firstVisibleItemScrollOffset
+            }.collect {
+                roomBackdropState.invalidate()
             }
         }
 
-        // Room Floating Composer Bar
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            HyloFloatingComposerBar {
-                OutlinedTextField(
-                    value = uiState.roomDraftText,
-                    onValueChange = viewModel::onRoomDraftChanged,
-                    placeholder = { Text("Message room or @mention an agent...") },
-                    maxLines = 4,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(AgentsStudioTestTags.ROOM_COMPOSER_INPUT),
-                    shape = HyloShapeTokens.Large,
-                )
-                FilledTonalIconButton(
-                    onClick = { viewModel.sendRoomMessage() },
-                    enabled = uiState.roomDraftText.trim().isNotEmpty() && !uiState.isSendingRoomMessage,
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = HyloMotion.MinimumTouchTarget,
-                            minHeight = HyloMotion.MinimumTouchTarget,
-                        )
-                        .testTag(AgentsStudioTestTags.ROOM_SEND_BUTTON),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send to room")
+            LazyColumn(
+                state = roomListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hyloBackdropSource(
+                        state = roomBackdropState,
+                        contentKey = uiState.activeRoomEvents.size,
+                    ),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 12.dp,
+                    end = 16.dp,
+                    bottom = roomBottomPadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(
+                    items = uiState.activeRoomEvents,
+                    key = { evt -> "${evt.seq}_${evt.eventId}" },
+                ) { evt ->
+                    RoomEventCard(
+                        event = evt,
+                        onContinueDiscussion = { discussionId ->
+                            viewModel.continueRoomDiscussion(discussionId)
+                        },
+                    )
+                }
+            }
+
+            // Room Frosted Floating Composer Bar
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { roomComposerHeightPx = it.height }
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                HyloFloatingComposerBar(backdropState = roomBackdropState) {
+                    OutlinedTextField(
+                        value = uiState.roomDraftText,
+                        onValueChange = viewModel::onRoomDraftChanged,
+                        placeholder = { Text("Message room or @mention an agent...") },
+                        maxLines = 4,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(AgentsStudioTestTags.ROOM_COMPOSER_INPUT),
+                        shape = HyloShapeTokens.Large,
+                    )
+                    FilledTonalIconButton(
+                        onClick = { viewModel.sendRoomMessage() },
+                        enabled = uiState.roomDraftText.trim().isNotEmpty() && !uiState.isSendingRoomMessage,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .testTag(AgentsStudioTestTags.ROOM_SEND_BUTTON),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send to room")
+                    }
                 }
             }
         }

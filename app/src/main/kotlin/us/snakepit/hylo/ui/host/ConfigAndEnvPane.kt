@@ -130,6 +130,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardGroup
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
@@ -415,7 +416,12 @@ private fun SchemaConfigSubPane(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 8.dp,
+                        end = 16.dp,
+                        bottom = 8.dp + LocalHyloFloatingBarInset.current,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(subGroups, key = { it.first ?: "_all" }) { (groupTitle, groupFields) ->
@@ -454,7 +460,12 @@ private fun SchemaConfigSubPane(
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 8.dp,
+                end = 16.dp,
+                bottom = 8.dp + LocalHyloFloatingBarInset.current,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "config_search_bar") {
@@ -1349,7 +1360,12 @@ private fun RawYamlConfigSubPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(
+                start = 16.dp,
+                top = 8.dp,
+                end = 16.dp,
+                bottom = 8.dp + LocalHyloFloatingBarInset.current,
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
@@ -1452,7 +1468,12 @@ private fun EnvSecretsSubPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "env_security_header") {

@@ -15,12 +15,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -91,6 +93,8 @@ import us.snakepit.hylo.core.protocol.SessionMutateParams
 import us.snakepit.hylo.core.protocol.SessionMutateResult
 import us.snakepit.hylo.core.protocol.SessionSteerParams
 import us.snakepit.hylo.core.protocol.SessionSteerResult
+import us.snakepit.hylo.core.protocol.SessionTitleParams
+import us.snakepit.hylo.core.protocol.SessionTitleResult
 import us.snakepit.hylo.core.protocol.SessionUndoParams
 import us.snakepit.hylo.core.protocol.SessionUndoResult
 import us.snakepit.hylo.core.protocol.SlashCompletionItem
@@ -167,6 +171,8 @@ class ChatThreadViewModel internal constructor(
     val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
     private val photoAttachmentEncoder: PhotoAttachmentEncoder,
     private val submissionIdProvider: () -> String = { UUID.randomUUID().toString() },
+    private val autoTitleInitialGraceMs: Long = DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS,
+    private val autoTitlePendingTimeoutMs: Long = DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS,
 ) : ViewModel() {
 
     @Inject
@@ -197,8 +203,14 @@ class ChatThreadViewModel internal constructor(
         Collections.synchronizedSet(LinkedHashSet())
     private val syntheticIdCounter = AtomicLong(0L)
     private var attachJob: Job? = null
+    private var autoTitleJob: Job? = null
     private var slashCompleteJob: Job? = null
     private val attachmentUploadJobs = ConcurrentHashMap<String, Job>()
+    private val autoTitleAttemptedSessionIds: MutableSet<String> =
+        Collections.synchronizedSet(LinkedHashSet())
+    private val manuallyRenamedSessionIds: MutableSet<String> =
+        Collections.synchronizedSet(LinkedHashSet())
+    private val manualRenameTitlesBySession = ConcurrentHashMap<String, String>()
 
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
 
@@ -361,6 +373,50 @@ class ChatThreadViewModel internal constructor(
             }
         }
 
+        // Keep live chat header title synced with Room `session_summaries` updates (renames, roster sync, server events).
+        viewModelScope.launch {
+            workingState
+                .map { state ->
+                    val sid = state.storedSessionId?.takeIf { it.isNotBlank() } ?: state.activeSessionId
+                    if (state.machineId.isBlank() || sid.isNullOrBlank()) {
+                        null
+                    } else {
+                        Triple(state.machineId, state.profileName, sid)
+                    }
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { coords ->
+                    if (coords == null) {
+                        flowOf(null)
+                    } else {
+                        sessionSummaryDao.observeSession(
+                            machineId = coords.first,
+                            profileName = coords.second,
+                            sessionId = coords.third,
+                        )
+                    }
+                }
+                .collect { summary ->
+                    val rawTitle = summary?.title ?: return@collect
+                    val sanitized = SessionTitleGenerator.sanitizeTitle(rawTitle)
+                    if (SessionTitleGenerator.isUntitledSessionTitle(sanitized, summary.sessionId)) return@collect
+                    val expectedManual = manualRenameTitlesBySession[summary.sessionId]
+                    if (expectedManual != null && sanitized != expectedManual) {
+                        return@collect
+                    }
+                    workingState.update { state ->
+                        val matchesSession = state.machineId == summary.machineId &&
+                            state.profileName == summary.profileName &&
+                            (state.storedSessionId == summary.sessionId || state.activeSessionId == summary.sessionId)
+                        if (!matchesSession || state.sessionTitle == sanitized) {
+                            state
+                        } else {
+                            state.copy(sessionTitle = sanitized)
+                        }
+                    }
+                }
+        }
+
         // Reload full transcript if client.hello or session.events.since flags snapshot_required / replay_epoch change.
         viewModelScope.launch {
             gatewaySessionEngine.snapshotReloadRequired.collect { reloadSignal ->
@@ -449,6 +505,7 @@ class ChatThreadViewModel internal constructor(
         snapshot: CanonicalSnapshot,
     ) {
         attachJob?.cancel()
+        autoTitleJob?.cancel()
         persistCurrentDraft()
 
         val sid = snapshot.sessionId
@@ -462,7 +519,7 @@ class ChatThreadViewModel internal constructor(
             profileName = profileName,
             activeSessionId = sid,
             storedSessionId = snapshot.storedSessionId.ifBlank { sid },
-            sessionTitle = snapshot.info.title.orEmpty().ifBlank { "New chat" },
+            sessionTitle = SessionTitleGenerator.sanitizeTitle(snapshot.info.title.orEmpty()).ifBlank { "New chat" },
             modelLabel = snapshot.info.model.orEmpty(),
             isLoadingTranscript = false,
             isLoadingOlderTranscript = false,
@@ -508,6 +565,7 @@ class ChatThreadViewModel internal constructor(
         }
 
         attachJob?.cancel()
+        autoTitleJob?.cancel()
         persistCurrentDraft()
 
         val key = SessionDraftKey(machineId, profileName, sessionId)
@@ -519,7 +577,7 @@ class ChatThreadViewModel internal constructor(
             profileName = profileName,
             activeSessionId = sessionId,
             storedSessionId = sessionId,
-            sessionTitle = fallbackTitle.ifBlank { "New chat" },
+            sessionTitle = SessionTitleGenerator.sanitizeTitle(fallbackTitle).ifBlank { "New chat" },
             modelLabel = fallbackModel,
             isLoadingTranscript = true,
             draftText = restoredDraft,
@@ -538,6 +596,7 @@ class ChatThreadViewModel internal constructor(
 
     fun closeActiveSession() {
         attachJob?.cancel()
+        autoTitleJob?.cancel()
         slashCompleteJob?.cancel()
         attachmentUploadJobs.values.forEach { it.cancel() }
         attachmentUploadJobs.clear()
@@ -1288,10 +1347,26 @@ class ChatThreadViewModel internal constructor(
     }
 
     fun updateLocalTitle(newTitle: String) {
-        val trimmed = newTitle.trim()
-        if (trimmed.isNotEmpty()) {
-            workingState.update { it.copy(sessionTitle = trimmed) }
+        val sanitized = SessionTitleGenerator.sanitizeTitle(newTitle)
+        if (sanitized.isEmpty()) return
+        autoTitleJob?.cancel()
+        val cur = workingState.value
+        cur.activeSessionId?.takeIf { it.isNotBlank() }?.let { id ->
+            manuallyRenamedSessionIds.add(id)
+            manualRenameTitlesBySession[id] = sanitized
         }
+        cur.storedSessionId?.takeIf { it.isNotBlank() }?.let { id ->
+            manuallyRenamedSessionIds.add(id)
+            manualRenameTitlesBySession[id] = sanitized
+        }
+        workingState.update { it.copy(sessionTitle = sanitized) }
+        persistSessionTitleToRoom(
+            machineId = cur.machineId,
+            profileName = cur.profileName,
+            activeSessionId = cur.activeSessionId,
+            storedSessionId = cur.storedSessionId,
+            title = sanitized,
+        )
     }
 
     // ── server_requests Responders (`W2-D8`) ──────────────────────────────────────────────────────
@@ -1560,6 +1635,10 @@ class ChatThreadViewModel internal constructor(
     }
 
     private fun applySnapshotMetadata(snapshot: CanonicalSnapshot) {
+        var resolvedTitleToPersist: Triple<String, String?, String?>? = null
+        var profileForPersist = MachineEntity.DEFAULT_PROFILE_NAME
+        var machineForPersist = ""
+
         workingState.update { cur ->
             val matches = cur.activeSessionId == snapshot.sessionId ||
                 cur.activeSessionId == snapshot.storedSessionId ||
@@ -1568,7 +1647,21 @@ class ChatThreadViewModel internal constructor(
 
             val resolvedRuntimeId = snapshot.sessionId.ifBlank { cur.activeSessionId.orEmpty() }
             val resolvedStoredId = snapshot.storedSessionId.ifBlank { resolvedRuntimeId }
-            val resolvedTitle = snapshot.info.title?.takeIf { it.isNotBlank() } ?: cur.sessionTitle
+            val snapshotSanitizedTitle = snapshot.info.title?.let(SessionTitleGenerator::sanitizeTitle).orEmpty()
+            val hasValidSnapshotTitle = snapshotSanitizedTitle.isNotEmpty() &&
+                !SessionTitleGenerator.isUntitledSessionTitle(snapshotSanitizedTitle, resolvedRuntimeId, resolvedStoredId)
+            val manualLockedTitle = manualRenameTitlesBySession[resolvedStoredId]
+                ?: manualRenameTitlesBySession[resolvedRuntimeId]
+            val resolvedTitle = when {
+                manualLockedTitle != null -> manualLockedTitle
+                hasValidSnapshotTitle -> snapshotSanitizedTitle
+                else -> cur.sessionTitle
+            }
+            if (hasValidSnapshotTitle && manualLockedTitle == null) {
+                machineForPersist = cur.machineId
+                profileForPersist = cur.profileName
+                resolvedTitleToPersist = Triple(snapshotSanitizedTitle, resolvedRuntimeId, resolvedStoredId)
+            }
             val resolvedModel = snapshot.info.model?.takeIf { it.isNotBlank() } ?: cur.modelLabel
             val resolvedProvider = snapshot.info.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderSlug
             val resolvedEffort = snapshot.info.reasoningEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
@@ -1600,18 +1693,34 @@ class ChatThreadViewModel internal constructor(
                 usageSummary = resolvedUsage,
             )
         }
+        resolvedTitleToPersist?.let { (title, runtimeSid, storedSid) ->
+            persistSessionTitleToRoom(
+                machineId = machineForPersist,
+                profileName = profileForPersist,
+                activeSessionId = runtimeSid,
+                storedSessionId = storedSid,
+                title = title,
+            )
+        }
     }
 
     private fun handleIncomingEventEnvelope(envelope: GatewayEventEnvelope) {
         val cur = workingState.value
         val activeSid = cur.activeSessionId ?: return
         val envSid = envelope.sessionId
+        val evt = envelope.event
+        val payloadSessionIds = when (evt) {
+            is GatewayEvent.SessionTitle -> evt.payload.candidateSessionIds()
+            else -> emptySet()
+        }
         val matchesActive = if (!envSid.isNullOrBlank()) {
-            envSid == activeSid || envSid == cur.storedSessionId
+            envSid == activeSid ||
+                envSid == cur.storedSessionId ||
+                activeSid in payloadSessionIds ||
+                (!cur.storedSessionId.isNullOrBlank() && cur.storedSessionId in payloadSessionIds)
         } else {
-            val evt = envelope.event
-            (evt is GatewayEvent.SessionTitle &&
-                (evt.payload.sessionId == activeSid || evt.payload.sessionId == cur.storedSessionId)) ||
+            activeSid in payloadSessionIds ||
+                (!cur.storedSessionId.isNullOrBlank() && cur.storedSessionId in payloadSessionIds) ||
                 evt is GatewayEvent.BtwComplete ||
                 evt is GatewayEvent.BackgroundComplete
         }
@@ -1649,6 +1758,32 @@ class ChatThreadViewModel internal constructor(
                 envelope = envelope,
                 promotedAdmission = matchedQueued,
             )
+        }
+
+        val updatedState = workingState.value
+        val eventTitle = extractTitleFromIncomingEvent(
+            event = evt,
+            activeSessionId = updatedState.activeSessionId,
+            storedSessionId = updatedState.storedSessionId,
+        )
+        if (eventTitle != null) {
+            autoTitleJob?.cancel()
+            updatedState.activeSessionId?.takeIf { it.isNotBlank() }?.let { manualRenameTitlesBySession.remove(it) }
+            updatedState.storedSessionId?.takeIf { it.isNotBlank() }?.let { manualRenameTitlesBySession.remove(it) }
+            val resolvedProfile = (evt as? GatewayEvent.SessionTitle)?.payload?.profile
+                ?.takeIf { it.isNotBlank() }
+                ?: updatedState.profileName
+            persistSessionTitleToRoom(
+                machineId = updatedState.machineId,
+                profileName = resolvedProfile,
+                activeSessionId = updatedState.activeSessionId,
+                storedSessionId = updatedState.storedSessionId,
+                title = eventTitle,
+            )
+        }
+
+        if (evt is GatewayEvent.MessageComplete) {
+            maybeScheduleAutoSessionTitle(machineId = updatedState.machineId)
         }
     }
 
@@ -1903,8 +2038,11 @@ class ChatThreadViewModel internal constructor(
             }
 
             is GatewayEvent.SessionTitle -> {
-                if (event.payload.title.isNotBlank()) {
-                    state.copy(sessionTitle = event.payload.title)
+                val sanitized = SessionTitleGenerator.sanitizeTitle(event.payload.title)
+                if (sanitized.isNotEmpty() &&
+                    !SessionTitleGenerator.isUntitledSessionTitle(sanitized, state.activeSessionId, state.storedSessionId)
+                ) {
+                    state.copy(sessionTitle = sanitized)
                 } else {
                     state
                 }
@@ -2080,9 +2218,11 @@ class ChatThreadViewModel internal constructor(
 
                     else -> {
                         val nextModel = model ?: state.modelLabel
+                        val eventTitle = extractTitleFromJsonPayload(obj, state.activeSessionId, state.storedSessionId)
                         state.copy(
                             sessionRevision = nextRev,
                             executionGeneration = nextGen,
+                            sessionTitle = eventTitle ?: state.sessionTitle,
                             modelLabel = nextModel,
                             activeProviderSlug = provider ?: state.activeProviderSlug,
                             reasoningEffort = eventEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
@@ -2099,9 +2239,11 @@ class ChatThreadViewModel internal constructor(
                 val model = (obj["model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 val provider = (obj["provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 val nextModel = model ?: state.modelLabel
+                val eventTitle = extractTitleFromJsonPayload(obj, state.activeSessionId, state.storedSessionId)
                 state.copy(
                     sessionRevision = nextRev,
                     executionGeneration = nextGen,
+                    sessionTitle = eventTitle ?: state.sessionTitle,
                     modelLabel = nextModel,
                     activeProviderSlug = provider ?: state.activeProviderSlug,
                     reasoningEffort = eventEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
@@ -2824,9 +2966,295 @@ class ChatThreadViewModel internal constructor(
         workingState.update { it.copy(pendingExpensiveModelConfirmation = null) }
     }
 
+    private fun persistSessionTitleToRoom(
+        machineId: String,
+        profileName: String,
+        activeSessionId: String?,
+        storedSessionId: String?,
+        title: String,
+    ) {
+        if (machineId.isBlank() || title.isBlank()) return
+        val ids = listOfNotNull(
+            activeSessionId?.takeIf { it.isNotBlank() },
+            storedSessionId?.takeIf { it.isNotBlank() },
+        ).distinct()
+        if (ids.isEmpty()) return
+        val resolvedProfile = profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        viewModelScope.launch {
+            for (id in ids) {
+                sessionSummaryDao.updateTitle(
+                    machineId = machineId,
+                    profileName = resolvedProfile,
+                    sessionId = id,
+                    title = title,
+                )
+            }
+        }
+    }
+
+    private fun extractTitleFromIncomingEvent(
+        event: GatewayEvent,
+        activeSessionId: String?,
+        storedSessionId: String?,
+    ): String? = when (event) {
+        is GatewayEvent.SessionTitle -> SessionTitleGenerator.sanitizeTitle(event.payload.title)
+            .takeIf { it.isNotEmpty() && !SessionTitleGenerator.isUntitledSessionTitle(it, activeSessionId, storedSessionId) }
+        is GatewayEvent.Unknown -> if (event.name == "session.updated" || event.name == "session.info") {
+            (event.rawPayload as? JsonObject)?.let { obj ->
+                extractTitleFromJsonPayload(obj, activeSessionId, storedSessionId)
+            }
+        } else {
+            null
+        }
+        else -> null
+    }
+
+    private fun extractTitleFromJsonPayload(
+        obj: JsonObject,
+        activeSessionId: String?,
+        storedSessionId: String?,
+    ): String? {
+        val raw = (obj["title"] as? JsonPrimitive)?.contentOrNull
+            ?: ((obj["payload"] as? JsonObject)?.get("title") as? JsonPrimitive)?.contentOrNull
+            ?: return null
+        val sanitized = SessionTitleGenerator.sanitizeTitle(raw)
+        return sanitized.takeIf {
+            it.isNotEmpty() && !SessionTitleGenerator.isUntitledSessionTitle(it, activeSessionId, storedSessionId)
+        }
+    }
+
+    private fun maybeScheduleAutoSessionTitle(machineId: String) {
+        val state = workingState.value
+        val runtimeSid = state.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        if (machineId.isBlank() || state.machineId != machineId) return
+        val storedSid = state.storedSessionId?.takeIf { it.isNotBlank() } ?: runtimeSid
+        if (runtimeSid in manuallyRenamedSessionIds || storedSid in manuallyRenamedSessionIds) return
+        if (runtimeSid in autoTitleAttemptedSessionIds || storedSid in autoTitleAttemptedSessionIds) return
+        if (!SessionTitleGenerator.isUntitledSessionTitle(state.sessionTitle, runtimeSid, storedSid)) return
+
+        val firstUserMsg = state.timeline
+            .filterIsInstance<TimelineItem.UserMessage>()
+            .firstOrNull { it.text.isNotBlank() || it.attachments.isNotEmpty() }
+            ?: return
+        val latestTurn = state.timeline.filterIsInstance<TimelineItem.AssistantTurn>().lastOrNull()
+        if (latestTurn != null &&
+            !latestTurn.turnError.isNullOrBlank() &&
+            latestTurn.concatenatedProse().isBlank() &&
+            latestTurn.parts.none { it is AssistantTurnPart.PluginBoard }
+        ) {
+            return
+        }
+
+        autoTitleAttemptedSessionIds.add(runtimeSid)
+        autoTitleAttemptedSessionIds.add(storedSid)
+        autoTitleJob?.cancel()
+        autoTitleJob = viewModelScope.launch {
+            triggerAutomaticSessionTitle(
+                machineId = machineId,
+                profileName = state.profileName,
+                runtimeSessionId = runtimeSid,
+                storedSessionId = storedSid,
+                firstUserPrompt = firstUserMsg.text,
+                firstPromptHasAttachments = firstUserMsg.attachments.isNotEmpty(),
+            )
+        }
+    }
+
+    private suspend fun triggerAutomaticSessionTitle(
+        machineId: String,
+        profileName: String,
+        runtimeSessionId: String,
+        storedSessionId: String,
+        firstUserPrompt: String,
+        firstPromptHasAttachments: Boolean,
+    ) {
+        fun stillNeedsAutoTitle(): Boolean {
+            val cur = workingState.value
+            val sameSession = cur.machineId == machineId &&
+                (cur.activeSessionId == runtimeSessionId || cur.storedSessionId == storedSessionId)
+            val manuallyRenamed = runtimeSessionId in manuallyRenamedSessionIds ||
+                storedSessionId in manuallyRenamedSessionIds
+            return sameSession &&
+                !manuallyRenamed &&
+                SessionTitleGenerator.isUntitledSessionTitle(cur.sessionTitle, runtimeSessionId, storedSessionId)
+        }
+
+        if (autoTitleInitialGraceMs > 0L) {
+            delay(autoTitleInitialGraceMs)
+        }
+        if (!stillNeedsAutoTitle()) return
+
+        val resolvedProfile = profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        val serverResult = try {
+            gatewaySessionEngine.sendRpc<SessionTitleParams, SessionTitleResult>(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_TITLE,
+                params = SessionTitleParams(
+                    sessionId = storedSessionId,
+                    profile = resolvedProfile,
+                    title = null,
+                ),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (serverResult != null) {
+            val serverTitle = SessionTitleGenerator.sanitizeTitle(serverResult.title)
+            if (serverTitle.isNotEmpty() &&
+                !SessionTitleGenerator.isUntitledSessionTitle(serverTitle, runtimeSessionId, storedSessionId)
+            ) {
+                applyAutoTitleIfEligible(
+                    machineId = machineId,
+                    profileName = resolvedProfile,
+                    runtimeSessionId = runtimeSessionId,
+                    storedSessionId = storedSessionId,
+                    title = serverTitle,
+                    requireUntitled = true,
+                )
+                return
+            }
+            if (serverResult.pending == true) {
+                withTimeoutOrNull(autoTitlePendingTimeoutMs) {
+                    workingState.first { st ->
+                        val differentSession = st.machineId != machineId ||
+                            (st.activeSessionId != runtimeSessionId && st.storedSessionId != storedSessionId)
+                        val manuallyRenamed = runtimeSessionId in manuallyRenamedSessionIds ||
+                            storedSessionId in manuallyRenamedSessionIds
+                        differentSession ||
+                            manuallyRenamed ||
+                            !SessionTitleGenerator.isUntitledSessionTitle(st.sessionTitle, runtimeSessionId, storedSessionId)
+                    }
+                }
+                if (!stillNeedsAutoTitle()) return
+            }
+        }
+
+        if (!stillNeedsAutoTitle()) return
+        val fallbackTitle = SessionTitleGenerator.generateFallbackTitle(
+            userPrompt = firstUserPrompt,
+            hasAttachments = firstPromptHasAttachments,
+        )
+        if (fallbackTitle.isEmpty()) return
+
+        val applied = applyAutoTitleIfEligible(
+            machineId = machineId,
+            profileName = resolvedProfile,
+            runtimeSessionId = runtimeSessionId,
+            storedSessionId = storedSessionId,
+            title = fallbackTitle,
+            requireUntitled = true,
+        )
+        if (!applied) return
+
+        val hostConfirmed = persistAutoTitleToHostBestEffort(
+            machineId = machineId,
+            profileName = resolvedProfile,
+            sessionId = storedSessionId,
+            title = fallbackTitle,
+        )
+        if (!hostConfirmed.isNullOrBlank() && hostConfirmed != fallbackTitle) {
+            applyAutoTitleIfEligible(
+                machineId = machineId,
+                profileName = resolvedProfile,
+                runtimeSessionId = runtimeSessionId,
+                storedSessionId = storedSessionId,
+                title = hostConfirmed,
+                requireUntitled = false,
+            )
+        }
+    }
+
+    private fun applyAutoTitleIfEligible(
+        machineId: String,
+        profileName: String,
+        runtimeSessionId: String,
+        storedSessionId: String,
+        title: String,
+        requireUntitled: Boolean,
+    ): Boolean {
+        val sanitized = SessionTitleGenerator.sanitizeTitle(title)
+        if (sanitized.isEmpty()) return false
+        var updated = false
+        workingState.update { cur ->
+            val sameSession = cur.machineId == machineId &&
+                (cur.activeSessionId == runtimeSessionId || cur.storedSessionId == storedSessionId)
+            val manuallyRenamed = runtimeSessionId in manuallyRenamedSessionIds ||
+                storedSessionId in manuallyRenamedSessionIds
+            if (!sameSession || manuallyRenamed) return@update cur
+            if (requireUntitled &&
+                !SessionTitleGenerator.isUntitledSessionTitle(cur.sessionTitle, runtimeSessionId, storedSessionId)
+            ) {
+                return@update cur
+            }
+            updated = true
+            cur.copy(sessionTitle = sanitized)
+        }
+        if (updated) {
+            persistSessionTitleToRoom(
+                machineId = machineId,
+                profileName = profileName,
+                activeSessionId = runtimeSessionId,
+                storedSessionId = storedSessionId,
+                title = sanitized,
+            )
+        }
+        return updated
+    }
+
+    private suspend fun persistAutoTitleToHostBestEffort(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        title: String,
+    ): String? {
+        return try {
+            val cur = workingState.value
+            val res = sendSessionMutationWithConflictRetry(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+                operation = "rename",
+                initialRevision = cur.sessionRevision,
+                initialGeneration = cur.executionGeneration,
+                payload = JsonObject(mapOf("title" to JsonPrimitive(title))),
+            )
+            res.title?.let(SessionTitleGenerator::sanitizeTitle)?.takeIf { it.isNotEmpty() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+            if (rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
+                try {
+                    val legacy = gatewaySessionEngine.sendRpc<SessionTitleParams, SessionTitleResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.SESSION_TITLE,
+                        params = SessionTitleParams(
+                            sessionId = sessionId,
+                            profile = profileName,
+                            title = title,
+                        ),
+                    )
+                    SessionTitleGenerator.sanitizeTitle(legacy.title).takeIf { it.isNotEmpty() }
+                } catch (innerCancelled: CancellationException) {
+                    throw innerCancelled
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     companion object {
         const val DEFAULT_TRANSCRIPT_LIMIT: Int = 100
         const val MAX_DRAFT_ATTACHMENTS: Int = 4
+        const val DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS: Long = 450L
+        const val DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS: Long = 8_000L
 
         /**
          * Builds the canonical `session.mutate(operation = "model")` payload. Every entry must be

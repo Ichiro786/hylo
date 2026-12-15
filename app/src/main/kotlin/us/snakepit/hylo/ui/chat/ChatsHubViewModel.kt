@@ -232,14 +232,56 @@ class ChatsHubViewModel @Inject constructor(
 
                 when (val event = envelope.event) {
                     is GatewayEvent.SessionTitle -> {
-                        val targetSid = event.payload.sessionId.ifBlank { sid }
-                        if (targetSid.isNotBlank() && event.payload.title.isNotBlank()) {
-                            sessionSummaryDao.updateTitle(
-                                machineId = machineId,
-                                profileName = profileName,
-                                sessionId = targetSid,
-                                title = event.payload.title,
-                            )
+                        val sanitized = SessionTitleGenerator.sanitizeTitle(event.payload.title)
+                        val targetProfile = event.payload.profile?.takeIf { it.isNotBlank() }
+                        val candidateIds = buildSet {
+                            addAll(event.payload.candidateSessionIds())
+                            if (sid.isNotBlank()) add(sid)
+                        }
+                        if (sanitized.isNotEmpty() && candidateIds.isNotEmpty()) {
+                            for (targetSid in candidateIds) {
+                                if (targetProfile != null) {
+                                    sessionSummaryDao.updateTitle(
+                                        machineId = machineId,
+                                        profileName = targetProfile,
+                                        sessionId = targetSid,
+                                        title = sanitized,
+                                    )
+                                } else {
+                                    sessionSummaryDao.updateTitleAcrossProfiles(
+                                        machineId = machineId,
+                                        sessionId = targetSid,
+                                        title = sanitized,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    is GatewayEvent.Unknown -> {
+                        if ((event.name == "session.updated" || event.name == "session.info") && sid.isNotBlank()) {
+                            val obj = event.rawPayload as? JsonObject
+                            val rawTitle = (obj?.get("title") as? JsonPrimitive)?.contentOrNull
+                                ?: ((obj?.get("payload") as? JsonObject)?.get("title") as? JsonPrimitive)?.contentOrNull
+                            val sanitized = rawTitle?.let(SessionTitleGenerator::sanitizeTitle).orEmpty()
+                            if (sanitized.isNotEmpty() && !SessionTitleGenerator.isUntitledSessionTitle(sanitized, sid)) {
+                                val targetProfile = (obj?.get("profile") as? JsonPrimitive)?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() }
+                                if (targetProfile != null) {
+                                    sessionSummaryDao.updateTitle(
+                                        machineId = machineId,
+                                        profileName = targetProfile,
+                                        sessionId = sid,
+                                        title = sanitized,
+                                    )
+                                } else {
+                                    sessionSummaryDao.updateTitleAcrossProfiles(
+                                        machineId = machineId,
+                                        sessionId = sid,
+                                        title = sanitized,
+                                    )
+                                }
+                            }
                         }
                     }
 

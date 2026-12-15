@@ -74,6 +74,29 @@ interface SessionSummaryDao {
         sessionId: String,
     ): SessionSummaryEntity?
 
+    @Query(
+        "SELECT * FROM session_summaries " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId " +
+            "LIMIT 1",
+    )
+    fun observeSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+    ): Flow<SessionSummaryEntity?>
+
+    @Query(
+        "UPDATE session_summaries " +
+            "SET title = :title, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND sessionId = :sessionId",
+    )
+    suspend fun updateTitleAcrossProfiles(
+        machineId: String,
+        sessionId: String,
+        title: String,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
     @Upsert
     suspend fun upsert(summary: SessionSummaryEntity)
 

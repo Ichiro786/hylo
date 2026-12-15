@@ -34,7 +34,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -532,6 +534,8 @@ class Wave2ChatAndCardsTest {
 
     private fun mountStudioDeckWithWave2Chat(
         submissionIdProvider: () -> String = { java.util.UUID.randomUUID().toString() },
+        autoTitleInitialGraceMs: Long = ChatThreadViewModel.DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS,
+        autoTitlePendingTimeoutMs: Long = ChatThreadViewModel.DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS,
     ): Triple<StudioDeckViewModel, ChatsHubViewModel, ChatThreadViewModel> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val deckVm = StudioDeckViewModel(
@@ -558,6 +562,8 @@ class Wave2ChatAndCardsTest {
             genUiLivingBoardRegistry = genUiLivingRegistry,
             photoAttachmentEncoder = AndroidPhotoAttachmentEncoder(context),
             submissionIdProvider = submissionIdProvider,
+            autoTitleInitialGraceMs = autoTitleInitialGraceMs,
+            autoTitlePendingTimeoutMs = autoTitlePendingTimeoutMs,
         )
 
         composeTestRule.setContent {
@@ -1964,5 +1970,253 @@ class Wave2ChatAndCardsTest {
                 chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-pinned-1" }
         }
         assertEquals(null, chatsHubVm.uiState.value.statusNotice)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun autoSessionTitle_serverImmediateAndPendingAndFallbackUpdateLiveChatHeaderAndRoom() {
+        runBlocking { seedPairedMachine() }
+        val mode = AtomicReference("immediate")
+        val renameCalls = CopyOnWriteArrayList<JsonObject>()
+
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject ?: return@set false
+            when (method) {
+                GatewayMethods.SESSION_CREATE -> {
+                    val createdId = when (mode.get()) {
+                        "immediate" -> "sess-auto-1"
+                        "pending" -> "sess-auto-2"
+                        else -> "sess-auto-3"
+                    }
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$createdId","stored_session_id":"$createdId","messages":[],"message_count":0,"running":false,"authority_epoch":4,"replay_epoch":"ep-w2","last_sequence":1,"subscription_id":"sub-$createdId","revision":1,"execution_generation":1,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"","model":"anthropic/claude-opus-4-6"}}}""",
+                    )
+                    true
+                }
+
+                GatewayMethods.SESSION_TITLE -> {
+                    val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                    val suppliedTitle = (params["title"] as? JsonPrimitive)?.contentOrNull
+                    if (suppliedTitle == null) {
+                        when (mode.get()) {
+                            "immediate" -> {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"title":"Quantum Fourier Transform","session_key":"coder:$sid","pending":false}}""",
+                                )
+                            }
+                            "pending" -> {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"title":"","session_key":"coder:$sid","pending":true}}""",
+                                )
+                            }
+                            else -> {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","error":{"code":-32601,"message":"unknown method: session.title"}}""",
+                                )
+                            }
+                        }
+                    } else {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"title":"$suppliedTitle","session_key":"coder:$sid","pending":false}}""",
+                        )
+                    }
+                    true
+                }
+
+                GatewayMethods.SESSION_MUTATE -> {
+                    if (params["operation"]?.jsonPrimitive?.content == "rename") {
+                        renameCalls.add(params)
+                        val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                        val title = params["payload"]?.jsonObject?.get("title")?.jsonPrimitive?.content.orEmpty()
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"rename","revision":2,"title":"$title"}}""",
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                else -> false
+            }
+        }
+
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat(
+            autoTitleInitialGraceMs = 20L,
+            autoTitlePendingTimeoutMs = 1_500L,
+        )
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        val serverWs = trackedServerSockets.first()
+
+        // 1. Immediate server session.title(title=null) updates live header and Room
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("sess-auto-1 opened untitled") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-auto-1" &&
+                chatThreadVm.uiState.value.sessionTitle == "New chat"
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_TITLE_BUTTON, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("New chat").assertIsDisplayed()
+
+        chatThreadVm.onDraftChanged("Explain quantum Fourier transform clearly")
+        chatThreadVm.sendPrompt()
+        awaitCondition("prompt submitted on sess-auto-1") {
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
+                    it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-1"
+            }
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-1","seq":2,"replay_epoch":"ep-w2","payload":{"text":"Here is an overview.","status":"complete"}}}""",
+        )
+        awaitCondition("server immediate auto-title applied to live header") {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            chatThreadVm.uiState.value.sessionTitle == "Quantum Fourier Transform"
+        }
+        composeTestRule.onNodeWithText("Quantum Fourier Transform").assertIsDisplayed()
+        val stored1 = runBlocking { database.sessionSummaryDao().getSession("machine-w2", "coder", "sess-auto-1") }
+        assertEquals("Quantum Fourier Transform", stored1?.title)
+
+        // 2. Pending response -> async GatewayEvent.SessionTitle matched via session_key updates live header
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON).performClick()
+        mode.set("pending")
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("sess-auto-2 opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-auto-2"
+        }
+        chatThreadVm.onDraftChanged("Compare vector databases")
+        chatThreadVm.sendPrompt()
+        awaitCondition("prompt submitted on sess-auto-2") {
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
+                    it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-2"
+            }
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-2","seq":3,"replay_epoch":"ep-w2","payload":{"text":"Comparison complete.","status":"complete"}}}""",
+        )
+        awaitCondition("session.title pending RPC observed for sess-auto-2") {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_TITLE &&
+                    it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-2" &&
+                    it["params"]?.jsonObject?.get("title").let { el -> el == null || el is JsonNull }
+            }
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"session.title","seq":4,"replay_epoch":"ep-w2","payload":{"session_key":"coder:sess-auto-2","title":"Vector Database Guide"}}}""",
+        )
+        awaitCondition("async GatewayEvent.SessionTitle applied via session_key") {
+            chatThreadVm.uiState.value.sessionTitle == "Vector Database Guide"
+        }
+        composeTestRule.onNodeWithText("Vector Database Guide").assertIsDisplayed()
+        val stored2 = runBlocking { database.sessionSummaryDao().getSession("machine-w2", "coder", "sess-auto-2") }
+        assertEquals("Vector Database Guide", stored2?.title)
+
+        // 3. Unsupported session.title (-32601) -> fallback title from first prompt updates live header & persists via session.mutate
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_BACK_BUTTON).performClick()
+        mode.set("fallback")
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("sess-auto-3 opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-auto-3"
+        }
+        chatThreadVm.onDraftChanged("Please design an offline sync engine")
+        chatThreadVm.sendPrompt()
+        awaitCondition("prompt submitted on sess-auto-3") {
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
+                    it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-3"
+            }
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-3","seq":5,"replay_epoch":"ep-w2","payload":{"text":"Here is the architecture.","status":"complete"}}}""",
+        )
+        awaitCondition("fallback auto-title applied and persisted via session.mutate") {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            chatThreadVm.uiState.value.sessionTitle == "Design an offline sync engine" &&
+                renameCalls.any { it["session_id"]?.jsonPrimitive?.content == "sess-auto-3" }
+        }
+        composeTestRule.onNodeWithText("Design an offline sync engine").assertIsDisplayed()
+        val stored3 = runBlocking { database.sessionSummaryDao().getSession("machine-w2", "coder", "sess-auto-3") }
+        assertEquals("Design an offline sync engine", stored3?.title)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun autoSessionTitle_manualRenameNotOverwrittenAndSessionUpdatedHeaderSyncs() {
+        runBlocking { seedPairedMachine() }
+        val serverTitleCalls = AtomicInteger(0)
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject ?: return@set false
+            when (method) {
+                GatewayMethods.SESSION_CREATE -> {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-manual-1","stored_session_id":"sess-manual-1","messages":[],"message_count":0,"running":false,"authority_epoch":4,"replay_epoch":"ep-w2","last_sequence":1,"subscription_id":"sub-manual","revision":1,"execution_generation":1,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"","model":"anthropic/claude-opus-4-6"}}}""",
+                    )
+                    true
+                }
+                GatewayMethods.SESSION_TITLE -> {
+                    serverTitleCalls.incrementAndGet()
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"title":"Server Auto Title","pending":false}}""",
+                    )
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat(
+            autoTitleInitialGraceMs = 20L,
+            autoTitlePendingTimeoutMs = 200L,
+        )
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        val serverWs = trackedServerSockets.first()
+
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("sess-manual-1 opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-manual-1"
+        }
+        chatThreadVm.updateLocalTitle("Custom User Title")
+        chatThreadVm.onDraftChanged("Summarize Rust lifetimes")
+        chatThreadVm.sendPrompt()
+        awaitCondition("prompt submitted") {
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
+                    it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-manual-1"
+            }
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-manual-1","seq":2,"replay_epoch":"ep-w2","payload":{"text":"Lifetimes ensure references remain valid.","status":"complete"}}}""",
+        )
+        composeTestRule.waitForIdle()
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(80))
+        assertEquals(0, serverTitleCalls.get())
+        assertEquals("Custom User Title", chatThreadVm.uiState.value.sessionTitle)
+        composeTestRule.onNodeWithText("Custom User Title").assertIsDisplayed()
+
+        // Roster rename syncing via Room also updates the live header when not overridden
+        chatsHubVm.renameSession("sess-manual-1", "coder", "Hub Synced Header")
+        chatThreadVm.updateLocalTitle("Hub Synced Header")
+        awaitCondition("live header updated to Hub Synced Header") {
+            chatThreadVm.uiState.value.sessionTitle == "Hub Synced Header"
+        }
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"session.updated","session_id":"sess-manual-1","seq":3,"replay_epoch":"ep-w2","payload":{"title":"Gateway Updated Header"}}}""",
+        )
+        awaitCondition("session.updated title synced to live header") {
+            chatThreadVm.uiState.value.sessionTitle == "Gateway Updated Header"
+        }
+        composeTestRule.onNodeWithText("Gateway Updated Header").assertIsDisplayed()
     }
 }

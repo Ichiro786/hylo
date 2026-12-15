@@ -58,7 +58,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
@@ -85,7 +84,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -108,7 +109,10 @@ import us.snakepit.hylo.core.designsystem.component.HyloFloatingBottomBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloNavBarItem
 import us.snakepit.hylo.core.designsystem.component.HyloSpotlightMenuState
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.LocalHyloSpotlightMenuState
+import us.snakepit.hylo.core.designsystem.component.hyloBackdropSource
+import us.snakepit.hylo.core.designsystem.component.rememberHyloBackdropState
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
@@ -534,22 +538,74 @@ fun StudioDeckShell(
     } else {
         val compactInActiveRoom = uiState.currentDestination == TopLevelDestination.AGENTS &&
             agentsStudioState.activeRoom != null
-        Scaffold(
-            modifier = modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.surface,
-            bottomBar = {
-                if (!compactInActiveRoom) {
-                    val navItems = remember {
-                        TopLevelDestination.entries.map { dest ->
-                            HyloNavBarItem(
-                                key = dest.name,
-                                label = dest.label,
-                                selectedIcon = dest.selectedIcon,
-                                unselectedIcon = dest.unselectedIcon,
-                                testTag = "${StudioDeckTestTags.NAV_ITEM_PREFIX}${dest.name}",
-                            )
-                        }
+        val density = LocalDensity.current
+        val shellBackdropState = rememberHyloBackdropState()
+        var floatingBarHeightPx by remember { mutableIntStateOf(0) }
+        val floatingBarInset = if (compactInActiveRoom) {
+            0.dp
+        } else if (floatingBarHeightPx > 0) {
+            with(density) { floatingBarHeightPx.toDp() }
+        } else {
+            88.dp
+        }
+
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
+            CompositionLocalProvider(LocalHyloFloatingBarInset provides floatingBarInset) {
+                StudioMainWorkspace(
+                    uiState = uiState,
+                    useWideRail = false,
+                    isExpandedWindow = false,
+                    hideCompactChromeForRoom = compactInActiveRoom,
+                    chatsHubState = chatsHubState,
+                    chatThreadState = chatThreadState,
+                    agentsStudioState = agentsStudioState,
+                    routinesState = routinesState,
+                    hostControlState = hostControlState,
+                    chatsHubViewModel = chatsHubViewModel,
+                    chatThreadViewModel = chatThreadViewModel,
+                    agentsStudioViewModel = agentsStudioViewModel,
+                    routinesViewModel = routinesViewModel,
+                    hostControlViewModel = hostControlViewModel,
+                    onOpenBotChat = onOpenBotChatFromStudio,
+                    onLaunchExternalUrl = effectiveLaunchUrl,
+                    outerHorizontalPadding = 16.dp,
+                    centerHubTitleSymmetrically = false,
+                    onOpenMachineSheet = onOpenMachineSheet,
+                    onOpenAgentSwitcher = onOpenAgentSwitcher,
+                    onOpenAppearanceSheet = onOpenAppearanceSheet,
+                    onReconnect = onReconnect,
+                    onRequestReauth = onRequestReauth,
+                    onRequestAddMachine = onRequestAddMachine,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hyloBackdropSource(
+                            state = shellBackdropState,
+                            contentKey = uiState.currentDestination,
+                        ),
+                )
+            }
+
+            if (!compactInActiveRoom) {
+                val navItems = remember {
+                    TopLevelDestination.entries.map { dest ->
+                        HyloNavBarItem(
+                            key = dest.name,
+                            label = dest.label,
+                            selectedIcon = dest.selectedIcon,
+                            unselectedIcon = dest.unselectedIcon,
+                            testTag = "${StudioDeckTestTags.NAV_ITEM_PREFIX}${dest.name}",
+                        )
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .onSizeChanged { floatingBarHeightPx = it.height },
+                ) {
                     HyloFloatingBottomBar(
                         items = navItems,
                         selectedIndex = TopLevelDestination.entries.indexOf(uiState.currentDestination)
@@ -558,39 +614,10 @@ fun StudioDeckShell(
                             TopLevelDestination.entries.getOrNull(idx)?.let(onSelectDestination)
                         },
                         modifier = Modifier.testTag(StudioDeckTestTags.SHORT_NAV),
+                        backdropState = shellBackdropState,
                     )
                 }
-            },
-        ) { innerPadding ->
-            StudioMainWorkspace(
-                uiState = uiState,
-                useWideRail = false,
-                isExpandedWindow = false,
-                hideCompactChromeForRoom = compactInActiveRoom,
-                chatsHubState = chatsHubState,
-                chatThreadState = chatThreadState,
-                agentsStudioState = agentsStudioState,
-                routinesState = routinesState,
-                hostControlState = hostControlState,
-                chatsHubViewModel = chatsHubViewModel,
-                chatThreadViewModel = chatThreadViewModel,
-                agentsStudioViewModel = agentsStudioViewModel,
-                routinesViewModel = routinesViewModel,
-                hostControlViewModel = hostControlViewModel,
-                onOpenBotChat = onOpenBotChatFromStudio,
-                onLaunchExternalUrl = effectiveLaunchUrl,
-                outerHorizontalPadding = 16.dp,
-                centerHubTitleSymmetrically = false,
-                onOpenMachineSheet = onOpenMachineSheet,
-                onOpenAgentSwitcher = onOpenAgentSwitcher,
-                onOpenAppearanceSheet = onOpenAppearanceSheet,
-                onReconnect = onReconnect,
-                onRequestReauth = onRequestReauth,
-                onRequestAddMachine = onRequestAddMachine,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = innerPadding.calculateBottomPadding()),
-            )
+            }
         }
     }
 

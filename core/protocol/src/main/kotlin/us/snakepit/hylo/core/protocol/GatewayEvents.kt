@@ -220,8 +220,21 @@ data class MessageCompletePayload(
 @Serializable
 data class SessionTitlePayload(
     @SerialName("session_id") val sessionId: String = "",
+    @SerialName("stored_session_id") val storedSessionId: String = "",
+    @SerialName("session_key") val sessionKey: String = "",
+    val profile: String? = null,
     val title: String = "",
-)
+) {
+    fun candidateSessionIds(): Set<String> = buildSet {
+        if (sessionId.isNotBlank()) add(sessionId)
+        if (storedSessionId.isNotBlank()) add(storedSessionId)
+        if (sessionKey.isNotBlank()) {
+            add(sessionKey)
+            val tail = sessionKey.substringAfterLast(':', "")
+            if (tail.isNotBlank()) add(tail)
+        }
+    }
+}
 
 @Serializable
 data class SessionUsagePayload(

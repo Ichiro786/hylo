@@ -107,6 +107,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
+import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.hyloSpotlightDim
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -158,6 +159,7 @@ fun ChatsHubScreen(
     var sessionPendingRename by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     val fabHaptics = rememberHyloHaptics()
+    val floatingBarInset = LocalHyloFloatingBarInset.current
 
     Surface(
         // Two-pane: the workspace only pads the status bar, so the roster and its FAB clear the
@@ -249,7 +251,7 @@ fun ChatsHubScreen(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 140.dp),
+                            contentPadding = PaddingValues(bottom = 140.dp + floatingBarInset),
                         ) {
                         if (uiState.pinnedSessions.isNotEmpty()) {
                             item(key = "pinned_header") {
@@ -345,7 +347,7 @@ fun ChatsHubScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
+                    .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + floatingBarInset),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

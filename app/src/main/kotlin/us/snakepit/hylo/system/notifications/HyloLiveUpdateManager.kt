@@ -251,11 +251,17 @@ class HyloLiveUpdateManager @Inject constructor(
             }
 
             is GatewayEvent.SessionTitle -> {
-                val targetKey = event.payload.sessionId.ifBlank { sessionId }.ifBlank { primaryActiveSessionKey() }
-                    ?: return
-                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: return
-                if (event.payload.title.isNotBlank()) {
-                    publishLiveUpdateForSession(targetKey, current.copy(title = event.payload.title))
+                val matchedKey = synchronized(runLock) {
+                    val candidates = buildList {
+                        addAll(event.payload.candidateSessionIds())
+                        if (sessionId.isNotBlank()) add(sessionId)
+                    }
+                    candidates.firstOrNull { activeRuns.containsKey(it) } ?: primaryActiveSessionKey()
+                } ?: return
+                val current = synchronized(runLock) { activeRuns[matchedKey]?.snapshot } ?: return
+                val sanitizedTitle = event.payload.title.trim()
+                if (sanitizedTitle.isNotEmpty()) {
+                    publishLiveUpdateForSession(matchedKey, current.copy(title = sanitizedTitle))
                 }
             }
 
