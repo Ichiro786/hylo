@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 
@@ -50,66 +51,25 @@ fun RoutinesHubScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoutinesHubTab.entries.forEach { tab ->
-                val selected = uiState.selectedTab == tab
-                Surface(
-                    onClick = { viewModel.selectTab(tab) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.secondaryContainer
+            HyloConnectedButtonGroup(
+                items = RoutinesHubTab.entries,
+                selectedItem = uiState.selectedTab,
+                onSelect = viewModel::selectTab,
+                labelProvider = { tab ->
+                    if (tab == RoutinesHubTab.INBOX && uiState.unreadInboxCount > 0) {
+                        "${tab.label} (${uiState.unreadInboxCount})"
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        },
-                    ),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                        .testTag("${RoutinesTestTags.TAB_PREFIX}${tab.name}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = if (selected) {
-                                MaterialTheme.typography.labelLargeEmphasized
-                            } else {
-                                MaterialTheme.typography.labelLarge
-                            },
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (tab == RoutinesHubTab.INBOX && uiState.unreadInboxCount > 0) {
-                            Badge(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ) {
-                                Text(uiState.unreadInboxCount.toString())
-                            }
-                        }
+                        tab.label
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
+                },
+                itemTestTag = { "${RoutinesTestTags.TAB_PREFIX}${it.name}" },
+                accessibilityRole = Role.Tab,
+                modifier = Modifier.weight(1f),
+            )
 
             IconButton(
                 onClick = viewModel::refreshCurrentTab,

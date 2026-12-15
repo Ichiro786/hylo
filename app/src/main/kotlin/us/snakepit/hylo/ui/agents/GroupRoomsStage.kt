@@ -3,6 +3,8 @@
 package us.snakepit.hylo.ui.agents
 
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +31,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -508,16 +515,39 @@ private fun ActiveGroupRoomConversation(
                     .onSizeChanged { roomComposerHeightPx = it.height },
             ) {
                 HyloFloatingComposerBar(backdropState = roomBackdropState) {
-                    OutlinedTextField(
-                        value = uiState.roomDraftText,
-                        onValueChange = viewModel::onRoomDraftChanged,
-                        placeholder = { Text("Message room or @mention an agent...") },
-                        maxLines = 4,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .testTag(AgentsStudioTestTags.ROOM_COMPOSER_INPUT),
-                        shape = HyloShapeTokens.Large,
-                    )
+                            .defaultMinSize(minHeight = 44.dp)
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (uiState.roomDraftText.isEmpty()) {
+                            Text(
+                                text = "Message room or @mention an agent...",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                        BasicTextField(
+                            value = uiState.roomDraftText,
+                            onValueChange = viewModel::onRoomDraftChanged,
+                            maxLines = 4,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "Message room or mention an agent"
+                                }
+                                .testTag(AgentsStudioTestTags.ROOM_COMPOSER_INPUT),
+                        )
+                    }
                     FilledTonalIconButton(
                         onClick = { viewModel.sendRoomMessage() },
                         enabled = uiState.roomDraftText.trim().isNotEmpty() && !uiState.isSendingRoomMessage,
@@ -613,8 +643,8 @@ private fun RoomEventCard(
             ) {
                 Surface(
                     shape = HyloShapeTokens.LargeIncreased,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     SelectionContainer {
                         Text(
@@ -636,44 +666,40 @@ private fun RoomEventCard(
             val senderLabel = event.actor.displayName?.takeIf { it.isNotBlank() }
                 ?: event.actor.profile?.takeIf { it.isNotBlank() }
                 ?: event.actor.id
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = HyloShapeTokens.Large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val shape = AgentShapeId.fromIdOrDefault(
-                            AgentIdentityDefaults.defaultShapeIdForProfile(event.actor.profile ?: senderLabel),
-                        )
-                        AgentPolygonAvatar(
-                            shapeId = shape,
-                            contentDescription = null,
-                            monogram = senderLabel.take(1).uppercase(),
-                            visualSize = 28.dp,
-                        )
-                        Text(
-                            text = senderLabel,
-                            style = MaterialTheme.typography.labelLargeEmphasized,
-                        )
-                    }
-                    SelectionContainer {
-                        MarkdownContent(
-                            markdown = text,
-                            keyPrefix = "room_${event.eventId}_${event.seq}",
-                        )
-                    }
-                    ChatLinkPreviewStrip(
-                        text = text,
-                        enabled = linkPreviewsEnabled,
+                    val shape = AgentShapeId.fromIdOrDefault(
+                        AgentIdentityDefaults.defaultShapeIdForProfile(event.actor.profile ?: senderLabel),
+                    )
+                    AgentPolygonAvatar(
+                        shapeId = shape,
+                        contentDescription = null,
+                        monogram = senderLabel.take(1).uppercase(),
+                        visualSize = 28.dp,
+                    )
+                    Text(
+                        text = senderLabel,
+                        style = MaterialTheme.typography.labelLargeEmphasized,
                     )
                 }
+                SelectionContainer {
+                    MarkdownContent(
+                        markdown = text,
+                        keyPrefix = "room_${event.eventId}_${event.seq}",
+                    )
+                }
+                ChatLinkPreviewStrip(
+                    text = text,
+                    enabled = linkPreviewsEnabled,
+                )
             }
         }
 
@@ -887,13 +913,19 @@ private fun CreateOrEditRoomMembersSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .toggleable(
+                            value = checked,
+                            role = Role.Checkbox,
+                            onValueChange = { selectedSet[profile.profileName] = it },
+                        )
                         .testTag("${AgentsStudioTestTags.ROOM_CREATE_MEMBER_PREFIX}${profile.profileName}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Checkbox(
                         checked = checked,
-                        onCheckedChange = { selectedSet[profile.profileName] = it },
+                        onCheckedChange = null,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(profile.displayName, style = MaterialTheme.typography.bodyMediumEmphasized)

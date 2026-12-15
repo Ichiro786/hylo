@@ -477,6 +477,7 @@ private fun GatewayEndpointFormCard(
                     label = { Text("Machine label (optional)") },
                     placeholder = { Text("Studio workstation") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     shape = MaterialTheme.shapes.small,
                 )
 

@@ -2515,4 +2515,63 @@ class Wave2ChatAndCardsTest {
         composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_LINK_PREVIEW_PREFIX}0").assertDoesNotExist()
         composeTestRule.onNodeWithText("Jetpack Compose Docs").assertDoesNotExist()
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun uxAccessibilityAndArchiveUndo_exposesCustomActionsRenamesFromTitleAndUndoesArchive() {
+        runBlocking { seedPairedMachine() }
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("sessions loaded in chats hub") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-pinned-1" }
+        }
+
+        // A1: Session row exposes TalkBack CustomAccessibilityActions for Pin/Rename/Archive/Delete
+        val rowNode = composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}sess-pinned-1")
+            .fetchSemanticsNode()
+        val actionLabels = rowNode.config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
+            .map { it.label }
+        assertTrue(actionLabels.containsAll(listOf("Unpin", "Rename", "Archive", "Delete")))
+
+        // E2: Invoking Archive via accessibility action shows Undo snackbar and Archived filter chip
+        composeTestRule.runOnIdle {
+            rowNode.config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
+                .first { it.label == "Archive" }
+                .action()
+        }
+        awaitCondition("archive undo snackbar shown") {
+            composeTestRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Undo").performClick()
+        awaitCondition("archived session restored via Undo") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-pinned-1" }
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_ARCHIVED).assertIsDisplayed().performClick()
+        awaitCondition("archived filter toggled") {
+            chatsHubVm.uiState.value.showArchivedSessions
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_ARCHIVED).performClick()
+
+        // C3: ActiveChatTopBar separates Title (Rename) from Model/Thinking pill (Model Picker)
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("new chat open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+        val titleNode = composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_TITLE_BUTTON, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        assertEquals(
+            "Rename thread",
+            titleNode.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].label,
+        )
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        awaitCondition("model picker opened from subtitle pill") {
+            composeTestRule.onAllNodesWithText("Model for this chat").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 }

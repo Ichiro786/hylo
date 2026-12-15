@@ -921,7 +921,7 @@ fun HyloFloatingBottomBar(
                     ) {
                         Icon(
                             imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             tint = tint,
                             modifier = Modifier
                                 .size(20.dp)

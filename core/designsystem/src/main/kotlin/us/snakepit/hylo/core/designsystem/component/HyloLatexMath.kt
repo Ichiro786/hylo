@@ -1990,7 +1990,9 @@ fun HyloMathBlockCard(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = "Math formula: $latex" },
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Math formula: $latex"
+                    },
             ) {
                 val stageMinWidth = maxWidth
                 Box(

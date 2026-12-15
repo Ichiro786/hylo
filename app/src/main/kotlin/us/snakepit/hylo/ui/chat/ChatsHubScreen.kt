@@ -32,6 +32,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -66,6 +69,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -79,10 +86,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,6 +100,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -137,9 +150,11 @@ fun ChatsHubScreen(
     onToggleShowCronSessions: () -> Unit = {},
     onToggleShowBotSessions: () -> Unit = {},
     onToggleShowOtherProfiles: () -> Unit = {},
+    onToggleShowArchivedSessions: () -> Unit = {},
     onOpenSession: (SessionSummaryEntity) -> Unit,
     onTogglePin: (SessionSummaryEntity) -> Unit,
     onArchiveSession: (SessionSummaryEntity) -> Unit,
+    onUnarchiveSession: (SessionSummaryEntity) -> Unit = {},
     onRenameSession: (sessionId: String, profileName: String, newTitle: String) -> Unit,
     onDeleteSession: (sessionId: String, profileName: String) -> Unit,
     onLoadOlderSessions: () -> Unit,
@@ -160,6 +175,8 @@ fun ChatsHubScreen(
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     val fabHaptics = rememberHyloHaptics()
     val floatingBarInset = LocalHyloFloatingBarInset.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
 
     Surface(
         // Two-pane: the workspace only pads the status bar, so the roster and its FAB clear the
@@ -182,8 +199,10 @@ fun ChatsHubScreen(
                 ChatsFilterChipRow(
                     showCronSessions = uiState.showCronSessions,
                     showOtherProfiles = uiState.showOtherProfiles,
+                    showArchivedSessions = uiState.showArchivedSessions,
                     onToggleCron = onToggleShowCronSessions,
                     onToggleOtherProfiles = onToggleShowOtherProfiles,
+                    onToggleArchived = onToggleShowArchivedSessions,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
 
@@ -300,7 +319,24 @@ fun ChatsHubScreen(
                                 baseBackgroundColor = containerColor,
                                 onClick = { onOpenSession(session) },
                                 onTogglePin = { onTogglePin(session) },
-                                onArchive = { onArchiveSession(session) },
+                                onArchive = {
+                                    if (session.isArchived) {
+                                        onUnarchiveSession(session)
+                                    } else {
+                                        onArchiveSession(session)
+                                        snackbarScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "Archived \"${session.title.ifBlank { "thread" }}\"",
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                onUnarchiveSession(session)
+                                            }
+                                        }
+                                    }
+                                },
                                 onRequestRename = { sessionPendingRename = session },
                                 onRequestDelete = { sessionPendingDelete = session },
                             )
@@ -390,6 +426,13 @@ fun ChatsHubScreen(
                     )
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 88.dp, bottom = 16.dp + floatingBarInset),
+            )
         }
     }
 
@@ -537,6 +580,7 @@ private fun ChatsSearchPill(
                         color = colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
                 BasicTextField(
@@ -548,6 +592,9 @@ private fun ChatsSearchPill(
                     cursorBrush = SolidColor(colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics {
+                            contentDescription = "Search sessions, branches, or replies"
+                        }
                         .testTag(ChatTestTags.CHATS_SEARCH_INPUT),
                 )
             }
@@ -574,8 +621,10 @@ private fun ChatsSearchPill(
 private fun ChatsFilterChipRow(
     showCronSessions: Boolean,
     showOtherProfiles: Boolean,
+    showArchivedSessions: Boolean,
     onToggleCron: () -> Unit,
     onToggleOtherProfiles: () -> Unit,
+    onToggleArchived: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHyloHaptics()
@@ -600,6 +649,8 @@ private fun ChatsFilterChipRow(
                 (onToggleCron to ChatTestTags.CHATS_FILTER_CRON),
             Triple("Other profiles", showOtherProfiles, Icons.Rounded.Group) to
                 (onToggleOtherProfiles to ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
+            Triple("Archived", showArchivedSessions, Icons.Rounded.Archive) to
+                (onToggleArchived to ChatTestTags.CHATS_FILTER_ARCHIVED),
         ).forEach { (descriptor, actionAndTag) ->
             val (label, selected, icon) = descriptor
             val (onClick, tag) = actionAndTag
@@ -807,7 +858,7 @@ private fun SwipeableUnsegmentedSessionRow(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "Archive",
+                                    text = if (session.isArchived) "Unarchive" else "Archive",
                                     style = MaterialTheme.typography.labelMediumEmphasized,
                                 )
                             }
@@ -826,6 +877,10 @@ private fun SwipeableUnsegmentedSessionRow(
                     haptics(HyloHapticEvent.LONG_PRESS)
                     contextMenuOpen = true
                 },
+                onTogglePin = onTogglePin,
+                onRequestRename = onRequestRename,
+                onArchive = onArchive,
+                onRequestDelete = onRequestDelete,
             )
         }
 
@@ -851,7 +906,7 @@ private fun SwipeableUnsegmentedSessionRow(
                 },
             )
             HyloSegmentedMenuItem(
-                text = "Archive",
+                text = if (session.isArchived) "Unarchive" else "Archive",
                 icon = Icons.Rounded.Archive,
                 onClick = {
                     contextMenuOpen = false
@@ -879,6 +934,10 @@ private fun UnsegmentedSessionRowContent(
     baseBackgroundColor: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRequestRename: () -> Unit,
+    onArchive: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val rowBackground = if (isSelected) {
@@ -911,6 +970,26 @@ private fun UnsegmentedSessionRowContent(
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction(if (session.isPinned) "Unpin" else "Pin") {
+                        onTogglePin()
+                        true
+                    },
+                    CustomAccessibilityAction("Rename") {
+                        onRequestRename()
+                        true
+                    },
+                    CustomAccessibilityAction(if (session.isArchived) "Unarchive" else "Archive") {
+                        onArchive()
+                        true
+                    },
+                    CustomAccessibilityAction("Delete") {
+                        onRequestDelete()
+                        true
+                    },
+                )
+            }
             .testTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}${session.sessionId}"),
     ) {
         Row(
@@ -1153,6 +1232,15 @@ internal fun RenameSessionDialog(
                 onValueChange = { draftTitle = it },
                 singleLine = true,
                 label = { Text("Session title") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        val trimmed = draftTitle.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onConfirm(trimmed)
+                        }
+                    },
+                ),
                 shape = HyloShapeTokens.Small,
                 modifier = Modifier
                     .fillMaxWidth()

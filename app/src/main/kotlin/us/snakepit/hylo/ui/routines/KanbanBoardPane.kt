@@ -59,6 +59,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,7 +202,10 @@ internal fun KanbanBoardPane(
                 )
             }
         } else {
+            val laneListState = rememberLazyListState()
             LazyRow(
+                state = laneListState,
+                flingBehavior = rememberSnapFlingBehavior(lazyListState = laneListState),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -406,7 +414,7 @@ private fun KanbanTaskCardItem(
                     Box {
                         IconButton(
                             onClick = { moveMenuExpanded = true },
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.SwapHoriz,
@@ -497,9 +505,9 @@ private fun CreateKanbanBoardSheet(
     onDismiss: () -> Unit,
     onCreate: (slug: String, name: String, description: String) -> Unit,
 ) {
-    var slug by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    var slug by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
     val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -561,10 +569,10 @@ private fun CreateKanbanTaskSheet(
     onDismiss: () -> Unit,
     onCreate: (title: String, body: String, assignee: String?, priority: Int) -> Unit,
 ) {
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var assignee by remember { mutableStateOf("") }
-    var priority by remember { mutableIntStateOf(0) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    var assignee by rememberSaveable { mutableStateOf("") }
+    var priority by rememberSaveable { mutableIntStateOf(0) }
     val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -663,10 +671,10 @@ private fun KanbanTaskDetailSheet(
     onOpenSession: (sessionId: String, title: String) -> Unit,
 ) {
     val task = detail.task ?: return
-    var title by remember(task.id, task.title) { mutableStateOf(task.title) }
-    var body by remember(task.id, task.body) { mutableStateOf(task.body.orEmpty()) }
-    var assignee by remember(task.id, task.assignee) { mutableStateOf(task.assignee.orEmpty()) }
-    var commentDraft by remember { mutableStateOf("") }
+    var title by rememberSaveable(task.id, task.title) { mutableStateOf(task.title) }
+    var body by rememberSaveable(task.id, task.body) { mutableStateOf(task.body.orEmpty()) }
+    var assignee by rememberSaveable(task.id, task.assignee) { mutableStateOf(task.assignee.orEmpty()) }
+    var commentDraft by rememberSaveable(task.id) { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,

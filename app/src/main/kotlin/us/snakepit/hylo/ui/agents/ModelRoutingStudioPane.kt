@@ -433,6 +433,7 @@ fun ModelRoutingStudioPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
+                        var fallbackPendingRemoval by remember { mutableStateOf<Pair<Int, String>?>(null) }
                         uiState.fallbackProviders.forEachIndexed { idx, entry ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -446,8 +447,7 @@ fun ModelRoutingStudioPane(
                                 )
                                 IconButton(
                                     onClick = {
-                                        val next = uiState.fallbackProviders.filterIndexed { i, _ -> i != idx }
-                                        viewModel.saveFallbackProviders(next)
+                                        fallbackPendingRemoval = idx to "${entry.provider} / ${entry.model}"
                                     },
                                     modifier = Modifier.defaultMinSize(
                                         minWidth = HyloMotion.MinimumTouchTarget,
@@ -457,6 +457,32 @@ fun ModelRoutingStudioPane(
                                     Icon(Icons.Rounded.Delete, contentDescription = "Remove fallback")
                                 }
                             }
+                        }
+                        fallbackPendingRemoval?.let { (removeIdx, label) ->
+                            AlertDialog(
+                                onDismissRequest = { fallbackPendingRemoval = null },
+                                title = { Text("Remove fallback provider?") },
+                                text = { Text("Remove $label from the fallback routing chain?") },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            fallbackPendingRemoval = null
+                                            val next = uiState.fallbackProviders.filterIndexed { i, _ -> i != removeIdx }
+                                            viewModel.saveFallbackProviders(next)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "Remove",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { fallbackPendingRemoval = null }) {
+                                        Text("Cancel")
+                                    }
+                                },
+                            )
                         }
                     }
                 }

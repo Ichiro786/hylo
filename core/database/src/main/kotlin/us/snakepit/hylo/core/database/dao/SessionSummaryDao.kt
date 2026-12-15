@@ -40,6 +40,15 @@ interface SessionSummaryDao {
 
     @Query(
         "SELECT * FROM session_summaries " +
+            "WHERE machineId = :machineId AND isArchived = 1 " +
+            "ORDER BY lastActiveAtEpochMs DESC, sessionId ASC",
+    )
+    fun observeArchivedRosterAllProfiles(
+        machineId: String,
+    ): Flow<List<SessionSummaryEntity>>
+
+    @Query(
+        "SELECT * FROM session_summaries " +
             "WHERE machineId = :machineId AND profileName = :profileName AND isArchived = 0 " +
             "AND (title LIKE '%' || :query || '%' OR preview LIKE '%' || :query || '%' " +
             "OR lastReply LIKE '%' || :query || '%' OR sessionId LIKE '%' || :query || '%') " +

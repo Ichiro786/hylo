@@ -68,13 +68,17 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -124,7 +128,7 @@ fun ServerRequestDeck(
                 queueIndex = 0,
                 queueTotal = totalCount,
                 onRespond = { result -> onRespondApproval(frontRequest.id, result) },
-                modifier = modifier,
+                modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
             )
         }
 
@@ -135,7 +139,7 @@ fun ServerRequestDeck(
                 queueIndex = 0,
                 queueTotal = totalCount,
                 onRespond = { result -> onRespondClarify(frontRequest.id, result) },
-                modifier = modifier,
+                modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
 
@@ -174,7 +178,7 @@ fun ApprovalCard(
 
     var alwaysArmed by remember(requestId) { mutableStateOf(false) }
     var showFullPayload by remember(requestId) { mutableStateOf(false) }
-    var denyReason by remember(requestId) { mutableStateOf("") }
+    var denyReason by rememberSaveable(requestId) { mutableStateOf("") }
     // Read at click time: a tap confirming `Always` within ALWAYS_CONFIRM_MIN_INTERVAL_MS of arming is
     // a double-tap, not a deliberate second step.
     var armedAtMs by remember(requestId) { mutableLongStateOf(0L) }
@@ -579,13 +583,13 @@ fun ClarifyCard(
             listOf(ClarifyQuestion(qid = "q1", question = "Additional detail needed"))
         }
     }
-    var stepIndex by remember(requestId) { mutableIntStateOf(0) }
-    val selectedByQid = remember(requestId) { mutableStateMapOf<String, Set<String>>() }
-    val customTextByQid = remember(requestId) { mutableStateMapOf<String, String>() }
+    var stepIndex by rememberSaveable(requestId) { mutableIntStateOf(0) }
+    var selectedByQid by rememberSaveable(requestId) { mutableStateOf(emptyMap<String, List<String>>()) }
+    var customTextByQid by rememberSaveable(requestId) { mutableStateOf(emptyMap<String, String>()) }
 
     val safeStep = stepIndex.coerceIn(0, questions.lastIndex)
     val activeQuestion = questions[safeStep]
-    val activeSelected = selectedByQid[activeQuestion.qid].orEmpty()
+    val activeSelected = selectedByQid[activeQuestion.qid].orEmpty().toSet()
     val activeCustomText = customTextByQid[activeQuestion.qid].orEmpty()
     val colorScheme = MaterialTheme.colorScheme
 
@@ -662,7 +666,7 @@ fun ClarifyCard(
                                 } else {
                                     if (isChecked) emptySet() else setOf(choice)
                                 }
-                                selectedByQid[activeQuestion.qid] = updated
+                                selectedByQid = selectedByQid + (activeQuestion.qid to updated.toList())
                             },
                         )
                     }
@@ -672,7 +676,7 @@ fun ClarifyCard(
             OutlinedTextField(
                 value = activeCustomText,
                 onValueChange = { next ->
-                    customTextByQid[activeQuestion.qid] = next
+                    customTextByQid = customTextByQid + (activeQuestion.qid to next)
                 },
                 singleLine = true,
                 placeholder = {

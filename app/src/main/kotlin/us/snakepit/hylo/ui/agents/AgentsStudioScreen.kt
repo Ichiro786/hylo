@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -62,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +74,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +87,7 @@ import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
@@ -110,38 +116,15 @@ fun AgentsStudioScreen(
         // Hide the 4-pillar tab bar when inside an active full-bleed Group Room conversation.
         val insideActiveRoom = uiState.selectedTab == AgentsStudioTab.ROOMS && uiState.activeRoom != null
         if (!insideActiveRoom) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AgentsStudioTab.entries.forEach { tab ->
-                    val selected = uiState.selectedTab == tab
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            haptics(HyloHapticEvent.TICK)
-                            viewModel.selectTab(tab)
-                        },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                style = if (selected) {
-                                    MaterialTheme.typography.labelLargeEmphasized
-                                } else {
-                                    MaterialTheme.typography.labelLarge
-                                },
-                            )
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                            .testTag("${AgentsStudioTestTags.TAB_PREFIX}${tab.name}"),
-                    )
-                }
-            }
+            HyloConnectedButtonGroup(
+                items = AgentsStudioTab.entries,
+                selectedItem = uiState.selectedTab,
+                onSelect = viewModel::selectTab,
+                labelProvider = { it.label },
+                itemTestTag = { "${AgentsStudioTestTags.TAB_PREFIX}${it.name}" },
+                accessibilityRole = Role.Tab,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
 
         if (!uiState.statusNotice.isNullOrBlank()) {
@@ -435,34 +418,6 @@ private fun AgentsProfilesPane(
                                 Text("SOUL", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
                             OutlinedButton(
-                                onClick = { identityEditTarget = profile },
-                                shape = HyloShapeTokens.Full,
-                                border = cardButtonBorder,
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = cardButtonContentColor,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-                            ) {
-                                Text("Style", style = MaterialTheme.typography.labelMediumEmphasized)
-                            }
-                            OutlinedButton(
-                                onClick = { renameTarget = profile },
-                                shape = HyloShapeTokens.Full,
-                                border = cardButtonBorder,
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = cardButtonContentColor,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                    .testTag(
-                                        if (isActive) AgentsStudioTestTags.AGENT_RENAME_BUTTON else "rename_${profile.profileName}",
-                                    ),
-                            ) {
-                                Text("Rename", style = MaterialTheme.typography.labelMediumEmphasized)
-                            }
-                            OutlinedButton(
                                 onClick = { onOpenBotChat(profile) },
                                 shape = HyloShapeTokens.Full,
                                 border = cardButtonBorder,
@@ -474,23 +429,53 @@ private fun AgentsProfilesPane(
                             ) {
                                 Text("Bot Chat", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
-                            if (profile.profileName != MachineEntity.DEFAULT_PROFILE_NAME) {
-                                OutlinedButton(
-                                    onClick = { deleteTarget = profile },
-                                    shape = HyloShapeTokens.Full,
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+                            var profileActionsExpanded by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { profileActionsExpanded = true },
+                                    modifier = Modifier.defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
                                     ),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                        .testTag("delete_${profile.profileName}"),
                                 ) {
-                                    Text("Delete", style = MaterialTheme.typography.labelMediumEmphasized)
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "More actions for ${profile.displayName}",
+                                        tint = cardButtonContentColor,
+                                    )
+                                }
+                                HyloSegmentedDropdownMenu(
+                                    expanded = profileActionsExpanded,
+                                    onDismissRequest = { profileActionsExpanded = false },
+                                ) {
+                                    HyloSegmentedMenuItem(
+                                        text = "Style",
+                                        onClick = {
+                                            profileActionsExpanded = false
+                                            identityEditTarget = profile
+                                        },
+                                    )
+                                    HyloSegmentedMenuItem(
+                                        text = "Rename",
+                                        modifier = Modifier.testTag(
+                                            if (isActive) AgentsStudioTestTags.AGENT_RENAME_BUTTON else "rename_${profile.profileName}",
+                                        ),
+                                        onClick = {
+                                            profileActionsExpanded = false
+                                            renameTarget = profile
+                                        },
+                                    )
+                                    if (profile.profileName != MachineEntity.DEFAULT_PROFILE_NAME) {
+                                        HyloSegmentedMenuItem(
+                                            text = "Delete",
+                                            isDestructive = true,
+                                            modifier = Modifier.testTag("delete_${profile.profileName}"),
+                                            onClick = {
+                                                profileActionsExpanded = false
+                                                deleteTarget = profile
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -951,7 +936,10 @@ private fun AgentIdentityPickerSheet(
                                 haptics(HyloHapticEvent.TICK)
                                 selectedSeed = argb
                             }
-                            .semantics { contentDescription = seedLabel }
+                            .semantics {
+                                contentDescription = seedLabel
+                                selected = isSelected
+                            }
                             .testTag("${AgentsStudioTestTags.AGENT_SEED_OPTION_PREFIX}$idx"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1009,7 +997,9 @@ private fun AgentIdentityPickerSheet(
                             haptics(HyloHapticEvent.TICK)
                             selectedShape = shape
                         },
-                        modifier = Modifier.testTag("${AgentsStudioTestTags.AGENT_SHAPE_OPTION_PREFIX}${shape.name}"),
+                        modifier = Modifier
+                            .semantics { selected = isSelected }
+                            .testTag("${AgentsStudioTestTags.AGENT_SHAPE_OPTION_PREFIX}${shape.name}"),
                     )
                 }
             }
@@ -1153,7 +1143,7 @@ private fun RenameAgentDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var newName by remember(profile.profileName) { mutableStateOf(profile.displayName) }
+    var newName by rememberSaveable(profile.profileName) { mutableStateOf(profile.displayName) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename @${profile.profileName}", style = MaterialTheme.typography.titleLargeEmphasized) },
@@ -1186,9 +1176,9 @@ private fun EditAgentDetailsDialog(
     onSave: (description: String, provider: String, model: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var description by remember(profile.profileName) { mutableStateOf(profile.description) }
-    var provider by remember(profile.profileName) { mutableStateOf(profile.providerName) }
-    var model by remember(profile.profileName) { mutableStateOf(profile.modelName) }
+    var description by rememberSaveable(profile.profileName) { mutableStateOf(profile.description) }
+    var provider by rememberSaveable(profile.profileName) { mutableStateOf(profile.providerName) }
+    var model by rememberSaveable(profile.profileName) { mutableStateOf(profile.modelName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

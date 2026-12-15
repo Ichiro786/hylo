@@ -822,7 +822,10 @@ private fun RenderStructuredTableCell(
                 ),
                 color = if (url != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 modifier = if (url != null && onOpenUrl != null) {
-                    Modifier.clickable { onOpenUrl(url) }
+                    Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .clickable(role = Role.Button, onClickLabel = "Open link") { onOpenUrl(url) }
+                        .padding(vertical = 12.dp)
                 } else {
                     Modifier
                 },

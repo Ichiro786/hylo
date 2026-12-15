@@ -44,7 +44,7 @@
         <TextView
             android:id="@+id/widget_recents_btn_new"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="48dp"
             android:background="@drawable/widget_m3e_primary_pill"
             android:gravity="center"
             android:paddingStart="14dp"
@@ -68,7 +68,7 @@
     <TextView
         android:id="@+id/widget_recents_row_1"
         android:layout_width="match_parent"
-        android:layout_height="36dp"
+        android:layout_height="48dp"
         android:layout_marginTop="8dp"
         android:background="@drawable/widget_m3e_tonal_pill"
         android:ellipsize="end"
@@ -83,7 +83,7 @@
     <TextView
         android:id="@+id/widget_recents_row_2"
         android:layout_width="match_parent"
-        android:layout_height="36dp"
+        android:layout_height="48dp"
         android:layout_marginTop="6dp"
         android:background="@drawable/widget_m3e_tonal_pill"
         android:ellipsize="end"
@@ -98,7 +98,7 @@
     <TextView
         android:id="@+id/widget_recents_row_3"
         android:layout_width="match_parent"
-        android:layout_height="36dp"
+        android:layout_height="48dp"
         android:layout_marginTop="6dp"
         android:background="@drawable/widget_m3e_tonal_pill"
         android:ellipsize="end"

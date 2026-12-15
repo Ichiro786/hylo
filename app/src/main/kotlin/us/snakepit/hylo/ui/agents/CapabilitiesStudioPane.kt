@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,13 +61,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
@@ -93,35 +98,15 @@ fun CapabilitiesStudioPane(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CapabilitiesSubTab.entries.forEach { subTab ->
-                val selected = uiState.selectedCapabilitiesSubTab == subTab
-                FilterChip(
-                    selected = selected,
-                    onClick = { viewModel.selectCapabilitiesSubTab(subTab) },
-                    label = {
-                        Text(
-                            text = subTab.label,
-                            style = if (selected) {
-                                MaterialTheme.typography.labelLargeEmphasized
-                            } else {
-                                MaterialTheme.typography.labelLarge
-                            },
-                        )
-                    },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                        .testTag("${AgentsStudioTestTags.CAP_SUBTAB_PREFIX}${subTab.name}"),
-                )
-            }
-        }
+        HyloConnectedButtonGroup(
+            items = CapabilitiesSubTab.entries,
+            selectedItem = uiState.selectedCapabilitiesSubTab,
+            onSelect = viewModel::selectCapabilitiesSubTab,
+            labelProvider = { it.label },
+            itemTestTag = { "${AgentsStudioTestTags.CAP_SUBTAB_PREFIX}${it.name}" },
+            accessibilityRole = Role.Tab,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
 
         when (uiState.selectedCapabilitiesSubTab) {
             CapabilitiesSubTab.SKILLS -> SkillsHubSubPane(
@@ -237,6 +222,8 @@ private fun SkillsHubSubPane(
                         onValueChange = viewModel::onSkillHubSearchQueryChanged,
                         placeholder = { Text("Search Skills Hub...") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { viewModel.executeSkillHubSearch() }),
                         modifier = Modifier
                             .weight(1f)
                             .testTag(AgentsStudioTestTags.SKILLS_SEARCH_INPUT),
@@ -492,16 +479,13 @@ private fun InstalledSkillRow(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHyloHaptics()
-    HyloGroupedRowContainer(
-        index = index,
-        count = count,
-        outerRadius = 20.dp,
-        innerRadius = 6.dp,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.testTag("${AgentsStudioTestTags.SKILLS_ROW_PREFIX}${skill.name}"),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("${AgentsStudioTestTags.SKILLS_ROW_PREFIX}${skill.name}"),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -570,6 +554,10 @@ private fun InstalledSkillRow(
                 }
             }
         }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        )
     }
 }
 
@@ -1154,11 +1142,11 @@ private fun AddMcpServerDialog(
     onConfirm: (name: String, isHttp: Boolean, urlOrCommand: String, args: String, auth: String, bearerToken: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var isHttp by remember { mutableStateOf(true) }
-    var target by remember { mutableStateOf("") }
-    var args by remember { mutableStateOf("") }
-    var authMode by remember { mutableStateOf("none") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var isHttp by rememberSaveable { mutableStateOf(true) }
+    var target by rememberSaveable { mutableStateOf("") }
+    var args by rememberSaveable { mutableStateOf("") }
+    var authMode by rememberSaveable { mutableStateOf("none") }
     var bearerToken by remember { mutableStateOf("") }
     val haptics = rememberHyloHaptics()
 

@@ -136,10 +136,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -750,7 +754,9 @@ fun ChatThreadScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSecondaryContainer
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             Row(
                                 modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -1042,11 +1048,7 @@ private fun ActiveChatTopBar(
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(horizontal = symmetricCenterPadding)
-                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                .clip(HyloShapeTokens.Small)
-                .clickable(role = Role.Button, onClick = onOpenModelPicker)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .testTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON),
+                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1070,16 +1072,36 @@ private fun ActiveChatTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = if (titleText == displayedTitle) {
-                        Modifier.testTag(ChatTestTags.CHAT_TITLE_BUTTON)
-                    } else {
-                        Modifier
-                    },
+                    modifier = Modifier
+                        .clip(HyloShapeTokens.Small)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Rename thread",
+                            onClick = onOpenRename,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .then(
+                            if (titleText == displayedTitle) {
+                                Modifier.testTag(ChatTestTags.CHAT_TITLE_BUTTON)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .clip(HyloShapeTokens.Full)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Change model and thinking level",
+                        onClick = onOpenModelPicker,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON),
             ) {
                 val thinkingSuffix = uiState.reasoningBadgeLabel?.let { " · $it" }.orEmpty()
                 Text(
@@ -1583,7 +1605,9 @@ private fun AssistantTurnBlock(
                 shape = HyloShapeTokens.Small,
                 color = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Text(
                     text = turn.turnError,
@@ -1710,6 +1734,9 @@ private fun CollapsibleReasoningDisclosure(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                     .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
                     .padding(horizontal = 12.dp)
                     .testTag("${ChatTestTags.CHAT_REASONING_TOGGLE_PREFIX}$turnKey"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1742,7 +1769,7 @@ private fun CollapsibleReasoningDisclosure(
                 }
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "Collapse thoughts" else "Expand thoughts",
+                    contentDescription = null,
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier.rotate(chevronRotation),
                 )
@@ -1809,6 +1836,9 @@ private fun GroupedToolCallsPill(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                     .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1872,7 +1902,7 @@ private fun GroupedToolCallsPill(
 
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "Collapse tool details" else "Expand tool details",
+                    contentDescription = null,
                     tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier.rotate(chevronRotation),
                 )
@@ -2250,6 +2280,7 @@ private fun FloatingComposerDock(
                     color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
             BasicTextField(
@@ -2265,6 +2296,13 @@ private fun FloatingComposerDock(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics {
+                        contentDescription = if (uiState.isRunning) {
+                            "Steer or queue message for ${uiState.agentDisplayName}"
+                        } else {
+                            "Message ${uiState.agentDisplayName}"
+                        }
+                    }
                     .testTag(ChatTestTags.CHAT_COMPOSER_INPUT),
             )
         }

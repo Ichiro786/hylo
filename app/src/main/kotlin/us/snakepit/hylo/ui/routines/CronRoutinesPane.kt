@@ -44,8 +44,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -413,6 +418,7 @@ private fun CronJobCard(
                     enabled = !isBusy,
                     border = BorderStroke(1.dp, cardBorderColor),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -435,51 +441,57 @@ private fun CronJobCard(
                     Text(if (isPaused) "Resume" else "Pause")
                 }
 
-                OutlinedButton(
-                    onClick = onOpenRuns,
-                    border = BorderStroke(1.dp, cardBorderColor),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-                ) {
-                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Runs")
-                }
-
-                OutlinedButton(
-                    onClick = onEdit,
-                    border = BorderStroke(1.dp, cardBorderColor),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Edit")
-                }
-
-                OutlinedButton(
-                    onClick = onCancel,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, cardBorderColor),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Stop")
-                }
-
-                OutlinedButton(
-                    onClick = onDelete,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-                ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Delete")
+                var cronOverflowExpanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(
+                        onClick = { cronOverflowExpanded = true },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More actions for ${job.name}")
+                    }
+                    HyloSegmentedDropdownMenu(
+                        expanded = cronOverflowExpanded,
+                        onDismissRequest = { cronOverflowExpanded = false },
+                    ) {
+                        HyloSegmentedMenuItem(
+                            text = "Runs",
+                            icon = Icons.Rounded.History,
+                            onClick = {
+                                cronOverflowExpanded = false
+                                onOpenRuns()
+                            },
+                        )
+                        HyloSegmentedMenuItem(
+                            text = "Edit",
+                            icon = Icons.Rounded.Edit,
+                            onClick = {
+                                cronOverflowExpanded = false
+                                onEdit()
+                            },
+                        )
+                        HyloSegmentedMenuItem(
+                            text = "Stop",
+                            icon = Icons.Rounded.Stop,
+                            enabled = !isBusy,
+                            onClick = {
+                                cronOverflowExpanded = false
+                                onCancel()
+                            },
+                        )
+                        HyloSegmentedMenuItem(
+                            text = "Delete",
+                            icon = Icons.Rounded.Delete,
+                            isDestructive = true,
+                            enabled = !isBusy,
+                            onClick = {
+                                cronOverflowExpanded = false
+                                onDelete()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -494,12 +506,12 @@ private fun CronJobEditorSheet(
     onDismiss: () -> Unit,
     onSave: (name: String, schedule: String, prompt: String, deliver: String, model: String?, workdir: String?) -> Unit,
 ) {
-    var name by remember(existingJob) { mutableStateOf(existingJob?.name.orEmpty()) }
-    var schedule by remember(existingJob) { mutableStateOf(existingJob?.scheduleDisplay.orEmpty().ifBlank { "every 1h" }) }
-    var prompt by remember(existingJob) { mutableStateOf(existingJob?.prompt.orEmpty()) }
-    var deliver by remember(existingJob) { mutableStateOf(existingJob?.deliverDisplay ?: "local") }
-    var model by remember(existingJob) { mutableStateOf(existingJob?.model.orEmpty()) }
-    var workdir by remember(existingJob) { mutableStateOf(existingJob?.workdir.orEmpty()) }
+    var name by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.name.orEmpty()) }
+    var schedule by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.scheduleDisplay.orEmpty().ifBlank { "every 1h" }) }
+    var prompt by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.prompt.orEmpty()) }
+    var deliver by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.deliverDisplay ?: "local") }
+    var model by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.model.orEmpty()) }
+    var workdir by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.workdir.orEmpty()) }
     val haptics = rememberHyloHaptics()
 
     val sheetState = rememberBottomSheetState(
@@ -933,12 +945,10 @@ private fun BlueprintInstantiateSheet(
     onDismiss: () -> Unit,
     onInstantiate: (Map<String, String>) -> Unit,
 ) {
-    val fieldValues = remember(blueprint.key) {
-        mutableStateMapOf<String, String>().apply {
-            blueprint.fields.forEach { field ->
-                put(field.name, field.defaultString)
-            }
-        }
+    var fieldValues by rememberSaveable(blueprint.key) {
+        mutableStateOf(
+            blueprint.fields.associate { field -> field.name to field.defaultString },
+        )
     }
     val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
@@ -987,7 +997,7 @@ private fun BlueprintInstantiateSheet(
                             optionLabels.forEach { opt ->
                                 FilterChip(
                                     selected = current == opt,
-                                    onClick = { fieldValues[field.name] = opt },
+                                    onClick = { fieldValues = fieldValues + (field.name to opt) },
                                     label = { Text(opt) },
                                 )
                             }
@@ -996,7 +1006,7 @@ private fun BlueprintInstantiateSheet(
                 } else {
                     OutlinedTextField(
                         value = current,
-                        onValueChange = { fieldValues[field.name] = it },
+                        onValueChange = { fieldValues = fieldValues + (field.name to it) },
                         label = { Text(labelText) },
                         supportingText = if (field.help.isNotBlank()) {
                             { Text(field.help) }
@@ -1013,7 +1023,7 @@ private fun BlueprintInstantiateSheet(
                             optionLabels.take(6).forEach { opt ->
                                 FilterChip(
                                     selected = current == opt,
-                                    onClick = { fieldValues[field.name] = opt },
+                                    onClick = { fieldValues = fieldValues + (field.name to opt) },
                                     label = { Text(opt) },
                                 )
                             }

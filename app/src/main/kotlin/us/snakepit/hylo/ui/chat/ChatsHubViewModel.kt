@@ -64,6 +64,7 @@ private data class LocalRosterTransientState(
     val showCronSessions: Boolean = false,
     val showBotSessions: Boolean = false,
     val showOtherProfiles: Boolean = false,
+    val showArchivedSessions: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val nextCursor: String? = null,
@@ -104,12 +105,22 @@ class ChatsHubViewModel @Inject constructor(
         primaryMachineFlow.map { machine ->
             machine?.let { it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } }
         }.distinctUntilChanged(),
-        transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
-    ) { target, showOtherProfiles ->
-        target to showOtherProfiles
-    }.flatMapLatest { (target, showOtherProfiles) ->
+        transientState.map { it.showOtherProfiles to it.showArchivedSessions }.distinctUntilChanged(),
+    ) { target, filters ->
+        target to filters
+    }.flatMapLatest { (target, filters) ->
+        val (showOtherProfiles, showArchived) = filters
         if (target == null) {
             flowOf(emptyList())
+        } else if (showArchived) {
+            if (showOtherProfiles) {
+                sessionSummaryDao.observeArchivedRosterAllProfiles(machineId = target.first)
+            } else {
+                sessionSummaryDao.observeArchivedRoster(
+                    machineId = target.first,
+                    profileName = target.second,
+                )
+            }
         } else if (showOtherProfiles) {
             sessionSummaryDao.observeActiveRosterAllProfiles(machineId = target.first)
         } else {
@@ -169,6 +180,7 @@ class ChatsHubViewModel @Inject constructor(
             showCronSessions = transient.showCronSessions,
             showBotSessions = transient.showBotSessions,
             showOtherProfiles = transient.showOtherProfiles,
+            showArchivedSessions = transient.showArchivedSessions,
             pinnedSessions = filtered.filter { it.isPinned },
             sessions = filtered,
             isLoading = transient.isLoading,
@@ -350,6 +362,10 @@ class ChatsHubViewModel @Inject constructor(
         transientState.update { it.copy(showOtherProfiles = !it.showOtherProfiles) }
     }
 
+    fun toggleShowArchivedSessions() {
+        transientState.update { it.copy(showArchivedSessions = !it.showArchivedSessions) }
+    }
+
     fun dismissStatusNotice() {
         transientState.update { it.copy(statusNotice = null) }
     }
@@ -468,28 +484,41 @@ class ChatsHubViewModel @Inject constructor(
         )
     }
 
+    fun unarchiveSession(session: SessionSummaryEntity) {
+        archiveSessionById(
+            machineId = session.machineId,
+            sessionId = session.sessionId,
+            profileName = session.profileName,
+            archived = false,
+        )
+    }
+
     fun archiveSessionById(
         sessionId: String,
         profileName: String,
         machineId: String = uiState.value.machineId.ifBlank { primaryMachineFlow.value?.machineId.orEmpty() },
+        archived: Boolean = true,
         onArchived: ((String) -> Unit)? = null,
     ) {
         if (machineId.isBlank() || sessionId.isBlank()) return
+        val actionPast = if (archived) "Archived" else "Restored"
         viewModelScope.launch {
             sessionSummaryDao.setArchived(
                 machineId = machineId,
                 profileName = profileName,
                 sessionId = sessionId,
-                isArchived = true,
+                isArchived = archived,
             )
-            onArchived?.invoke(sessionId)
+            if (archived) {
+                onArchived?.invoke(sessionId)
+            }
             try {
                 sendRosterMutationWithConflictRetry(
                     machineId = machineId,
                     profileName = profileName,
                     sessionId = sessionId,
                     operation = "archive",
-                    payload = JsonObject(mapOf("archived" to JsonPrimitive(true))),
+                    payload = JsonObject(mapOf("archived" to JsonPrimitive(archived))),
                     includeGeneration = false,
                 )
             } catch (cancelled: CancellationException) {
@@ -502,7 +531,7 @@ class ChatsHubViewModel @Inject constructor(
                             method = GatewayMethods.SESSION_ARCHIVE,
                             params = SessionArchiveParams(
                                 sessionId = sessionId,
-                                archived = true,
+                                archived = archived,
                                 profile = profileName,
                             ),
                         )
@@ -511,21 +540,21 @@ class ChatsHubViewModel @Inject constructor(
                     } catch (legacyErr: Throwable) {
                         transientState.update {
                             it.copy(
-                                statusNotice = "Archived locally; host sync failed: ${legacyErr.message ?: "offline"}",
+                                statusNotice = "$actionPast locally; host sync failed: ${legacyErr.message ?: "offline"}",
                             )
                         }
                     }
                 } else {
                     transientState.update {
                         it.copy(
-                            statusNotice = "Archived locally; host sync failed: ${rpcEx.message ?: "error"}",
+                            statusNotice = "$actionPast locally; host sync failed: ${rpcEx.message ?: "error"}",
                         )
                     }
                 }
             } catch (err: Throwable) {
                 transientState.update {
                     it.copy(
-                        statusNotice = "Archived locally; host sync failed: ${err.message ?: "offline"}",
+                        statusNotice = "$actionPast locally; host sync failed: ${err.message ?: "offline"}",
                     )
                 }
             }

@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -210,7 +211,8 @@ class Wave4RoutinesAndKanbanTest {
         }
         composeTestRule.waitForIdle()
 
-        // Open Runs history & jump into chat session
+        // Open Runs history via overflow menu & jump into chat session
+        composeTestRule.onNodeWithContentDescription("More actions for Morning Digest").performClick()
         composeTestRule.onNodeWithText("Runs").performClick()
         waitUntil { viewModel.uiState.value.selectedJobRuns.isNotEmpty() }
         composeTestRule.waitForIdle()

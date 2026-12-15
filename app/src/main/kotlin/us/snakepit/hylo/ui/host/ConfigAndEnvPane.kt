@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -855,10 +856,27 @@ private fun SettingFieldRow(
     val isUnset = currentValue == null || currentValue is JsonNull ||
         (primitive?.isString == true && primitive.content.isBlank())
 
+    val checked = primitive?.booleanOrNull
+        ?: (primitive?.contentOrNull?.equals("true", ignoreCase = true) == true)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenEditor)
+            .then(
+                if (isBoolean) {
+                    Modifier.toggleable(
+                        value = checked,
+                        enabled = !isBusy,
+                        role = Role.Switch,
+                        onValueChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onToggleBoolean(next)
+                        },
+                    )
+                } else {
+                    Modifier.clickable(onClick = onOpenEditor)
+                },
+            )
             .defaultMinSize(minHeight = 56.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}$dotKey"),
@@ -905,16 +923,11 @@ private fun SettingFieldRow(
         }
 
         if (isBoolean) {
-            val checked = primitive?.booleanOrNull
-                ?: (primitive?.contentOrNull?.equals("true", ignoreCase = true) == true)
             HyloSplitSwitchDivider()
             Switch(
                 checked = checked,
                 enabled = !isBusy,
-                onCheckedChange = { next ->
-                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
-                    onToggleBoolean(next)
-                },
+                onCheckedChange = null,
             )
         } else {
             Icon(
@@ -1022,8 +1035,8 @@ private fun EditSchemaSettingSheet(
             else -> currentValue.toString()
         }
     }
-    var draft by remember(dotKey, currentValue) { mutableStateOf(initialDraft) }
-    var optionQuery by remember(dotKey) { mutableStateOf("") }
+    var draft by rememberSaveable(dotKey, currentValue?.toString()) { mutableStateOf(initialDraft) }
+    var optionQuery by rememberSaveable(dotKey) { mutableStateOf("") }
     val haptics = rememberHyloHaptics()
 
     HyloBottomSheet(
@@ -1452,7 +1465,7 @@ private fun RawYamlConfigSubPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
 ) {
-    var yamlDraft by remember(uiState.rawConfigYaml) { mutableStateOf(uiState.rawConfigYaml) }
+    var yamlDraft by rememberSaveable(uiState.rawConfigYaml) { mutableStateOf(uiState.rawConfigYaml) }
     var showSaveRawConfirm by remember { mutableStateOf(false) }
 
     Column(

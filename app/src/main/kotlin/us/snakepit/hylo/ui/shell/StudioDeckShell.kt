@@ -88,7 +88,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -754,39 +757,67 @@ private fun StudioMainWorkspace(
                     .fillMaxWidth(),
             )
         } else if (uiState.currentDestination == TopLevelDestination.AGENTS && agentsStudioViewModel != null) {
-            AgentsStudioScreen(
-                uiState = agentsStudioState,
-                viewModel = agentsStudioViewModel,
-                onOpenBotChat = onOpenBotChat,
-                onLaunchExternalUrl = onLaunchExternalUrl,
-                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            )
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                AgentsStudioScreen(
+                    uiState = agentsStudioState,
+                    viewModel = agentsStudioViewModel,
+                    onOpenBotChat = onOpenBotChat,
+                    onLaunchExternalUrl = onLaunchExternalUrl,
+                    linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                    modifier = Modifier
+                        .widthIn(max = 800.dp)
+                        .fillMaxSize(),
+                )
+            }
         } else if (uiState.currentDestination == TopLevelDestination.ROUTINES && routinesViewModel != null) {
-            RoutinesHubScreen(
-                uiState = routinesState,
-                viewModel = routinesViewModel,
-                onOpenSession = onOpenBotChat,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            )
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                RoutinesHubScreen(
+                    uiState = routinesState,
+                    viewModel = routinesViewModel,
+                    onOpenSession = onOpenBotChat,
+                    modifier = Modifier
+                        .then(
+                            if (routinesState.selectedTab == us.snakepit.hylo.ui.routines.RoutinesHubTab.KANBAN) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .widthIn(max = 800.dp)
+                                    .fillMaxSize()
+                            },
+                        ),
+                )
+            }
         } else if (uiState.currentDestination == TopLevelDestination.HOST && hostControlViewModel != null) {
-            HostControlScreen(
-                uiState = hostControlState,
-                viewModel = hostControlViewModel,
-                onOpenAppearanceSheet = onOpenAppearanceSheet,
-                onOpenMachineSheet = onOpenMachineSheet,
-                onRequestAddMachine = onRequestAddMachine,
-                onLaunchExternalUrl = onLaunchExternalUrl,
-                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
-                onLinkPreviewsChange = onLinkPreviewsChange,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            )
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                HostControlScreen(
+                    uiState = hostControlState,
+                    viewModel = hostControlViewModel,
+                    onOpenAppearanceSheet = onOpenAppearanceSheet,
+                    onOpenMachineSheet = onOpenMachineSheet,
+                    onRequestAddMachine = onRequestAddMachine,
+                    onLaunchExternalUrl = onLaunchExternalUrl,
+                    linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                    onLinkPreviewsChange = onLinkPreviewsChange,
+                    modifier = Modifier
+                        .widthIn(max = 800.dp)
+                        .fillMaxSize(),
+                )
+            }
         } else {
             StudioHubEmptyStage(
                 uiState = uiState,
@@ -883,9 +914,11 @@ private fun StudioChatsHubWorkspace(
                         onToggleShowCronSessions = { chatsHubViewModel?.toggleShowCronSessions() },
                         onToggleShowBotSessions = { chatsHubViewModel?.toggleShowBotSessions() },
                         onToggleShowOtherProfiles = { chatsHubViewModel?.toggleShowOtherProfiles() },
+                        onToggleShowArchivedSessions = { chatsHubViewModel?.toggleShowArchivedSessions() },
                         onOpenSession = onOpenSession,
                         onTogglePin = { chatsHubViewModel?.togglePin(it) },
                         onArchiveSession = onArchiveFromRoster,
+                        onUnarchiveSession = { chatsHubViewModel?.unarchiveSession(it) },
                         onRenameSession = onRenameFromRoster,
                         onDeleteSession = onDeleteFromRoster,
                         onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
@@ -1002,9 +1035,11 @@ private fun StudioChatsHubWorkspace(
             onToggleShowCronSessions = { chatsHubViewModel?.toggleShowCronSessions() },
             onToggleShowBotSessions = { chatsHubViewModel?.toggleShowBotSessions() },
             onToggleShowOtherProfiles = { chatsHubViewModel?.toggleShowOtherProfiles() },
+            onToggleShowArchivedSessions = { chatsHubViewModel?.toggleShowArchivedSessions() },
             onOpenSession = onOpenSession,
             onTogglePin = { chatsHubViewModel?.togglePin(it) },
             onArchiveSession = onArchiveFromRoster,
+            onUnarchiveSession = { chatsHubViewModel?.unarchiveSession(it) },
             onRenameSession = onRenameFromRoster,
             onDeleteSession = onDeleteFromRoster,
             onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
@@ -1184,6 +1219,9 @@ private fun InlineConnectionStatusBanner(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .semantics {
+                liveRegion = if (isReauth) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            }
             .testTag(StudioDeckTestTags.CONNECTION_BANNER),
         shape = MaterialTheme.shapes.large,
         color = containerColor,

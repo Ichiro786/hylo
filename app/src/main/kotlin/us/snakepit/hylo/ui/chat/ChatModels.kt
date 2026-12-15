@@ -26,6 +26,7 @@ object ChatTestTags {
     const val CHATS_FILTER_CRON = "chats_filter_cron"
     const val CHATS_FILTER_BOTS = "chats_filter_bots"
     const val CHATS_FILTER_OTHER_PROFILES = "chats_filter_other_profiles"
+    const val CHATS_FILTER_ARCHIVED = "chats_filter_archived"
     const val CHATS_PINNED_STRIP = "chats_pinned_strip"
     const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
     const val CHATS_SESSION_ROW_PREFIX = "chats_session_row_"
@@ -127,6 +128,7 @@ data class ChatsHubUiState(
     val showCronSessions: Boolean = false,
     val showBotSessions: Boolean = false,
     val showOtherProfiles: Boolean = false,
+    val showArchivedSessions: Boolean = false,
     val pinnedSessions: List<SessionSummaryEntity> = emptyList(),
     val sessions: List<SessionSummaryEntity> = emptyList(),
     val isLoading: Boolean = false,

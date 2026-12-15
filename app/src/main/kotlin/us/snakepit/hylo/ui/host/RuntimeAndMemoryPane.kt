@@ -693,13 +693,41 @@ private fun MemoryLearningGraphSubPane(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         ) { Text("Run Curator") }
+                        var showResetMemoryConfirm by remember { mutableStateOf(false) }
                         OutlinedButton(
-                            onClick = { viewModel.resetMemoryStore("memory") },
+                            onClick = { showResetMemoryConfirm = true },
                             enabled = !uiState.isBusy,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         ) { Text("Reset Memory") }
+                        if (showResetMemoryConfirm) {
+                            AlertDialog(
+                                onDismissRequest = { showResetMemoryConfirm = false },
+                                title = { Text("Reset memory store?") },
+                                text = {
+                                    Text("This permanently clears the host's saved memory entries and cannot be undone.")
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            showResetMemoryConfirm = false
+                                            viewModel.resetMemoryStore("memory")
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "Reset memory",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showResetMemoryConfirm = false }) {
+                                        Text("Cancel")
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -718,43 +746,48 @@ private fun MemoryLearningGraphSubPane(
         itemsIndexed(
             items = filteredNodes,
             key = { _, node -> node.id },
-        ) { idx, node ->
-            HyloGroupedRowContainer(
-                index = idx,
-                count = filteredNodes.size,
-                outerRadius = 20.dp,
-                innerRadius = 6.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) { _, node ->
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
                 onClick = { viewModel.openLearningNode(node.id) },
-                modifier = Modifier.testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = node.label.ifBlank { node.id },
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${node.kind} · ${node.category.ifBlank { "general" }} · used ${node.useCount}x",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = node.label.ifBlank { node.id },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${node.kind} · ${node.category.ifBlank { "general" }} · used ${node.useCount}x",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Text(
+                                text = node.kind,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
                     }
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Text(
-                            text = node.kind,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    )
                 }
             }
         }

@@ -59,7 +59,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -174,6 +178,8 @@ private fun FilesBrowserSubPane(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
                             label = { Text("Host Path") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { viewModel.browseDirectory(pathDraft) }),
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(
@@ -241,13 +247,9 @@ private fun FilesBrowserSubPane(
         itemsIndexed(
             items = uiState.directoryEntries,
             key = { _, entry -> entry.path.ifBlank { entry.name } },
-        ) { idx, entry ->
-            HyloGroupedRowContainer(
-                index = idx,
-                count = uiState.directoryEntries.size,
-                outerRadius = 20.dp,
-                innerRadius = 6.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) { _, entry ->
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
                 onClick = {
                     if (entry.isDirectory) {
                         viewModel.browseDirectory(entry.path)
@@ -255,15 +257,19 @@ private fun FilesBrowserSubPane(
                         viewModel.openTextFile(entry.path)
                     }
                 },
-                modifier = Modifier.testTag("${HostControlTestTags.FILE_ROW_PREFIX}${entry.name}"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${HostControlTestTags.FILE_ROW_PREFIX}${entry.name}"),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     Icon(
                         imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
                         contentDescription = null,
@@ -291,9 +297,14 @@ private fun FilesBrowserSubPane(
                         )
                     }
                 }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
             }
         }
     }
+}
 
     val entryToDelete = pendingDeleteEntry
     if (entryToDelete != null) {
@@ -376,7 +387,7 @@ private fun FileEditorSheet(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var content by remember(file.path, file.text) { mutableStateOf(file.text) }
+    var content by rememberSaveable(file.path, file.text) { mutableStateOf(file.text) }
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -451,7 +462,7 @@ private fun GitManagerSubPane(
     onLaunchExternalUrl: (String) -> Unit,
 ) {
     val status = uiState.gitStatus
-    var commitMessage by remember { mutableStateOf("") }
+    var commitMessage by rememberSaveable { mutableStateOf("") }
     var showAddWorktreeSheet by remember { mutableStateOf(false) }
     var pendingRevertFilePath by remember { mutableStateOf<String?>(null) }
     var pendingCheckoutBranch by remember { mutableStateOf<String?>(null) }

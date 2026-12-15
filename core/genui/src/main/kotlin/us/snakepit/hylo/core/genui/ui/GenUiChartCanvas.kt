@@ -42,7 +42,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -124,6 +128,7 @@ fun GenUiChartBlockView(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                         .testTag("genui_chart_tooltip_${chart.path}"),
                 ) {
                     Text(
@@ -189,7 +194,22 @@ fun GenUiChartBlockView(
                         }
                         .testTag("genui_chart_canvas_${chart.path}")
                         .semantics {
-                            this.contentDescription = "${chart.title ?: "Chart"} (${chart.kind.name.lowercase()})"
+                            val seriesNames = chart.series.joinToString(", ") { it.name }
+                            val rangeText = yExtent?.let {
+                                "range ${GenUiNumberFormatter.formatNumber(it.first)} to ${GenUiNumberFormatter.formatNumber(it.second)}"
+                            }
+                            val latestVal = chart.series.firstOrNull()?.data?.lastOrNull()?.let {
+                                val label = chart.xLabels.lastOrNull()
+                                if (label != null) "latest $label ${GenUiNumberFormatter.formatNumber(it)}"
+                                else "latest ${GenUiNumberFormatter.formatNumber(it)}"
+                            }
+                            val unitSuffix = chart.unit?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                            this.contentDescription = listOfNotNull(
+                                "${chart.title ?: "Chart"}$unitSuffix, ${chart.kind.name.lowercase()} chart",
+                                seriesNames.takeIf { it.isNotBlank() }?.let { "series: $it" },
+                                rangeText,
+                                latestVal,
+                            ).joinToString(". ")
                         },
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -252,21 +272,24 @@ fun GenUiChartBlockView(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    val isPieOrDonut = chart.kind == ChartKind.PIE || chart.kind == ChartKind.DONUT
                     legendItems.forEachIndexed { idx, (label, swatchColor) ->
+                        val itemModifier = if (isPieOrDonut) {
+                            Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .clip(HyloShapeTokens.ExtraSmall)
+                                .clickable(role = Role.Button) {
+                                    selectedIndex = if (selectedIndex == idx) -1 else idx
+                                }
+                                .semantics { selected = selectedIndex == idx }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                .clip(HyloShapeTokens.ExtraSmall)
-                                .clickable {
-                                    if (chart.kind == ChartKind.PIE || chart.kind == ChartKind.DONUT) {
-                                        selectedIndex = if (selectedIndex == idx) -1 else idx
-                                    } else if (chart.xLabels.isNotEmpty()) {
-                                        selectedIndex = if (selectedIndex == 0) -1 else 0
-                                    }
-                                }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = itemModifier,
                         ) {
                             Box(
                                 modifier = Modifier

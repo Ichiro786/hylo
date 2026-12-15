@@ -242,6 +242,12 @@ class Wave4HostControlPlaneTest {
         waitUntil { viewModel.uiState.value.learningGraph != null }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${HostControlTestTags.MEMORY_NODE_PREFIX}mem-1").assertIsDisplayed()
+
+        // Destructive "Reset Memory" guard requires explicit AlertDialog confirmation
+        composeTestRule.onNodeWithText("Reset Memory").performClick()
+        composeTestRule.onNodeWithText("Reset memory store?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.onNodeWithText("Reset memory store?").assertDoesNotExist()
     }
 
     @Test

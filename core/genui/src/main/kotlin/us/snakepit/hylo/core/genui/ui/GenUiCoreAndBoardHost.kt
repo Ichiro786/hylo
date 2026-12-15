@@ -28,8 +28,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -76,6 +78,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -826,7 +830,12 @@ private fun GenUiFullScreenExpandDialog(
                 .testTag("genui_fullscreen_dialog_$blockId"),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1178,6 +1187,9 @@ internal fun GenUiSingleBlockRenderer(
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                                 .clickable(role = Role.Button) { stateHolder.toggleSection(block) }
+                                .semantics {
+                                    stateDescription = if (open) "Expanded" else "Collapsed"
+                                }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1198,7 +1210,7 @@ internal fun GenUiSingleBlockRenderer(
                             }
                             Icon(
                                 imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = if (open) "Collapse section" else "Expand section",
+                                contentDescription = null,
                                 modifier = Modifier.rotate(rotation),
                             )
                         }
@@ -1408,7 +1420,10 @@ internal fun GenUiSingleBlockRenderer(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 modifier = if (item.url != null && onOpenUrl != null) {
-                                    Modifier.clickable { onOpenUrl(item.url) }
+                                    Modifier
+                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                        .clickable(role = Role.Button, onClickLabel = "Open link") { onOpenUrl(item.url) }
+                                        .padding(vertical = 12.dp)
                                 } else {
                                     Modifier
                                 },
@@ -1427,7 +1442,10 @@ internal fun GenUiSingleBlockRenderer(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = if (block.url != null && onOpenUrl != null) {
-                            Modifier.clickable { onOpenUrl(block.url) }
+                            Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .clickable(role = Role.Button, onClickLabel = "Open link") { onOpenUrl(block.url) }
+                                .padding(vertical = 12.dp)
                         } else {
                             Modifier
                         },

@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,13 +106,18 @@ fun HyloSegmentedCardGroup(
     spacing: Dp = 2.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(outerRadius)),
-        verticalArrangement = Arrangement.spacedBy(spacing),
-        content = content,
-    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(outerRadius),
+        color = Color.Transparent,
+        border = MaterialTheme.colorScheme.amoledHairline(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -121,14 +128,12 @@ fun HyloSegmentedCardItem(
     enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val border = MaterialTheme.colorScheme.amoledHairline()
     if (onClick != null) {
         Surface(
             onClick = onClick,
             enabled = enabled,
             shape = HyloShapeTokens.ExtraSmall,
             color = containerColor,
-            border = border,
             modifier = modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -137,7 +142,6 @@ fun HyloSegmentedCardItem(
         Surface(
             shape = HyloShapeTokens.ExtraSmall,
             color = containerColor,
-            border = border,
             modifier = modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -221,6 +225,9 @@ fun HyloExpandableSection(
                     haptics(HyloHapticEvent.TICK)
                     onToggleExpand()
                 }
+                .semantics {
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                }
                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -278,7 +285,7 @@ fun HyloExpandableSection(
 
             Icon(
                 imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .size(22.dp)
@@ -307,6 +314,7 @@ fun <T> HyloConnectedButtonGroup(
     modifier: Modifier = Modifier,
     iconProvider: ((T) -> ImageVector)? = null,
     itemTestTag: ((T) -> String)? = null,
+    accessibilityRole: Role = Role.RadioButton,
 ) {
     if (items.isEmpty()) return
     val haptics = rememberHyloHaptics()
@@ -351,7 +359,7 @@ fun <T> HyloConnectedButtonGroup(
                 val buttonModifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                    .semantics { role = Role.RadioButton }
+                    .semantics { role = accessibilityRole }
                     .then(tagModifier)
 
                 if (items.size == 1) {
