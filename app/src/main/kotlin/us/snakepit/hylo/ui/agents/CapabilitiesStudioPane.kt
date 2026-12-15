@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
+import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloMultiBrowseCarousel
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
@@ -299,16 +301,17 @@ private fun SkillsHubSubPane(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
-            items(
+            itemsIndexed(
                 items = uiState.skillHubSearchResults,
-                key = { "hub_${it.identifier}_${it.name}" },
-            ) { item ->
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = HyloShapeTokens.Large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                key = { _, item -> "hub_${item.identifier}_${item.name}" },
+            ) { idx, item ->
+                HyloGroupedRowContainer(
+                    index = idx,
+                    count = uiState.skillHubSearchResults.size,
+                    outerRadius = 20.dp,
+                    innerRadius = 6.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -355,12 +358,14 @@ private fun SkillsHubSubPane(
             )
         }
 
-        items(
+        itemsIndexed(
             items = uiState.installedSkills,
-            key = { "installed_${it.name}" },
-        ) { skill ->
+            key = { _, skill -> "installed_${skill.name}" },
+        ) { idx, skill ->
             InstalledSkillRow(
                 skill = skill,
+                index = idx,
+                count = uiState.installedSkills.size,
                 onToggleEnabled = { viewModel.toggleSkill(skill.name, it) },
                 onToggleLocked = { viewModel.lockSkill(skill.name, !skill.locked) },
                 onEditSkill = { viewModel.openSkillEditor(skill.name) },
@@ -474,18 +479,22 @@ private fun FeaturedSkillCarouselCard(
 @Composable
 private fun InstalledSkillRow(
     skill: InstalledSkillItem,
+    index: Int,
+    count: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleLocked: () -> Unit,
     onEditSkill: () -> Unit,
     onUninstall: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("${AgentsStudioTestTags.SKILLS_ROW_PREFIX}${skill.name}"),
-        shape = HyloShapeTokens.Large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    val haptics = rememberHyloHaptics()
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.testTag("${AgentsStudioTestTags.SKILLS_ROW_PREFIX}${skill.name}"),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -504,9 +513,14 @@ private fun InstalledSkillRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                HyloSplitSwitchDivider()
+                Spacer(Modifier.width(8.dp))
                 Switch(
                     checked = skill.enabled,
-                    onCheckedChange = onToggleEnabled,
+                    onCheckedChange = { next ->
+                        haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                        onToggleEnabled(next)
+                    },
                     modifier = Modifier.testTag("${AgentsStudioTestTags.SKILLS_TOGGLE_PREFIX}${skill.name}"),
                 )
             }
@@ -672,12 +686,14 @@ private fun ToolsetsSubPane(
                 }
             }
         }
-        items(
+        itemsIndexed(
             items = uiState.toolsets,
-            key = { it.name },
-        ) { toolset ->
+            key = { _, toolset -> toolset.name },
+        ) { idx, toolset ->
             ToolsetRow(
                 toolset = toolset,
+                index = idx,
+                count = uiState.toolsets.size,
                 onToggle = { viewModel.toggleToolset(toolset.name, it) },
             )
         }
@@ -687,13 +703,17 @@ private fun ToolsetsSubPane(
 @Composable
 private fun ToolsetRow(
     toolset: ToolsetSummaryItem,
+    index: Int,
+    count: Int,
     onToggle: (Boolean) -> Unit,
 ) {
     val haptics = rememberHyloHaptics()
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = HyloShapeTokens.Large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -771,12 +791,14 @@ private fun PluginsSubPane(
                 }
             }
         }
-        items(
+        itemsIndexed(
             items = uiState.plugins,
-            key = { it.name },
-        ) { plugin ->
+            key = { _, plugin -> plugin.name },
+        ) { idx, plugin ->
             PluginRow(
                 plugin = plugin,
+                index = idx,
+                count = uiState.plugins.size,
                 onToggle = { viewModel.togglePlugin(plugin, it) },
             )
         }
@@ -786,13 +808,17 @@ private fun PluginsSubPane(
 @Composable
 private fun PluginRow(
     plugin: AgentPluginHubItem,
+    index: Int,
+    count: Int,
     onToggle: (Boolean) -> Unit,
 ) {
     val haptics = rememberHyloHaptics()
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = HyloShapeTokens.Large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -921,12 +947,14 @@ private fun McpSubPane(
             }
         }
 
-        items(
+        itemsIndexed(
             items = uiState.mcpServers,
-            key = { it.name },
-        ) { entry ->
+            key = { _, entry -> entry.name },
+        ) { idx, entry ->
             McpServerRow(
                 entry = entry,
+                index = idx,
+                count = uiState.mcpServers.size,
                 onToggleEnabled = { viewModel.toggleMcpServer(entry.name, it) },
                 onTest = { viewModel.testMcpServer(entry.name) },
                 onStartOAuth = { viewModel.startMcpOAuth(entry.name, onLaunchExternalUrl) },
@@ -982,6 +1010,8 @@ private fun McpSubPane(
 @Composable
 private fun McpServerRow(
     entry: MergedMcpServerEntry,
+    index: Int,
+    count: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onTest: () -> Unit,
     onStartOAuth: () -> Unit,
@@ -991,12 +1021,13 @@ private fun McpServerRow(
     val needsAuth = entry.statusLabel == "needs_auth" || cfg.auth.equals("oauth", ignoreCase = true)
     val haptics = rememberHyloHaptics()
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("${AgentsStudioTestTags.MCP_ROW_PREFIX}${entry.name}"),
-        shape = HyloShapeTokens.Large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag("${AgentsStudioTestTags.MCP_ROW_PREFIX}${entry.name}"),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

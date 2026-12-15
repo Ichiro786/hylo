@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,7 +47,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -67,10 +65,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.KanbanColumnSnapshot
 import us.snakepit.hylo.core.protocol.KanbanTaskCard
@@ -492,17 +494,17 @@ private fun CreateKanbanBoardSheet(
     var slug by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Create Kanban Board", style = MaterialTheme.typography.titleLargeEmphasized)
@@ -535,7 +537,10 @@ private fun CreateKanbanBoardSheet(
             ) {
                 OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
-                    onClick = { onCreate(slug, name, description) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onCreate(slug, name, description)
+                    },
                     enabled = !isBusy && slug.isNotBlank(),
                 ) { Text("Create Board") }
             }
@@ -554,18 +559,18 @@ private fun CreateKanbanTaskSheet(
     var body by remember { mutableStateOf("") }
     var assignee by remember { mutableStateOf("") }
     var priority by remember { mutableIntStateOf(0) }
+    val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("New Kanban Task", style = MaterialTheme.typography.titleLargeEmphasized)
@@ -604,15 +609,18 @@ private fun CreateKanbanTaskSheet(
                 }
             }
             Text("Priority", style = MaterialTheme.typography.labelMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0 to "Normal", 1 to "High", 2 to "Urgent").forEach { (value, label) ->
-                    FilterChip(
-                        selected = priority == value,
-                        onClick = { priority = value },
-                        label = { Text(label) },
-                    )
-                }
-            }
+            HyloConnectedButtonGroup(
+                items = listOf(0, 1, 2),
+                selectedItem = priority,
+                onSelect = { priority = it },
+                labelProvider = { value ->
+                    when (value) {
+                        1 -> "High"
+                        2 -> "Urgent"
+                        else -> "Normal"
+                    }
+                },
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -621,7 +629,10 @@ private fun CreateKanbanTaskSheet(
             ) {
                 OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
-                    onClick = { onCreate(title, body, assignee.takeIf { it.isNotBlank() }, priority) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onCreate(title, body, assignee.takeIf { it.isNotBlank() }, priority)
+                    },
                     enabled = !isBusy && title.isNotBlank(),
                     modifier = Modifier.testTag(RoutinesTestTags.KANBAN_TASK_SUBMIT),
                 ) { Text("Create Task") }
@@ -656,13 +667,12 @@ private fun KanbanTaskDetailSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(

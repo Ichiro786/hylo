@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -58,7 +57,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
@@ -105,6 +103,7 @@ import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingBottomBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloNavBarItem
@@ -1495,18 +1494,16 @@ private fun MachineDiagnosticsSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     var showRemoveConfirm by remember { mutableStateOf(false) }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1523,7 +1520,10 @@ private fun MachineDiagnosticsSheet(
                     val isPrimary = machine.machineId == primaryMachine?.machineId
                     SegmentedListItem(
                         selected = isPrimary,
-                        onClick = { onSelectPrimaryMachine(machine.machineId) },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onSelectPrimaryMachine(machine.machineId)
+                        },
                         shapes = ListItemDefaults.segmentedShapes(
                             index = index,
                             count = machines.size,

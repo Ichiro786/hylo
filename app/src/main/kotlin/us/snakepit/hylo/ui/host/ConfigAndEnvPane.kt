@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,6 +126,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloCategoryIconBadge
+import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardGroup
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
@@ -1499,15 +1501,18 @@ private fun EnvSecretsSubPane(
             )
         }
 
-        items(sortedEntries, key = { it.key }) { (key, entry) ->
+        itemsIndexed(
+            items = sortedEntries,
+            key = { _, entry -> entry.key },
+        ) { idx, (key, entry) ->
             val revealed = uiState.revealedEnvValues[key]
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${HostControlTestTags.ENV_ROW_PREFIX}$key"),
+            HyloGroupedRowContainer(
+                index = idx,
+                count = sortedEntries.size,
+                outerRadius = 20.dp,
+                innerRadius = 6.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.testTag("${HostControlTestTags.ENV_ROW_PREFIX}$key"),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -1615,8 +1620,10 @@ private fun EnvSecretsSubPane(
                 )
             },
             confirmButton = {
+                val haptics = rememberHyloHaptics()
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.REJECT)
                         pendingDeleteEnvKey = null
                         viewModel.deleteEnvSecret(envToDelete)
                     },

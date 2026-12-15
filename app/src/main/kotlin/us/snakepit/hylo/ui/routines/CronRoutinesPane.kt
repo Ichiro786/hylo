@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +47,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -66,8 +65,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.CronBlueprintEntry
 import us.snakepit.hylo.core.protocol.CronJobItem
@@ -154,9 +157,14 @@ internal fun CronRoutinesPane(
                 }
             }
         } else {
-            items(uiState.cronJobs, key = { it.id.ifBlank { it.name } }) { job ->
+            itemsIndexed(
+                items = uiState.cronJobs,
+                key = { _, job -> job.id.ifBlank { job.name } },
+            ) { idx, job ->
                 CronJobCard(
                     job = job,
+                    index = idx,
+                    count = uiState.cronJobs.size,
                     isBusy = uiState.isBusy,
                     onTrigger = { viewModel.triggerCronRoutine(job) },
                     onPauseOrResume = { viewModel.pauseOrResumeCronRoutine(job) },
@@ -171,6 +179,7 @@ internal fun CronRoutinesPane(
 
     val deleteTargetJob = pendingDeleteJob
     if (deleteTargetJob != null) {
+        val haptics = rememberHyloHaptics()
         AlertDialog(
             onDismissRequest = { pendingDeleteJob = null },
             title = { Text("Delete routine?", style = MaterialTheme.typography.titleLargeEmphasized) },
@@ -183,6 +192,7 @@ internal fun CronRoutinesPane(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.REJECT)
                         pendingDeleteJob = null
                         viewModel.deleteCronRoutine(deleteTargetJob)
                     },
@@ -269,6 +279,8 @@ internal fun CronRoutinesPane(
 @Composable
 private fun CronJobCard(
     job: CronJobItem,
+    index: Int,
+    count: Int,
     isBusy: Boolean,
     onTrigger: () -> Unit,
     onPauseOrResume: () -> Unit,
@@ -277,6 +289,7 @@ private fun CronJobCard(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val haptics = rememberHyloHaptics()
     val isPaused = !job.enabled || job.state.equals("paused", ignoreCase = true)
     val stateColor = when (job.state.lowercase()) {
         "error" -> MaterialTheme.colorScheme.errorContainer
@@ -292,13 +305,13 @@ private fun CronJobCard(
     }
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, cardBorderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("${RoutinesTestTags.CRON_CARD_PREFIX}${job.id}"),
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag("${RoutinesTestTags.CRON_CARD_PREFIX}${job.id}"),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -387,7 +400,10 @@ private fun CronJobCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
-                    onClick = onTrigger,
+                    onClick = {
+                        haptics(HyloHapticEvent.TAP)
+                        onTrigger()
+                    },
                     enabled = !isBusy,
                     border = BorderStroke(1.dp, cardBorderColor),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -478,12 +494,13 @@ private fun CronJobEditorSheet(
     var deliver by remember(existingJob) { mutableStateOf(existingJob?.deliverDisplay ?: "local") }
     var model by remember(existingJob) { mutableStateOf(existingJob?.model.orEmpty()) }
     var workdir by remember(existingJob) { mutableStateOf(existingJob?.workdir.orEmpty()) }
+    val haptics = rememberHyloHaptics()
 
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
@@ -491,8 +508,7 @@ private fun CronJobEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -594,7 +610,10 @@ private fun CronJobEditorSheet(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onSave(name, schedule, prompt, deliver, model, workdir) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onSave(name, schedule, prompt, deliver, model, workdir)
+                    },
                     enabled = !isBusy && schedule.isNotBlank(),
                     modifier = Modifier.testTag(RoutinesTestTags.CRON_SHEET_SUBMIT),
                 ) {
@@ -618,15 +637,14 @@ private fun CronRunsSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -807,14 +825,17 @@ internal fun BlueprintsGalleryPane(
                 }
             }
         } else {
-            items(uiState.filteredBlueprints, key = { it.key }) { blueprint ->
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("${RoutinesTestTags.BLUEPRINT_CARD_PREFIX}${blueprint.key}"),
+            itemsIndexed(
+                items = uiState.filteredBlueprints,
+                key = { _, blueprint -> blueprint.key },
+            ) { idx, blueprint ->
+                HyloGroupedRowContainer(
+                    index = idx,
+                    count = uiState.filteredBlueprints.size,
+                    outerRadius = 20.dp,
+                    innerRadius = 6.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.testTag("${RoutinesTestTags.BLUEPRINT_CARD_PREFIX}${blueprint.key}"),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -908,12 +929,13 @@ private fun BlueprintInstantiateSheet(
             }
         }
     }
+    val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
@@ -921,8 +943,7 @@ private fun BlueprintInstantiateSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -998,7 +1019,10 @@ private fun BlueprintInstantiateSheet(
             ) {
                 OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
-                    onClick = { onInstantiate(fieldValues.toMap()) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onInstantiate(fieldValues.toMap())
+                    },
                     enabled = !isBusy,
                     modifier = Modifier.testTag(RoutinesTestTags.BLUEPRINT_INSTANTIATE_SUBMIT),
                 ) {
@@ -1052,9 +1076,14 @@ internal fun CronInboxPane(
                 }
             }
         } else {
-            items(uiState.inboxItems, key = { it.sessionId.ifBlank { "${it.jobId}_${it.deliveredAt}" } }) { item ->
+            itemsIndexed(
+                items = uiState.inboxItems,
+                key = { _, item -> item.sessionId.ifBlank { "${item.jobId}_${item.deliveredAt}" } },
+            ) { idx, item ->
                 InboxEntryCard(
                     item = item,
+                    index = idx,
+                    count = uiState.inboxItems.size,
                     onOpen = {
                         if (item.unread) viewModel.markInboxItemRead(item.sessionId, read = true)
                         onOpenSession(
@@ -1075,20 +1104,22 @@ internal fun CronInboxPane(
 @Composable
 private fun InboxEntryCard(
     item: InboxItem,
+    index: Int,
+    count: Int,
     onOpen: () -> Unit,
     onToggleRead: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (item.unread) {
+    HyloGroupedRowContainer(
+        index = index,
+        count = count,
+        outerRadius = 20.dp,
+        innerRadius = 6.dp,
+        containerColor = if (item.unread) {
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("${RoutinesTestTags.INBOX_ITEM_PREFIX}${item.sessionId}"),
+        modifier = Modifier.testTag("${RoutinesTestTags.INBOX_ITEM_PREFIX}${item.sessionId}"),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),

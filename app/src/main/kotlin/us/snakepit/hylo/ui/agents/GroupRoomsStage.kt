@@ -50,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -78,10 +77,14 @@ import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.ui.chat.MarkdownContent
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.RoomContext
@@ -747,14 +750,14 @@ private fun CreateOrEditRoomMembersSheet(
             )
         }
     val validationError = AgentsStudioViewModel.validateRoomMembers(selectedMembers)
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -838,7 +841,10 @@ private fun CreateOrEditRoomMembersSheet(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onConfirm(roomName, selectedMembers) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onConfirm(roomName, selectedMembers)
+                    },
                     enabled = validationError == null && (!showNameField || roomName.trim().isNotEmpty()),
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier
@@ -867,14 +873,14 @@ private fun RoomSettingsSheet(
     var leadMemberId by remember(room.roomId) {
         mutableStateOf(context.leadMemberId.ifBlank { room.members.firstOrNull()?.memberId.orEmpty() })
     }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -891,15 +897,12 @@ private fun RoomSettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text("Routing mode", style = MaterialTheme.typography.titleSmallEmphasized)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("everyone", "lead", "auto").forEach { mode ->
-                    FilterChip(
-                        selected = routing == mode,
-                        onClick = { routing = mode },
-                        label = { Text(mode.replaceFirstChar { it.uppercase() }) },
-                    )
-                }
-            }
+            HyloConnectedButtonGroup(
+                items = listOf("everyone", "lead", "auto"),
+                selectedItem = routing,
+                onSelect = { routing = it },
+                labelProvider = { it.replaceFirstChar { ch -> ch.uppercase() } },
+            )
             if (routing == "lead" && room.members.isNotEmpty()) {
                 Text("Lead agent", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -939,7 +942,10 @@ private fun RoomSettingsSheet(
                     Text("Edit members")
                 }
                 OutlinedButton(
-                    onClick = onDisband,
+                    onClick = {
+                        haptics(HyloHapticEvent.REJECT)
+                        onDisband()
+                    },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
@@ -949,7 +955,10 @@ private fun RoomSettingsSheet(
                 }
             }
             Button(
-                onClick = { onSaveContext(purpose, notes, routing, leadMemberId.takeIf { routing == "lead" }) },
+                onClick = {
+                    haptics(HyloHapticEvent.CONFIRM)
+                    onSaveContext(purpose, notes, routing, leadMemberId.takeIf { routing == "lead" })
+                },
                 shape = HyloShapeTokens.Full,
                 modifier = Modifier
                     .fillMaxWidth()

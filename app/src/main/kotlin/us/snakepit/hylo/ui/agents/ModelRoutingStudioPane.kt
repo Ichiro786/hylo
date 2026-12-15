@@ -35,8 +35,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -58,10 +56,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloQuotaRing
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.MoaModelSlot
@@ -659,13 +659,13 @@ private fun RoutingModelPickerSheet(
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    ModalBottomSheet(
+    val haptics = rememberHyloHaptics()
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -700,7 +700,10 @@ private fun RoutingModelPickerSheet(
                     )
                     allModels.take(12).forEach { modelId ->
                         OutlinedButton(
-                            onClick = { onSelect(provider.slug, modelId) },
+                            onClick = {
+                                haptics(HyloHapticEvent.TICK)
+                                onSelect(provider.slug, modelId)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
@@ -728,15 +731,15 @@ private fun AddCredentialPoolDialog(
     var provider by remember { mutableStateOf("openrouter") }
     var apiKey by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        shape = HyloShapeTokens.ExtraLarge,
+        secure = true,
     ) {
         Column(
             modifier = Modifier
@@ -789,7 +792,10 @@ private fun AddCredentialPoolDialog(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onConfirm(provider, apiKey, label.trim().takeIf { it.isNotEmpty() }) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onConfirm(provider, apiKey, label.trim().takeIf { it.isNotEmpty() })
+                    },
                     enabled = provider.trim().isNotEmpty() && apiKey.trim().isNotEmpty(),
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),

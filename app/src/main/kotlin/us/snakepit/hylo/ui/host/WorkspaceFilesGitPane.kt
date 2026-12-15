@@ -729,12 +729,16 @@ private fun GitManagerSubPane(
             }
         }
 
-        items(uiState.gitWorktrees, key = { it.path }) { wt ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
+        itemsIndexed(
+            items = uiState.gitWorktrees,
+            key = { _, wt -> wt.path },
+        ) { idx, wt ->
+            HyloGroupedRowContainer(
+                index = idx,
+                count = uiState.gitWorktrees.size,
+                outerRadius = 20.dp,
+                innerRadius = 6.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Row(
                     modifier = Modifier
@@ -781,13 +785,17 @@ private fun GitManagerSubPane(
             item(key = "git_prs_header") {
                 Text("Pull Requests (${uiState.gitPrs.size})", style = MaterialTheme.typography.titleSmallEmphasized)
             }
-            items(uiState.gitPrs, key = { it.number }) { pr ->
-                Surface(
+            itemsIndexed(
+                items = uiState.gitPrs,
+                key = { _, pr -> pr.number },
+            ) { idx, pr ->
+                HyloGroupedRowContainer(
+                    index = idx,
+                    count = uiState.gitPrs.size,
+                    outerRadius = 20.dp,
+                    innerRadius = 6.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     onClick = { if (pr.url.isNotBlank()) onLaunchExternalUrl(pr.url) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("#${pr.number} · ${pr.title}", style = MaterialTheme.typography.titleSmall)

@@ -49,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -83,6 +82,7 @@ import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.hyloMarquee
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
@@ -779,13 +779,13 @@ private fun SoulEditorSheet(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
+    val haptics = rememberHyloHaptics()
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -839,7 +839,10 @@ private fun SoulEditorSheet(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = onSave,
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onSave()
+                    },
                     enabled = !state.isLoading && !state.isSaving,
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier
@@ -868,14 +871,14 @@ private fun AgentIdentityPickerSheet(
     var selectedSeed by remember(profile.profileName) {
         mutableIntStateOf(profile.seedColorArgb)
     }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -936,7 +939,10 @@ private fun AgentIdentityPickerSheet(
                                 minHeight = HyloMotion.MinimumTouchTarget,
                             )
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { selectedSeed = argb }
+                            .clickable(role = Role.Button) {
+                                haptics(HyloHapticEvent.TICK)
+                                selectedSeed = argb
+                            }
                             .semantics { contentDescription = seedLabel }
                             .testTag("${AgentsStudioTestTags.AGENT_SEED_OPTION_PREFIX}$idx"),
                         contentAlignment = Alignment.Center,
@@ -991,7 +997,10 @@ private fun AgentIdentityPickerSheet(
                             MaterialTheme.colorScheme.surfaceContainerHigh
                         },
                         contentColor = if (isSelected) selectedFg else MaterialTheme.colorScheme.onSurface,
-                        onClick = { selectedShape = shape },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            selectedShape = shape
+                        },
                         modifier = Modifier.testTag("${AgentsStudioTestTags.AGENT_SHAPE_OPTION_PREFIX}${shape.name}"),
                     )
                 }
@@ -1008,7 +1017,10 @@ private fun AgentIdentityPickerSheet(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onSave(selectedSeed, selectedShape) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onSave(selectedSeed, selectedShape)
+                    },
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
@@ -1029,14 +1041,14 @@ private fun CreateAgentDialog(
     var description by remember { mutableStateOf("") }
     var soul by remember { mutableStateOf("") }
     var cloneFrom by remember { mutableStateOf<String?>(null) }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -1110,7 +1122,10 @@ private fun CreateAgentDialog(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onConfirm(name, description, soul, cloneFrom, null, null) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onConfirm(name, description, soul, cloneFrom, null, null)
+                    },
                     enabled = name.trim().isNotEmpty(),
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier
