@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +127,7 @@ class Wave2ChatAndCardsTest {
     private lateinit var genUiLivingRegistry: GenUiLivingBoardRegistry
 
     private val trackedServerSockets = CopyOnWriteArrayList<WebSocket>()
+    private val mountedViewModels = CopyOnWriteArrayList<ViewModel>()
     private val receivedRpcFrames = CopyOnWriteArrayList<JsonObject>()
     private val receivedClientResponses = CopyOnWriteArrayList<JsonObject>()
     private val wsUpgradeEnabled = AtomicBoolean(true)
@@ -196,6 +199,11 @@ class Wave2ChatAndCardsTest {
         for (ws in trackedServerSockets) {
             runCatching { ws.close(1000, "tearDown") }
         }
+        for (vm in mountedViewModels) {
+            vm.viewModelScope.cancel()
+        }
+        mountedViewModels.clear()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         engineScope.cancel()
         prefsScope.cancel()
         hardenedOkHttp.connectionPool.evictAll()
@@ -566,6 +574,7 @@ class Wave2ChatAndCardsTest {
             autoTitleInitialGraceMs = autoTitleInitialGraceMs,
             autoTitlePendingTimeoutMs = autoTitlePendingTimeoutMs,
         )
+        mountedViewModels.addAll(listOf(deckVm, chatsHubVm, chatThreadVm))
 
         composeTestRule.setContent {
             val deckState by deckVm.uiState.collectAsStateWithLifecycle()
@@ -2338,7 +2347,11 @@ class Wave2ChatAndCardsTest {
             val turnIdx = timeline.indexOfFirst {
                 it is TimelineItem.AssistantTurn && it.turnId == "turn-race-1"
             }
-            userIdx >= 0 && turnIdx > userIdx
+            val hasDeltaText = (timeline.getOrNull(turnIdx) as? TimelineItem.AssistantTurn)
+                ?.parts
+                ?.filterIsInstance<AssistantTurnPart.ProseSegment>()
+                ?.any { it.rawText.contains("Here is the answer.") } == true
+            userIdx >= 0 && turnIdx > userIdx && hasDeltaText
         }
         composeTestRule.onNodeWithText("Explain why user message vanished").assertIsDisplayed()
         composeTestRule.onNodeWithText("Here is the answer.").assertIsDisplayed()
