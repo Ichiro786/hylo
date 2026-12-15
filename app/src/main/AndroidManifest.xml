@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <queries>
         <intent>
@@ -35,6 +37,59 @@
                     android:host="auth-complete"
                     android:scheme="hylo" />
             </intent-filter>
+            <!-- Android Share Sheet targets: share text, URLs, or images directly into Hylo -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
+
+        <!-- Android Quick Settings Tile -->
+        <service
+            android:name=".system.tile.HyloQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_hylo_qs_tile"
+            android:label="@string/qs_tile_new_chat_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home-screen Material 3 Expressive Widgets -->
+        <receiver
+            android:name=".system.widget.HyloQuickLauncherWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_quick_launcher_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_hylo_quick_launcher_info" />
+        </receiver>
+
+        <receiver
+            android:name=".system.widget.HyloRecentChatsWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_recent_chats_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_hylo_recent_chats_info" />
+        </receiver>
     </application>
 </manifest>

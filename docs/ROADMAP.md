@@ -97,6 +97,9 @@ Each wave follows its own **Design Spec -> Implementation Plan -> TDD Build & Ve
 - Host Workspace File Browser/Editor/Streaming Upload (`/api/fs/*`, `/api/files/*`) and Git Review/Stage/Diff/Commit/Push/PR/Worktree manager (`/api/git/*`).
 - Subagent & Background Process Command Center (`subagent.list`/`tail`/`steer`/`interrupt`, `process.*`), Memory & Learning Graph viewer, Schema-driven Config + `.env` editor, Usage Analytics, Live Logs, and Doctor/Security Audit/Update controls.
 
-### Wave 5: Spring-Morphing Voice Stage & Android 16 System Integration
+### Wave 5: Android 16 System Integration
+- Android 16 Live Updates (`Notification.ProgressStyle` + promoted ongoing notifications for in-flight turns and subagents) and high-priority background approval/clarify/secret alerts.
+- Quick Settings tile (`TileService`) for instant Hylo chat launch, system Share Sheet target (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` for text/URLs/images), and home-screen Material 3 Expressive widgets (Quick Launcher & Recent Chats).
+
+### Wave 6: Spring-Morphing Voice Stage & Read-Aloud
 - Persistent Read-Aloud / Live Voice mini-pill expanding via spatial springs into the full Voice Stage (`/api/audio/voice-live/*`, `/api/audio/transcribe-stream`, `/api/audio/speak-stream`, `MediaSession`, barge-in).
-- Android 16 Live Updates (`ProgressStyle` ongoing notification for in-flight turns and subagents), background approval alerts, Quick Settings tile, system Share Sheet target, and home-screen M3E widgets.

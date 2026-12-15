@@ -1,0 +1,340 @@
+package us.snakepit.hylo.system
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import us.snakepit.hylo.R
+import us.snakepit.hylo.core.database.HyloDatabase
+import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.PendingServerRequest
+import us.snakepit.hylo.core.network.TokenRefreshCoordinator
+import us.snakepit.hylo.core.protocol.ApprovalRequestParams
+import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.MessageCompletePayload
+import us.snakepit.hylo.core.protocol.MessageDeltaPayload
+import us.snakepit.hylo.core.protocol.MessageStartPayload
+import us.snakepit.hylo.core.protocol.SecretRequestParams
+import us.snakepit.hylo.core.protocol.ServerRequestPayload
+import us.snakepit.hylo.core.protocol.SubagentEventPayload
+import us.snakepit.hylo.core.protocol.ToolStartPayload
+import us.snakepit.hylo.core.security.EndpointSecurityValidator
+import us.snakepit.hylo.core.security.InMemoryCredentialVault
+import us.snakepit.hylo.system.intent.HyloSystemAction
+import us.snakepit.hylo.system.intent.HyloSystemIntents
+import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
+import us.snakepit.hylo.system.notifications.LiveTurnStage
+import us.snakepit.hylo.system.widget.HyloWidgetUpdater
+import us.snakepit.hylo.system.widget.WidgetSnapshot
+import us.snakepit.hylo.ui.navigation.TopLevelDestination
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class Wave5SystemIntegrationTest {
+
+    private lateinit var context: Context
+    private lateinit var database: HyloDatabase
+    private lateinit var engineScope: CoroutineScope
+    private lateinit var okHttpClient: OkHttpClient
+    private lateinit var sessionEngine: GatewaySessionEngine
+    private lateinit var liveUpdateManager: HyloLiveUpdateManager
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        database = HyloDatabase.buildInMemory(context)
+        engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        okHttpClient = OkHttpClient()
+        val vault = InMemoryCredentialVault()
+        val validator = EndpointSecurityValidator()
+        val refreshCoordinator = TokenRefreshCoordinator(okHttpClient, vault, validator)
+        val restClient = HermesGatewayRestClient(okHttpClient, vault, validator, refreshCoordinator)
+        sessionEngine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            scope = engineScope,
+        )
+        liveUpdateManager = HyloLiveUpdateManager(
+            context = context,
+            machineDao = database.machineDao(),
+            gatewaySessionEngine = sessionEngine,
+            scope = engineScope,
+        )
+    }
+
+    @After
+    fun tearDown() {
+        sessionEngine.disconnect()
+        engineScope.cancel()
+        database.close()
+        okHttpClient.dispatcher.executorService.shutdown()
+        okHttpClient.connectionPool.evictAll()
+    }
+
+    @Test
+    fun liveUpdateManagerTracksTurnLifecycleAndSubagentsAndPostsChannels() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        liveUpdateManager.ensureChannelsCreated()
+        assertNotNull(notificationManager.getNotificationChannel(HyloLiveUpdateManager.CHANNEL_LIVE_UPDATES))
+        assertNotNull(notificationManager.getNotificationChannel(HyloLiveUpdateManager.CHANNEL_APPROVALS))
+
+        // MessageStart -> Thinking
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Analyzing repo")),
+        )
+        assertEquals(LiveTurnStage.THINKING, liveUpdateManager.activeTurn.value?.stage)
+        val notif1 = shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+        assertNotNull(notif1)
+        assertTrue((notif1.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+
+        // ToolStart -> Running tools
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.ToolStart(ToolStartPayload(toolId = "t1", name = "terminal")),
+        )
+        assertEquals(LiveTurnStage.TOOL_RUNNING, liveUpdateManager.activeTurn.value?.stage)
+        assertEquals(1, liveUpdateManager.activeTurn.value?.toolCount)
+
+        // MessageDelta -> Streaming
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.MessageDelta(MessageDeltaPayload(text = "Done.")),
+        )
+        assertEquals(LiveTurnStage.STREAMING, liveUpdateManager.activeTurn.value?.stage)
+
+        // Subagent start keeps live update alive even after main MessageComplete
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_START,
+                payload = SubagentEventPayload(subagentId = "sub-1", goal = "Verify lint"),
+            ),
+        )
+        assertEquals(1, liveUpdateManager.activeTurn.value?.activeSubagents)
+
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "Done.")),
+        )
+        assertNotNull(liveUpdateManager.activeTurn.value)
+
+        // Completing subagent clears the ongoing Live Update notification
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-42",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_COMPLETE,
+                payload = SubagentEventPayload(subagentId = "sub-1", status = "completed"),
+            ),
+        )
+        assertNull(liveUpdateManager.activeTurn.value)
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun approvalAndSecretServerRequestsPostAndCancelNotificationsWithoutLeakingSecrets() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        val approvalReq = PendingServerRequest(
+            id = "req-approve-1",
+            rawId = JsonPrimitive("req-approve-1"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "approval",
+            payload = ServerRequestPayload.Approval(
+                ApprovalRequestParams(
+                    sessionId = "sess-1",
+                    requestId = "req-approve-1",
+                    command = "rm -rf /tmp/cache",
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+        val secretReq = PendingServerRequest(
+            id = "req-secret-2",
+            rawId = JsonPrimitive("req-secret-2"),
+            machineId = "m-1",
+            sessionId = "sess-1",
+            method = "secret",
+            payload = ServerRequestPayload.Secret(
+                SecretRequestParams(
+                    sessionId = "sess-1",
+                    prompt = "SUPER_SENSITIVE_TOKEN_PROMPT",
+                ),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+
+        liveUpdateManager.syncApprovalAlerts(listOf(approvalReq, secretReq))
+
+        val approvalNotif = shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId("req-approve-1"))
+        val secretNotif = shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId("req-secret-2"))
+        assertNotNull(approvalNotif)
+        assertNotNull(secretNotif)
+        assertEquals("Approval needed", approvalNotif.extras.getString(Notification.EXTRA_TITLE))
+        val secretText = secretNotif.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        assertFalse(secretText.contains("SUPER_SENSITIVE_TOKEN_PROMPT"))
+
+        // Answering removes both alerts
+        liveUpdateManager.syncApprovalAlerts(emptyList())
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId("req-approve-1")))
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId("req-secret-2")))
+    }
+
+    @Test
+    fun systemIntentsParseShareSheetTextImagesAndDeepLinksAndClearOnceConsumed() {
+        val textShare = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Android 16 Docs")
+            putExtra(Intent.EXTRA_TEXT, "https://developer.android.com/live-updates")
+        }
+        val parsedText = HyloSystemIntents.parseSystemAction(textShare) as HyloSystemAction.StartNewChat
+        assertEquals(
+            "Android 16 Docs\nhttps://developer.android.com/live-updates",
+            parsedText.initialText,
+        )
+        assertTrue(parsedText.sharedImageUris.isEmpty())
+        HyloSystemIntents.clearConsumedSystemAction(textShare)
+        assertNull(HyloSystemIntents.parseSystemAction(textShare))
+
+        val imageUri = Uri.parse("content://media/external/images/media/77")
+        val imageShare = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, imageUri)
+        }
+        val parsedImage = HyloSystemIntents.parseSystemAction(imageShare) as HyloSystemAction.StartNewChat
+        assertEquals(listOf(imageUri), parsedImage.sharedImageUris)
+
+        val multiShare = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(imageUri))
+            putExtra(Intent.EXTRA_TEXT, "Inspect these screenshots")
+        }
+        val parsedMulti = HyloSystemIntents.parseSystemAction(multiShare) as HyloSystemAction.StartNewChat
+        assertEquals("Inspect these screenshots", parsedMulti.initialText)
+        assertEquals(listOf(imageUri), parsedMulti.sharedImageUris)
+
+        val openSession = HyloSystemIntents.openSessionIntent(
+            context = context,
+            machineId = "m-1",
+            profileName = "coder",
+            sessionId = "sess-99",
+            title = "Refactor",
+        )
+        val parsedSession = HyloSystemIntents.parseSystemAction(openSession) as HyloSystemAction.OpenSession
+        assertEquals("m-1", parsedSession.machineId)
+        assertEquals("coder", parsedSession.profileName)
+        assertEquals("sess-99", parsedSession.sessionId)
+
+        val openRoutines = HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
+        val parsedDest = HyloSystemIntents.parseSystemAction(openRoutines) as HyloSystemAction.SelectDestination
+        assertEquals(TopLevelDestination.ROUTINES, parsedDest.destination)
+    }
+
+    @Test
+    fun homeScreenWidgetsInflateM3ERemoteViewsForQuickLauncherAndRecentChats() = runBlocking {
+        val snapshot = WidgetSnapshot(
+            hostDisplayName = "Snakepit Host",
+            activeProfileName = "architect",
+            machineId = "m-1",
+            recentSessions = listOf(
+                SessionSummaryEntity(
+                    machineId = "m-1",
+                    profileName = "architect",
+                    sessionId = "s-1",
+                    title = "Design Wave 5",
+                    preview = "Live updates + widgets",
+                    lastReply = "",
+                    model = "gemini-4",
+                    cwd = "/tmp",
+                    source = "webapp",
+                    messageCount = 6,
+                    isRunning = true,
+                    isPinned = false,
+                    isArchived = false,
+                    lastActiveAtEpochMs = 1_797_300_000_000L,
+                    updatedAtEpochMs = 1_797_300_000_000L,
+                ),
+            ),
+        )
+
+        val quickViews = HyloWidgetUpdater.buildQuickLauncherViews(context, snapshot)
+        val quickInflated = quickViews.apply(context, FrameLayout(context))
+        assertEquals("Snakepit Host", quickInflated.findViewById<TextView>(R.id.widget_host_title).text.toString())
+        assertEquals("@architect", quickInflated.findViewById<TextView>(R.id.widget_profile_subtitle).text.toString())
+
+        val recentsViews = HyloWidgetUpdater.buildRecentChatsViews(context, snapshot)
+        val recentsInflated = recentsViews.apply(context, FrameLayout(context))
+        assertEquals(View.GONE, recentsInflated.findViewById<View>(R.id.widget_recents_empty).visibility)
+        val row1 = recentsInflated.findViewById<TextView>(R.id.widget_recents_row_1)
+        assertEquals(View.VISIBLE, row1.visibility)
+        assertEquals("● Design Wave 5", row1.text.toString())
+        assertEquals(View.GONE, recentsInflated.findViewById<View>(R.id.widget_recents_row_2).visibility)
+
+        // Empty snapshot renders empty prompt cleanly
+        val emptyViews = HyloWidgetUpdater.buildRecentChatsViews(context, WidgetSnapshot())
+        val emptyInflated = emptyViews.apply(context, FrameLayout(context))
+        assertEquals(View.VISIBLE, emptyInflated.findViewById<View>(R.id.widget_recents_empty).visibility)
+    }
+
+    @Test
+    fun manifestDeclaresQuickSettingsTileWidgetsAndAndroid16NotificationPermissions() {
+        val pm = context.packageManager
+        val pkgInfo = pm.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS or
+                android.content.pm.PackageManager.GET_SERVICES or
+                android.content.pm.PackageManager.GET_RECEIVERS,
+        )
+        val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertTrue(android.Manifest.permission.POST_NOTIFICATIONS in permissions)
+        assertTrue("android.permission.POST_PROMOTED_NOTIFICATIONS" in permissions)
+
+        val services = pkgInfo.services?.map { it.name }.orEmpty()
+        assertTrue(services.any { it.endsWith("HyloQuickSettingsTileService") })
+
+        val receivers = pkgInfo.receivers?.map { it.name }.orEmpty()
+        assertTrue(receivers.any { it.endsWith("HyloQuickLauncherWidgetProvider") })
+        assertTrue(receivers.any { it.endsWith("HyloRecentChatsWidgetProvider") })
+    }
+}

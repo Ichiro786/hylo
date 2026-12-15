@@ -200,11 +200,15 @@ class Wave4RoutinesAndKanbanTest {
 
         // Pause & Trigger
         composeTestRule.onNodeWithText("Pause").performClick()
-        waitUntil { cronPausedRef.get() }
+        waitUntil { cronPausedRef.get() && !viewModel.uiState.value.isBusy }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Run now").performClick()
-        waitUntil { receivedRestRequests.any { it.first == "POST" && it.second.startsWith("/api/cron/jobs/job-1/trigger") } }
+        waitUntil {
+            receivedRestRequests.any { it.first == "POST" && it.second.startsWith("/api/cron/jobs/job-1/trigger") } &&
+                !viewModel.uiState.value.isBusy
+        }
+        composeTestRule.waitForIdle()
 
         // Open Runs history & jump into chat session
         composeTestRule.onNodeWithText("Runs").performClick()
