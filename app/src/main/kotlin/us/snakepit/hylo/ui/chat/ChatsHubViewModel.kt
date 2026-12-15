@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import us.snakepit.hylo.BuildConfig
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
@@ -44,6 +46,7 @@ import us.snakepit.hylo.core.protocol.CanonicalSessionListRow
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.SessionArchiveParams
 import us.snakepit.hylo.core.protocol.SessionArchiveResult
 import us.snakepit.hylo.core.protocol.SessionDeleteParams
@@ -395,17 +398,13 @@ class ChatsHubViewModel @Inject constructor(
                 isPinned = nextPinned,
             )
             try {
-                gatewaySessionEngine.sendRpc<SessionMutateParams, SessionMutateResult>(
+                sendRosterMutationWithConflictRetry(
                     machineId = session.machineId,
-                    method = GatewayMethods.SESSION_MUTATE,
-                    params = SessionMutateParams(
-                        sessionId = session.sessionId,
-                        requestId = UUID.randomUUID().toString(),
-                        expectedRevision = 0L,
-                        operation = "sidebar",
-                        payload = JsonObject(mapOf("pinned" to JsonPrimitive(nextPinned))),
-                        profile = session.profileName,
-                    ),
+                    profileName = session.profileName,
+                    sessionId = session.sessionId,
+                    operation = "sidebar",
+                    payload = JsonObject(mapOf("pinned" to JsonPrimitive(nextPinned))),
+                    includeGeneration = false,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -443,17 +442,44 @@ class ChatsHubViewModel @Inject constructor(
             )
             onArchived?.invoke(sessionId)
             try {
-                gatewaySessionEngine.sendRpc<SessionArchiveParams, SessionArchiveResult>(
+                sendRosterMutationWithConflictRetry(
                     machineId = machineId,
-                    method = GatewayMethods.SESSION_ARCHIVE,
-                    params = SessionArchiveParams(
-                        sessionId = sessionId,
-                        archived = true,
-                        profile = profileName,
-                    ),
+                    profileName = profileName,
+                    sessionId = sessionId,
+                    operation = "archive",
+                    payload = JsonObject(mapOf("archived" to JsonPrimitive(true))),
+                    includeGeneration = false,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+                if (rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
+                    try {
+                        gatewaySessionEngine.sendRpc<SessionArchiveParams, SessionArchiveResult>(
+                            machineId = machineId,
+                            method = GatewayMethods.SESSION_ARCHIVE,
+                            params = SessionArchiveParams(
+                                sessionId = sessionId,
+                                archived = true,
+                                profile = profileName,
+                            ),
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (legacyErr: Throwable) {
+                        transientState.update {
+                            it.copy(
+                                statusNotice = "Archived locally; host sync failed: ${legacyErr.message ?: "offline"}",
+                            )
+                        }
+                    }
+                } else {
+                    transientState.update {
+                        it.copy(
+                            statusNotice = "Archived locally; host sync failed: ${rpcEx.message ?: "error"}",
+                        )
+                    }
+                }
             } catch (err: Throwable) {
                 transientState.update {
                     it.copy(
@@ -481,25 +507,57 @@ class ChatsHubViewModel @Inject constructor(
                 title = trimmed,
             )
             try {
-                val res = gatewaySessionEngine.sendRpc<SessionTitleParams, SessionTitleResult>(
+                val res = sendRosterMutationWithConflictRetry(
                     machineId = machineId,
-                    method = GatewayMethods.SESSION_TITLE,
-                    params = SessionTitleParams(
-                        sessionId = sessionId,
-                        profile = profileName,
-                        title = trimmed,
-                    ),
+                    profileName = profileName,
+                    sessionId = sessionId,
+                    operation = "rename",
+                    payload = JsonObject(mapOf("title" to JsonPrimitive(trimmed))),
+                    includeGeneration = false,
                 )
-                if (res.title.isNotBlank()) {
+                val confirmedTitle = res.title?.trim().orEmpty()
+                if (confirmedTitle.isNotEmpty()) {
                     sessionSummaryDao.updateTitle(
                         machineId = machineId,
                         profileName = profileName,
                         sessionId = sessionId,
-                        title = res.title,
+                        title = confirmedTitle,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+                if (rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
+                    try {
+                        val legacyRes = gatewaySessionEngine.sendRpc<SessionTitleParams, SessionTitleResult>(
+                            machineId = machineId,
+                            method = GatewayMethods.SESSION_TITLE,
+                            params = SessionTitleParams(
+                                sessionId = sessionId,
+                                profile = profileName,
+                                title = trimmed,
+                            ),
+                        )
+                        if (legacyRes.title.isNotBlank()) {
+                            sessionSummaryDao.updateTitle(
+                                machineId = machineId,
+                                profileName = profileName,
+                                sessionId = sessionId,
+                                title = legacyRes.title,
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (legacyErr: Throwable) {
+                        transientState.update {
+                            it.copy(statusNotice = legacyErr.message ?: "Failed to rename session")
+                        }
+                    }
+                } else {
+                    transientState.update {
+                        it.copy(statusNotice = rpcEx.message ?: "Failed to rename session")
+                    }
+                }
             } catch (err: Throwable) {
                 transientState.update {
                     it.copy(statusNotice = err.message ?: "Failed to rename session")
@@ -517,24 +575,74 @@ class ChatsHubViewModel @Inject constructor(
         if (machineId.isBlank() || sessionId.isBlank()) return
 
         viewModelScope.launch {
+            var remoteDeleteSucceeded = false
+            var errorNotice: String? = null
             try {
-                gatewaySessionEngine.sendRpc<SessionDeleteParams, SessionDeleteResult>(
+                sendRosterMutationWithConflictRetry(
                     machineId = machineId,
-                    method = GatewayMethods.SESSION_DELETE,
-                    params = SessionDeleteParams(
-                        sessionId = sessionId,
-                        profile = profileName,
-                    ),
+                    profileName = profileName,
+                    sessionId = sessionId,
+                    operation = "delete",
+                    payload = JsonObject(emptyMap()),
+                    includeGeneration = true,
                 )
+                remoteDeleteSucceeded = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (err: Throwable) {
-                transientState.update {
-                    it.copy(
-                        statusNotice = "Removed locally; host sync failed: ${err.message ?: "offline"}",
-                    )
+            } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+                val reason = rpcEx.errorReason()
+                when {
+                    rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND -> {
+                        try {
+                            gatewaySessionEngine.sendRpc<SessionDeleteParams, SessionDeleteResult>(
+                                machineId = machineId,
+                                method = GatewayMethods.SESSION_DELETE,
+                                params = SessionDeleteParams(
+                                    sessionId = sessionId,
+                                    profile = profileName,
+                                ),
+                            )
+                            remoteDeleteSucceeded = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (legacyErr: Throwable) {
+                            val legacyRpc = legacyErr as? GatewaySessionEngine.GatewayRpcException
+                            val legacyReason = legacyRpc?.errorReason()
+                            errorNotice = if (legacyRpc?.rpcError?.code == 4023 ||
+                                legacyReason == "cannot delete an active session"
+                            ) {
+                                "Can't delete a chat while it is running. Stop the turn first."
+                            } else {
+                                "Unable to delete session: ${legacyErr.message ?: "unknown error"}"
+                            }
+                        }
+                    }
+
+                    reason == "not_found" || rpcEx.rpcError.code == 4007 -> {
+                        remoteDeleteSucceeded = true
+                    }
+
+                    reason == "session_busy" || rpcEx.rpcError.code == 4023 -> {
+                        errorNotice = "Can't delete a chat while it is running. Stop the turn first."
+                    }
+
+                    reason == "session_pinned" -> {
+                        errorNotice = "Unpin this session before deleting it."
+                    }
+
+                    else -> {
+                        errorNotice = "Unable to delete session: ${rpcEx.message ?: reason}"
+                    }
                 }
+            } catch (err: Throwable) {
+                errorNotice = "Unable to delete session while offline: ${err.message ?: "not connected"}"
             }
+
+            if (!remoteDeleteSucceeded) {
+                transientState.update { it.copy(statusNotice = errorNotice) }
+                return@launch
+            }
+
             sessionSummaryDao.deleteSession(
                 machineId = machineId,
                 profileName = profileName,
@@ -542,8 +650,61 @@ class ChatsHubViewModel @Inject constructor(
             )
             gatewaySessionEngine.removeSessionCursor(machineId, sessionId)
             genUiLivingBoardRegistry.clearSession(sessionId)
+            transientState.update { it.copy(statusNotice = null) }
             onDeleted?.invoke(sessionId)
         }
+    }
+
+    private suspend fun sendRosterMutationWithConflictRetry(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        operation: String,
+        payload: JsonObject,
+        includeGeneration: Boolean = false,
+    ): SessionMutateResult {
+        suspend fun sendOnce(expectedRevision: Long, expectedGeneration: Long?): SessionMutateResult =
+            gatewaySessionEngine.sendRpc(
+                machineId = machineId,
+                method = GatewayMethods.SESSION_MUTATE,
+                params = SessionMutateParams(
+                    sessionId = sessionId,
+                    requestId = UUID.randomUUID().toString(),
+                    expectedRevision = expectedRevision,
+                    operation = operation,
+                    payload = payload,
+                    expectedGeneration = expectedGeneration,
+                    profile = profileName,
+                ),
+            )
+
+        return try {
+            sendOnce(
+                expectedRevision = 0L,
+                expectedGeneration = if (includeGeneration) 0L else null,
+            )
+        } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+            val reason = rpcEx.errorReason()
+            if (reason != "revision_conflict" && reason != "stale_generation") {
+                throw rpcEx
+            }
+            val errorData = rpcEx.rpcError.data as? JsonObject
+            val freshRevision = (errorData?.get("revision") as? JsonPrimitive)?.longOrNull
+            val freshGeneration = (errorData?.get("execution_generation") as? JsonPrimitive)?.longOrNull
+            if (freshRevision != null && (!includeGeneration || freshGeneration != null)) {
+                sendOnce(
+                    expectedRevision = freshRevision,
+                    expectedGeneration = if (includeGeneration) freshGeneration else null,
+                )
+            } else {
+                throw rpcEx
+            }
+        }
+    }
+
+    private fun GatewaySessionEngine.GatewayRpcException.errorReason(): String {
+        val errorData = rpcError.data as? JsonObject
+        return (errorData?.get("reason") as? JsonPrimitive)?.contentOrNull ?: rpcError.message
     }
 
     /**

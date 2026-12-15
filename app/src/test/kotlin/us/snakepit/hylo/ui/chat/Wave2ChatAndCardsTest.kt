@@ -1793,4 +1793,170 @@ class Wave2ChatAndCardsTest {
         composeTestRule.onNodeWithText("Undo turn").performClick()
         awaitCondition("undo RPC completed after confirmation") { undoCalled.get() }
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun chatsHub_deleteArchiveRenameAndPinUseCanonicalSessionMutateWithConflictRetry() {
+        runBlocking { seedPairedMachine() }
+        val legacyDeleteFallbackActive = AtomicBoolean(false)
+        val deleteMutateAttempts = AtomicInteger(0)
+        val archiveMutateAttempts = AtomicInteger(0)
+        val legacyDeleteCalled = AtomicBoolean(false)
+
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject ?: return@set false
+            when (method) {
+                GatewayMethods.SESSION_MUTATE -> {
+                    val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                    val op = params["operation"]?.jsonPrimitive?.content.orEmpty()
+                    val expectedRev = params["expected_revision"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                    val expectedGen = params["expected_generation"]?.jsonPrimitive?.content?.toLongOrNull()
+                    val payload = params["payload"]?.jsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                    when (op) {
+                        "delete" -> {
+                            if (legacyDeleteFallbackActive.get()) {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","error":{"code":-32601,"message":"unknown method: session.mutate"}}""",
+                                )
+                                return@set true
+                            }
+                            if (sid == "sess-live-1") {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","error":{"code":4009,"message":"session_busy","data":{"reason":"session_busy"}}}""",
+                                )
+                                return@set true
+                            }
+                            val attempt = deleteMutateAttempts.incrementAndGet()
+                            if (attempt == 1) {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","error":{"code":4001,"message":"revision_conflict","data":{"reason":"revision_conflict","revision":4,"execution_generation":2}}}""",
+                                )
+                            } else {
+                                assertEquals(4L, expectedRev)
+                                assertEquals(2L, expectedGen)
+                                assertTrue(payload.isEmpty())
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"delete","revision":5,"execution_generation":2,"deleted_ids":["$sid"]}}""",
+                                )
+                            }
+                            true
+                        }
+
+                        "archive" -> {
+                            assertEquals(true, payload["archived"]?.jsonPrimitive?.booleanOrNull)
+                            if (archiveMutateAttempts.incrementAndGet() == 1) {
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","error":{"code":4001,"message":"revision_conflict","data":{"reason":"revision_conflict","revision":7}}}""",
+                                )
+                            } else {
+                                assertEquals(7L, expectedRev)
+                                webSocket.send(
+                                    """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"archive","revision":8,"archived":true}}""",
+                                )
+                            }
+                            true
+                        }
+
+                        "rename" -> {
+                            val title = payload["title"]?.jsonPrimitive?.content.orEmpty()
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"rename","revision":9,"title":"$title"}}""",
+                            )
+                            true
+                        }
+
+                        "sidebar" -> {
+                            val pinned = payload["pinned"]?.jsonPrimitive?.booleanOrNull == true
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"sidebar","revision":10,"pinned":$pinned}}""",
+                            )
+                            true
+                        }
+
+                        else -> false
+                    }
+                }
+
+                GatewayMethods.SESSION_DELETE -> {
+                    val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                    legacyDeleteCalled.set(true)
+                    webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"deleted":"$sid"}}""")
+                    true
+                }
+
+                else -> false
+            }
+        }
+
+        val (_, chatsHubVm, _) = mountStudioDeckWithWave2Chat()
+        awaitCondition("sessions loaded") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-stored-2" } &&
+                chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-live-1" } &&
+                chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-pinned-1" }
+        }
+
+        // 1. Canonical delete retries revision_conflict with fresh revision/generation & fresh request_id
+        chatsHubVm.deleteSession(sessionId = "sess-stored-2", profileName = "coder")
+        awaitCondition("sess-stored-2 removed cleanly after conflict retry") {
+            chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-stored-2" } &&
+                deleteMutateAttempts.get() == 2
+        }
+        assertEquals(null, chatsHubVm.uiState.value.statusNotice)
+        assertFalse(legacyDeleteCalled.get())
+
+        val deleteCalls = receivedRpcFrames.filter {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE &&
+                it["params"]?.jsonObject?.get("operation")?.jsonPrimitive?.content == "delete" &&
+                it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-stored-2"
+        }
+        assertEquals(2, deleteCalls.size)
+        val firstDel = deleteCalls[0]["params"]!!.jsonObject
+        val retryDel = deleteCalls[1]["params"]!!.jsonObject
+        assertEquals("0", firstDel["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("0", firstDel["expected_generation"]?.jsonPrimitive?.content)
+        assertEquals("4", retryDel["expected_revision"]?.jsonPrimitive?.content)
+        assertEquals("2", retryDel["expected_generation"]?.jsonPrimitive?.content)
+        assertTrue(
+            "Conflict retry must allocate a fresh request_id",
+            firstDel["request_id"]?.jsonPrimitive?.content != retryDel["request_id"]?.jsonPrimitive?.content,
+        )
+
+        // 2. session_busy keeps local row intact and surfaces clear error banner
+        chatsHubVm.deleteSession(sessionId = "sess-live-1", profileName = "coder")
+        awaitCondition("session_busy statusNotice shown") {
+            chatsHubVm.uiState.value.statusNotice == "Can't delete a chat while it is running. Stop the turn first."
+        }
+        assertTrue(chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-live-1" })
+
+        // 3. rename, togglePin (sidebar), and archive use canonical session.mutate
+        val pinnedSession = chatsHubVm.uiState.value.sessions.first { it.sessionId == "sess-pinned-1" }
+        chatsHubVm.renameSession(sessionId = "sess-pinned-1", profileName = "coder", newTitle = "Renamed Architecture")
+        chatsHubVm.togglePin(pinnedSession)
+        awaitCondition("rename and sidebar RPCs observed") {
+            receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE &&
+                    it["params"]?.jsonObject?.get("operation")?.jsonPrimitive?.content == "rename"
+            } && receivedRpcFrames.any {
+                it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE &&
+                    it["params"]?.jsonObject?.get("operation")?.jsonPrimitive?.content == "sidebar"
+            }
+        }
+
+        chatsHubVm.archiveSessionById(sessionId = "sess-live-1", profileName = "coder")
+        awaitCondition("archive retried conflict and succeeded") {
+            archiveMutateAttempts.get() == 2 &&
+                chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-live-1" }
+        }
+
+        // 4. -32601 on session.mutate falls back cleanly to legacy session.delete
+        legacyDeleteFallbackActive.set(true)
+        chatsHubVm.deleteSession(sessionId = "sess-pinned-1", profileName = "coder")
+        awaitCondition("legacy session.delete fallback removed sess-pinned-1") {
+            legacyDeleteCalled.get() &&
+                chatsHubVm.uiState.value.sessions.none { it.sessionId == "sess-pinned-1" }
+        }
+        assertEquals(null, chatsHubVm.uiState.value.statusNotice)
+    }
 }
