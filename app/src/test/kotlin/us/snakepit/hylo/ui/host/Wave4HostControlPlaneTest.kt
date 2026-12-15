@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +82,7 @@ class Wave4HostControlPlaneTest {
     private val savedFileContent = AtomicReference("")
     private val gitCommitMessage = AtomicReference("")
     private val envSavedKey = AtomicReference("")
+    private val savedConfigPatch = AtomicReference("")
     private val uploadedMultipartReceived = AtomicBoolean(false)
 
     @Before
@@ -364,6 +366,61 @@ class Wave4HostControlPlaneTest {
         assertEquals("proc-child-9", params["process_id"]?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun configSettings_organizesCategoriesBehindMenusSearchAndEditSheet() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        // Open Config -> Settings: lands on top-level categorized menu with fields hidden
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.CONFIG.name}").performClick()
+        waitUntil { viewModel.uiState.value.configSchemaFields.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        assertEquals(null, viewModel.uiState.value.selectedConfigCategory)
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").assertDoesNotExist()
+
+        // Drill into Agent category -> compact setting row shown
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").assertIsDisplayed()
+
+        // Tap setting row -> focused edit sheet opens & saves numeric JSON
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_EDIT_SHEET).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_EDIT_INPUT).performTextReplacement("40")
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_EDIT_SAVE).performClick()
+        waitUntil { savedConfigPatch.get().contains("\"max_turns\":40") }
+
+        // Back button returns to categories menu; search finds field directly across categories
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextInput("max turns")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").assertIsDisplayed()
+    }
+
     private fun createHostDispatcher(): Dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val method = request.method.orEmpty()
@@ -404,6 +461,10 @@ class Wave4HostControlPlaneTest {
                 path.startsWith("/api/config/schema") -> jsonResponse("""{"fields":{"agent.max_turns":{"type":"int","description":"Max turns per session","category":"agent"}},"category_order":["agent"]}""")
                 path.startsWith("/api/config/issues") -> jsonResponse("""{"issues":[]}""")
                 path.startsWith("/api/config") && method == "GET" -> jsonResponse("""{"agent":{"max_turns":25}}""")
+                path.startsWith("/api/config") && method == "PUT" -> {
+                    savedConfigPatch.set(body)
+                    jsonResponse("""{"ok":true}""")
+                }
                 path.startsWith("/api/env") && method == "GET" -> jsonResponse("""{"OPENAI_API_KEY":{"is_set":true,"redacted_value":"sk-***99","description":"OpenAI key","category":"providers","is_password":true}}""")
                 path.startsWith("/api/env") && method == "PUT" -> {
                     envSavedKey.set(HyloJson.parseToJsonElement(body).jsonObject["key"]?.jsonPrimitive?.content.orEmpty())

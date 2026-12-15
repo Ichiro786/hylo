@@ -25,9 +25,11 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.network.ConnectionStatus
@@ -1282,8 +1284,7 @@ class HostControlViewModel @Inject constructor(
                             isLoading = false,
                             configSchemaFields = schema.fields,
                             configCategoryOrder = categories,
-                            selectedConfigCategory = it.selectedConfigCategory?.takeIf { c -> c in categories }
-                                ?: categories.firstOrNull(),
+                            selectedConfigCategory = it.selectedConfigCategory?.takeIf { c -> c in categories },
                             configValues = config,
                             configIssues = issues,
                         )
@@ -1316,7 +1317,7 @@ class HostControlViewModel @Inject constructor(
         }
     }
 
-    fun selectConfigCategory(category: String) {
+    fun selectConfigCategory(category: String?) {
         _state.update { it.copy(selectedConfigCategory = category) }
     }
 
@@ -1667,7 +1668,22 @@ class HostControlViewModel @Inject constructor(
                 "bool", "boolean" -> JsonPrimitive(trimmed.equals("true", ignoreCase = true))
                 "int", "integer" -> trimmed.toLongOrNull()?.let { JsonPrimitive(it) } ?: JsonPrimitive(trimmed)
                 "float", "number" -> trimmed.toDoubleOrNull()?.let { JsonPrimitive(it) } ?: JsonPrimitive(trimmed)
-                else -> JsonPrimitive(rawText)
+                "list", "array", "object", "dict", "json" -> {
+                    if (trimmed.isEmpty()) {
+                        JsonPrimitive("")
+                    } else {
+                        runCatching { HyloJson.parseToJsonElement(trimmed) }.getOrElse { JsonPrimitive(rawText) }
+                    }
+                }
+                else -> {
+                    if ((trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+                        (trimmed.startsWith("{") && trimmed.endsWith("}"))
+                    ) {
+                        runCatching { HyloJson.parseToJsonElement(trimmed) }.getOrElse { JsonPrimitive(rawText) }
+                    } else {
+                        JsonPrimitive(rawText)
+                    }
+                }
             }
         }
     }

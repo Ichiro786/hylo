@@ -136,6 +136,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
@@ -2954,85 +2955,98 @@ private fun SessionModelPickerSheet(
                     }
                 }
 
-                if (isAdjustable && availableReasoningEfforts != null) {
-                    DropdownMenu(
-                        expanded = reasoningMenuExpanded,
-                        onDismissRequest = { reasoningMenuExpanded = false },
-                        shape = HyloShapeTokens.Large,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
+                if (reasoningMenuExpanded && isAdjustable && availableReasoningEfforts != null) {
+                    Dialog(onDismissRequest = { reasoningMenuExpanded = false }) {
+                        Surface(
+                            shape = HyloShapeTokens.ExtraLarge,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 6.dp,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 320.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 18.dp, bottom = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Text(
-                                    text = "Default",
-                                    style = if (normalizedCurrent.isEmpty()) {
-                                        MaterialTheme.typography.titleSmallEmphasized
-                                    } else {
-                                        MaterialTheme.typography.bodyLarge
-                                    },
-                                    color = if (normalizedCurrent.isEmpty()) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
+                                    text = "Thinking level",
+                                    style = MaterialTheme.typography.titleLargeEmphasized,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 20.dp),
                                 )
-                            },
-                            trailingIcon = if (normalizedCurrent.isEmpty()) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                reasoningMenuExpanded = false
-                                onSelectReasoningEffort(null)
-                            },
-                            modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default"),
-                        )
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        )
-                        for (level in availableReasoningEfforts) {
-                            val selected = normalizedCurrent == level
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = ReasoningEffortLadder.shortLabel(level),
-                                        style = if (selected) {
-                                            MaterialTheme.typography.titleSmallEmphasized
-                                        } else {
-                                            MaterialTheme.typography.bodyLarge
-                                        },
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                    )
-                                },
-                                trailingIcon = if (selected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                Text(
+                                    text = "@$profileName · Applies to this chat",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 360.dp),
+                                ) {
+                                    item(key = "reasoning_default") {
+                                        ReasoningOptionDialogRow(
+                                            label = "Default",
+                                            selected = normalizedCurrent.isEmpty(),
+                                            onClick = {
+                                                reasoningMenuExpanded = false
+                                                onSelectReasoningEffort(null)
+                                            },
+                                            modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default"),
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                         )
                                     }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    reasoningMenuExpanded = false
-                                    onSelectReasoningEffort(level)
-                                },
-                                modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}$level"),
-                            )
+                                    items(
+                                        items = availableReasoningEfforts,
+                                        key = { "reasoning_$it" },
+                                    ) { level ->
+                                        ReasoningOptionDialogRow(
+                                            label = ReasoningEffortLadder.shortLabel(level),
+                                            selected = normalizedCurrent == level,
+                                            onClick = {
+                                                reasoningMenuExpanded = false
+                                                onSelectReasoningEffort(level)
+                                            },
+                                            modifier = Modifier.testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}$level"),
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = { reasoningMenuExpanded = false },
+                                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3190,6 +3204,53 @@ private fun SessionModelPickerSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReasoningOptionDialogRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick)
+            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = if (selected) {
+                MaterialTheme.typography.titleSmallEmphasized
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

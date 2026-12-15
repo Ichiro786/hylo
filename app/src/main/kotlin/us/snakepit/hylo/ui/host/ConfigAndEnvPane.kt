@@ -6,9 +6,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,19 +32,49 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -57,22 +91,43 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.ConfigIssueItem
 import us.snakepit.hylo.core.protocol.ConfigSchemaField
+
+private val CONFIG_SUPER_SECTIONS: List<Pair<String, List<String>>> = listOf(
+    "Core" to listOf("general", "agent", "sessions", "display", "memory", "compression"),
+    "Tools & Automation" to listOf("terminal", "browser", "delegation", "tool_loop_guardrails", "tool_output", "curator", "kanban"),
+    "Models & Providers" to listOf("model_catalog", "openrouter", "bedrock", "auxiliary"),
+    "Voice & Channels" to listOf("voice", "tts", "stt", "discord"),
+    "System & Security" to listOf("security", "logging", "updates"),
+)
+
+private val KNOWN_ACRONYMS = setOf("ai", "api", "cli", "id", "json", "llm", "mcp", "rpc", "stt", "tts", "ui", "url", "yaml")
 
 @Composable
 internal fun ConfigAndEnvPane(
@@ -84,14 +139,55 @@ internal fun ConfigAndEnvPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val pillColors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
             ConfigSubMode.entries.forEach { mode ->
+                val selected = uiState.configSubMode == mode
+                val icon = when (mode) {
+                    ConfigSubMode.SCHEMA -> Icons.Rounded.Tune
+                    ConfigSubMode.RAW_YAML -> Icons.Rounded.Code
+                    ConfigSubMode.ENV -> Icons.Rounded.Lock
+                }
                 FilterChip(
-                    selected = uiState.configSubMode == mode,
-                    onClick = { viewModel.selectConfigSubMode(mode) },
-                    label = { Text(mode.label) },
+                    selected = selected,
+                    onClick = {
+                        if (mode == ConfigSubMode.SCHEMA && selected && uiState.selectedConfigCategory != null) {
+                            viewModel.selectConfigCategory(null)
+                        } else {
+                            viewModel.selectConfigSubMode(mode)
+                        }
+                    },
+                    shape = HyloShapeTokens.Full,
+                    colors = pillColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    ),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (selected) Icons.Rounded.Check else icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                        )
+                    },
                     modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
                 )
             }
@@ -110,164 +206,1030 @@ private fun SchemaConfigSubPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
 ) {
-    val activeCategory = uiState.selectedConfigCategory
-    val categoryFields = remember(uiState.configSchemaFields, activeCategory) {
-        uiState.configSchemaFields.entries
-            .filter { activeCategory.isNullOrBlank() || it.value.category == activeCategory }
-            .sortedBy { it.key }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showIssuesSheet by remember { mutableStateOf(false) }
+    var editingDotKey by remember { mutableStateOf<String?>(null) }
+
+    val trimmedQuery = searchQuery.trim()
+    val activeCategory = uiState.selectedConfigCategory?.takeIf { trimmedQuery.isBlank() }
+
+    if (activeCategory != null) {
+        BackHandler { viewModel.selectConfigCategory(null) }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (uiState.configIssues.isNotEmpty()) {
-            item(key = "config_issues") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.fillMaxWidth(),
+    val orderedCategories = remember(uiState.configCategoryOrder, uiState.configSchemaFields) {
+        val present = uiState.configSchemaFields.values
+            .map { it.category.ifBlank { "general" } }
+            .toSet()
+        val prioritized = uiState.configCategoryOrder.filter { it in present }
+        val extra = (present - prioritized.toSet()).sorted()
+        prioritized + extra
+    }
+
+    val fieldsByCategory = remember(uiState.configSchemaFields) {
+        uiState.configSchemaFields.entries
+            .groupBy { it.value.category.ifBlank { "general" } }
+            .mapValues { (_, list) -> list.sortedBy { it.key } }
+    }
+
+    val groupedSections = remember(orderedCategories) {
+        val assigned = LinkedHashSet<String>()
+        val result = ArrayList<Pair<String, List<String>>>()
+        for ((sectionTitle, members) in CONFIG_SUPER_SECTIONS) {
+            val presentMembers = members.filter { it in orderedCategories }
+            if (presentMembers.isNotEmpty()) {
+                result.add(sectionTitle to presentMembers)
+                assigned.addAll(presentMembers)
+            }
+        }
+        val remaining = orderedCategories.filterNot { it in assigned }
+        if (remaining.isNotEmpty()) {
+            result.add("Other" to remaining)
+        }
+        result
+    }
+
+    val searchMatches = remember(uiState.configSchemaFields, trimmedQuery) {
+        if (trimmedQuery.isBlank()) {
+            emptyList()
+        } else {
+            uiState.configSchemaFields.entries
+                .filter { (dotKey, field) ->
+                    dotKey.contains(trimmedQuery, ignoreCase = true) ||
+                        humanizeSettingTitle(dotKey, field.category).contains(trimmedQuery, ignoreCase = true) ||
+                        humanizeConfigCategory(field.category).contains(trimmedQuery, ignoreCase = true) ||
+                        field.description.contains(trimmedQuery, ignoreCase = true)
+                }
+                .sortedBy { it.key }
+        }
+    }
+
+    if (activeCategory != null) {
+        val categoryFields = fieldsByCategory[activeCategory].orEmpty()
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Config Issues (${uiState.configIssues.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                        uiState.configIssues.take(5).forEach { issue ->
-                            Text(
-                                text = "• ${issue.message}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                    IconButton(
+                        onClick = { viewModel.selectConfigCategory(null) },
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
                             )
+                            .testTag(HostControlTestTags.CONFIG_CATEGORY_BACK),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to settings categories",
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = configCategoryIcon(activeCategory),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = humanizeConfigCategory(activeCategory),
+                            style = MaterialTheme.typography.titleLargeEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${categoryFields.size} ${if (categoryFields.size == 1) "setting" else "settings"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (categoryFields.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No settings available in this section.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                val subGroups = remember(categoryFields, activeCategory) {
+                    if (categoryFields.size <= 12) {
+                        listOf(null to categoryFields)
+                    } else {
+                        val grouped = categoryFields.groupBy { (dotKey, _) ->
+                            val parts = dotKey.split('.')
+                            val catSeg = activeCategory.substringBefore('_')
+                            val trimmed = if (parts.size > 1 && (parts.first() == activeCategory || parts.first() == catSeg)) {
+                                parts.drop(1)
+                            } else {
+                                parts
+                            }
+                            if (trimmed.size > 1) trimmed.first() else "general"
+                        }
+                        if (grouped.size <= 1) {
+                            listOf(null to categoryFields)
+                        } else {
+                            grouped.entries
+                                .sortedWith(compareBy<Map.Entry<String, List<Map.Entry<String, ConfigSchemaField>>>> {
+                                    if (it.key == "general") "" else it.key
+                                })
+                                .map { (subKey, list) -> humanizeConfigToken(subKey) to list }
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(subGroups, key = { it.first ?: "_all" }) { (groupTitle, groupFields) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (groupTitle != null) {
+                                Text(
+                                    text = groupTitle.uppercase(),
+                                    style = MaterialTheme.typography.labelSmallEmphasized,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                            GroupedSettingsCard {
+                                groupFields.forEachIndexed { idx, (dotKey, field) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
+                                    SettingFieldRow(
+                                        title = humanizeSettingTitle(dotKey, activeCategory),
+                                        dotKey = dotKey,
+                                        field = field,
+                                        currentValue = currentVal,
+                                        isBusy = uiState.isBusy,
+                                        onToggleBoolean = { checked ->
+                                            viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
+                                        },
+                                        onOpenEditor = { editingDotKey = dotKey },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-
-        if (uiState.configCategoryOrder.isNotEmpty()) {
-            item(key = "config_categories") {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    uiState.configCategoryOrder.forEach { category ->
-                        FilterChip(
-                            selected = category == activeCategory,
-                            onClick = { viewModel.selectConfigCategory(category) },
-                            label = { Text(category.replace('_', ' ').replaceFirstChar { it.uppercase() }) },
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "config_search_bar") {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search settings…") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(HostControlTestTags.CONFIG_SEARCH_INPUT),
+                )
+            }
+
+            if (uiState.configIssues.isNotEmpty()) {
+                item(key = "config_issues_summary") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Button) { showIssuesSheet = true }
+                            .defaultMinSize(minHeight = 56.dp)
+                            .testTag(HostControlTestTags.CONFIG_ISSUES_BANNER),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                val count = uiState.configIssues.size
+                                Text(
+                                    text = "$count config ${if (count == 1) "warning" else "warnings"}",
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
+                                )
+                                Text(
+                                    text = "Tap to review warnings",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (trimmedQuery.isNotBlank()) {
+                if (searchMatches.isEmpty()) {
+                    item(key = "config_search_empty") {
+                        GroupedSettingsCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "No settings match \"$trimmedQuery\".",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = { searchQuery = "" },
+                                    shape = HyloShapeTokens.Full,
+                                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                                ) {
+                                    Text("Clear search")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "config_search_results") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "MATCHES (${searchMatches.size})",
+                                style = MaterialTheme.typography.labelSmallEmphasized,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                            GroupedSettingsCard {
+                                searchMatches.forEachIndexed { idx, (dotKey, field) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
+                                    SettingFieldRow(
+                                        title = "${humanizeConfigCategory(field.category)} · ${humanizeSettingTitle(dotKey, field.category)}",
+                                        dotKey = dotKey,
+                                        field = field,
+                                        currentValue = currentVal,
+                                        isBusy = uiState.isBusy,
+                                        onToggleBoolean = { checked ->
+                                            viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
+                                        },
+                                        onOpenEditor = { editingDotKey = dotKey },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (groupedSections.isEmpty()) {
+                item(key = "config_menu_empty") {
+                    GroupedSettingsCard {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (uiState.isLoading) "Loading configuration schema…" else "No settings loaded yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(groupedSections, key = { it.first }) { (sectionTitle, categories) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = sectionTitle.uppercase(),
+                            style = MaterialTheme.typography.labelSmallEmphasized,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                        GroupedSettingsCard {
+                            categories.forEachIndexed { idx, category ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    )
+                                }
+                                val fields = fieldsByCategory[category].orEmpty()
+                                val configuredCount = fields.count { (dotKey, _) ->
+                                    val value = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
+                                    value != null && value !is JsonNull
+                                }
+                                CategoryMenuRow(
+                                    category = category,
+                                    totalCount = fields.size,
+                                    configuredCount = configuredCount,
+                                    onClick = { viewModel.selectConfigCategory(category) },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
 
-        items(categoryFields, key = { it.key }) { (dotKey, field) ->
-            SchemaFieldCard(
-                dotKey = dotKey,
-                field = field,
-                currentValue = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey),
-                isBusy = uiState.isBusy,
-                onSave = { newVal -> viewModel.updateSchemaConfigField(dotKey, newVal) },
+    if (showIssuesSheet) {
+        ConfigIssuesSheet(
+            issues = uiState.configIssues,
+            onDismiss = { showIssuesSheet = false },
+        )
+    }
+
+    val targetKey = editingDotKey
+    val targetField = targetKey?.let { uiState.configSchemaFields[it] }
+    if (targetKey != null && targetField != null) {
+        EditSchemaSettingSheet(
+            dotKey = targetKey,
+            field = targetField,
+            currentValue = HostControlViewModel.lookupDotPath(uiState.configValues, targetKey),
+            isBusy = uiState.isBusy,
+            onSave = { value ->
+                editingDotKey = null
+                viewModel.updateSchemaConfigField(targetKey, value)
+            },
+            onDismiss = { editingDotKey = null },
+        )
+    }
+}
+
+@Composable
+private fun GroupedSettingsCard(
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CategoryMenuRow(
+    category: String,
+    totalCount: Int,
+    configuredCount: Int,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .defaultMinSize(minHeight = 58.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}$category"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = configCategoryIcon(category),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = humanizeConfigCategory(category),
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (configuredCount > 0) {
+                    "$configuredCount of $totalCount set"
+                } else {
+                    "$totalCount ${if (totalCount == 1) "setting" else "settings"}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SettingFieldRow(
+    title: String,
+    dotKey: String,
+    field: ConfigSchemaField,
+    currentValue: JsonElement?,
+    isBusy: Boolean,
+    onToggleBoolean: (Boolean) -> Unit,
+    onOpenEditor: () -> Unit,
+) {
+    val isBoolean = field.type.equals("bool", ignoreCase = true) ||
+        field.type.equals("boolean", ignoreCase = true)
+    val primitive = currentValue as? JsonPrimitive
+    val isUnset = currentValue == null || currentValue is JsonNull ||
+        (primitive?.isString == true && primitive.content.isBlank())
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenEditor)
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}$dotKey"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (isBoolean) {
+                val subtitle = field.description.takeIf { it.isNotBlank() }
+                    ?: if (primitive?.booleanOrNull == true) "Enabled" else "Disabled"
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    text = formatConfigSummaryValue(currentValue),
+                    style = if (!isUnset && currentValue is JsonPrimitive) {
+                        MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    color = if (isUnset) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (isBoolean) {
+            val checked = primitive?.booleanOrNull
+                ?: (primitive?.contentOrNull?.equals("true", ignoreCase = true) == true)
+            Switch(
+                checked = checked,
+                enabled = !isBusy,
+                onCheckedChange = onToggleBoolean,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Edit $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
 
 @Composable
-private fun SchemaFieldCard(
-    dotKey: String,
-    field: ConfigSchemaField,
-    currentValue: kotlinx.serialization.json.JsonElement?,
-    isBusy: Boolean,
-    onSave: (kotlinx.serialization.json.JsonElement) -> Unit,
+private fun ConfigIssuesSheet(
+    issues: List<ConfigIssueItem>,
+    onDismiss: () -> Unit,
 ) {
-    val primitive = currentValue as? JsonPrimitive
-    val stringValue = primitive?.contentOrNull ?: currentValue?.toString().orEmpty()
-    var draft by remember(dotKey, stringValue) { mutableStateOf(stringValue) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = dotKey,
-                style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                text = "Config Warnings (${issues.size})",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
             )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(issues) { issue ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = issue.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            issue.hint?.takeIf { it.isNotBlank() }?.let { hint ->
+                                Text(
+                                    text = hint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = onDismiss,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Done")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditSchemaSettingSheet(
+    dotKey: String,
+    field: ConfigSchemaField,
+    currentValue: JsonElement?,
+    isBusy: Boolean,
+    onSave: (JsonElement) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    val isBoolean = field.type.equals("bool", ignoreCase = true) ||
+        field.type.equals("boolean", ignoreCase = true)
+    val primitive = currentValue as? JsonPrimitive
+    val initialDraft = remember(dotKey, currentValue) {
+        when (currentValue) {
+            null, is JsonNull -> ""
+            is JsonPrimitive -> currentValue.content
+            else -> currentValue.toString()
+        }
+    }
+    var draft by remember(dotKey, currentValue) { mutableStateOf(initialDraft) }
+    var optionQuery by remember(dotKey) { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag(HostControlTestTags.CONFIG_EDIT_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = humanizeSettingTitle(dotKey, field.category),
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = HyloShapeTokens.Full,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) {
+                    Text(
+                        text = dotKey,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (field.type.isNotBlank()) {
+                    Surface(
+                        shape = HyloShapeTokens.Full,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = field.type.lowercase(),
+                            style = MaterialTheme.typography.labelSmallEmphasized,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
             if (field.description.isNotBlank()) {
-                Text(
-                    text = field.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = field.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
             }
 
             when {
-                field.type.equals("bool", ignoreCase = true) || field.type.equals("boolean", ignoreCase = true) -> {
-                    val checked = primitive?.booleanOrNull ?: stringValue.equals("true", ignoreCase = true)
-                    Row(
+                isBoolean -> {
+                    val checked = primitive?.booleanOrNull
+                        ?: (primitive?.contentOrNull?.equals("true", ignoreCase = true) == true)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (checked) "Enabled" else "Disabled",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Switch(
-                            checked = checked,
-                            enabled = !isBusy,
-                            onCheckedChange = { onSave(JsonPrimitive(it)) },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (checked) "Enabled" else "Disabled",
+                                style = MaterialTheme.typography.titleSmallEmphasized,
+                            )
+                            Switch(
+                                checked = checked,
+                                enabled = !isBusy,
+                                onCheckedChange = { onSave(JsonPrimitive(it)) },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        ) { Text("Close") }
                     }
                 }
 
                 field.options.isNotEmpty() -> {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        field.options.forEach { option ->
-                            FilterChip(
-                                selected = stringValue == option,
-                                onClick = { onSave(JsonPrimitive(option)) },
-                                label = { Text(option) },
-                            )
+                    if (field.searchable || field.options.size > 8) {
+                        OutlinedTextField(
+                            value = optionQuery,
+                            onValueChange = { optionQuery = it },
+                            placeholder = { Text("Filter options…") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val trimmedOptionQuery = optionQuery.trim()
+                    val filteredOptions = remember(field.options, trimmedOptionQuery) {
+                        if (trimmedOptionQuery.isBlank()) {
+                            field.options
+                        } else {
+                            field.options.filter { it.contains(trimmedOptionQuery, ignoreCase = true) }
                         }
+                    }
+                    GroupedSettingsCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            filteredOptions.forEachIndexed { idx, option ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    )
+                                }
+                                val selected = initialDraft == option
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !isBusy) {
+                                            onSave(JsonPrimitive(option))
+                                        }
+                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = if (selected) {
+                                            MaterialTheme.typography.titleSmallEmphasized
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium
+                                        },
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (field.clearable) {
+                            TextButton(
+                                onClick = { onSave(JsonNull) },
+                                enabled = !isBusy,
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) { Text("Clear value") }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        ) { Text("Cancel") }
                     }
                 }
 
                 else -> {
+                    val lowerType = field.type.lowercase()
+                    val keyboardType = when (lowerType) {
+                        "int", "integer" -> KeyboardType.Number
+                        "float", "number" -> KeyboardType.Decimal
+                        else -> KeyboardType.Text
+                    }
+                    val multiLine = lowerType in setOf("list", "array", "object", "dict", "json") ||
+                        currentValue is JsonArray ||
+                        currentValue is JsonObject ||
+                        draft.contains('\n') ||
+                        draft.length > 60
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = !multiLine,
+                        minLines = if (multiLine) 2 else 1,
+                        maxLines = if (multiLine) 6 else 1,
+                        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(HostControlTestTags.CONFIG_EDIT_INPUT),
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilledTonalButton(
+                        if (field.clearable) {
+                            TextButton(
+                                onClick = { onSave(JsonNull) },
+                                enabled = !isBusy,
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) { Text("Clear") }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        ) { Text("Cancel") }
+                        Button(
                             onClick = { onSave(HostControlViewModel.parseConfigFieldValue(field.type, draft)) },
-                            enabled = !isBusy && draft != stringValue,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            enabled = !isBusy && draft != initialDraft,
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(HostControlTestTags.CONFIG_EDIT_SAVE),
                         ) { Text("Save") }
                     }
                 }
             }
         }
     }
+}
+
+private fun humanizeConfigToken(raw: String): String {
+    if (raw.isBlank()) return ""
+    return raw.split('_', '-')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { word ->
+            val lower = word.lowercase()
+            when {
+                lower == "openrouter" -> "OpenRouter"
+                lower in KNOWN_ACRONYMS -> lower.uppercase()
+                else -> lower.replaceFirstChar { it.uppercase() }
+            }
+        }
+}
+
+private fun humanizeConfigCategory(category: String): String = when (category.lowercase()) {
+    "tts" -> "Text-to-Speech"
+    "stt" -> "Speech-to-Text"
+    "tool_loop_guardrails" -> "Tool Loop Guardrails"
+    "tool_output" -> "Tool Output"
+    "model_catalog" -> "Model Catalog"
+    "openrouter" -> "OpenRouter"
+    else -> humanizeConfigToken(category).ifBlank { "General" }
+}
+
+private fun humanizeSettingTitle(dotKey: String, category: String): String {
+    val parts = dotKey.split('.').filter { it.isNotBlank() }
+    if (parts.isEmpty()) return dotKey
+    val catPrefix = category.lowercase().substringBefore('_')
+    val remainder = if (parts.size > 1 && (parts.first().equals(category, ignoreCase = true) ||
+            parts.first().equals(catPrefix, ignoreCase = true))
+    ) {
+        parts.drop(1)
+    } else {
+        parts
+    }
+    return remainder.joinToString(" · ") { humanizeConfigToken(it) }
+}
+
+private fun formatConfigSummaryValue(value: JsonElement?): String = when (value) {
+    null, is JsonNull -> "Not set"
+    is JsonPrimitive -> {
+        val raw = value.content
+        when {
+            value.isString && raw.isBlank() -> "Not set"
+            value.booleanOrNull != null -> if (value.booleanOrNull == true) "Enabled" else "Disabled"
+            raw.length > 48 -> "${raw.take(45)}…"
+            else -> raw
+        }
+    }
+    is JsonArray -> if (value.isEmpty()) "Empty list" else "${value.size} item${if (value.size == 1) "" else "s"}"
+    is JsonObject -> if (value.isEmpty()) "Empty object" else "${value.size} key${if (value.size == 1) "" else "s"}"
+}
+
+private fun configCategoryIcon(category: String): ImageVector = when (category.lowercase()) {
+    "general" -> Icons.Rounded.Settings
+    "agent" -> Icons.Rounded.SmartToy
+    "terminal" -> Icons.Rounded.Terminal
+    "display" -> Icons.Rounded.Palette
+    "delegation" -> Icons.Rounded.Group
+    "memory" -> Icons.Rounded.Psychology
+    "compression" -> Icons.Rounded.Memory
+    "security" -> Icons.Rounded.Security
+    "browser" -> Icons.Rounded.Language
+    "voice" -> Icons.Rounded.Mic
+    "tts" -> Icons.Rounded.GraphicEq
+    "stt" -> Icons.Rounded.Hearing
+    "logging" -> Icons.Rounded.Code
+    "discord" -> Icons.Rounded.Forum
+    "auxiliary" -> Icons.Rounded.Build
+    "curator" -> Icons.Rounded.AutoAwesome
+    "tool_loop_guardrails" -> Icons.Rounded.Shield
+    "sessions" -> Icons.Rounded.History
+    "updates" -> Icons.Rounded.SystemUpdate
+    else -> Icons.Rounded.Tune
 }
 
 @Composable
