@@ -7,7 +7,10 @@ package us.snakepit.hylo.core.designsystem.component
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
@@ -20,11 +23,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -35,7 +43,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
@@ -58,12 +65,17 @@ import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
@@ -74,25 +86,35 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
+import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import kotlin.math.roundToInt
 
 /**
  * 12 curated Material 3 Expressive polygon identities for Hylo Agents (`D6`,
@@ -653,6 +675,7 @@ fun HyloSplitSendButton(
         HyloSplitSendMode.STEER -> Icons.Rounded.Bolt
         HyloSplitSendMode.STOP -> Icons.Rounded.Stop
     }
+    val haptics = rememberHyloHaptics()
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = HyloMotion.spatialFast(),
@@ -664,7 +687,15 @@ fun HyloSplitSendButton(
             spacing = 2.dp,
             leadingButton = {
                 SplitButtonDefaults.LeadingButton(
-                    onClick = onLeadClick,
+                    onClick = {
+                        val event = when (mode) {
+                            HyloSplitSendMode.SEND -> HyloHapticEvent.CONFIRM
+                            HyloSplitSendMode.STEER -> HyloHapticEvent.TAP
+                            HyloSplitSendMode.STOP -> HyloHapticEvent.REJECT
+                        }
+                        haptics(event)
+                        onLeadClick()
+                    },
                     enabled = enabled,
                     modifier = Modifier
                         .widthIn(min = HyloMotion.MinimumTouchTarget)
@@ -684,7 +715,10 @@ fun HyloSplitSendButton(
             trailingButton = {
                 SplitButtonDefaults.TrailingButton(
                     checked = expanded,
-                    onCheckedChange = onExpandToggle,
+                    onCheckedChange = { next ->
+                        haptics(HyloHapticEvent.TICK)
+                        onExpandToggle(next)
+                    },
                     enabled = trailingEnabled,
                     modifier = Modifier
                         .widthIn(min = HyloMotion.MinimumTouchTarget)
@@ -706,11 +740,188 @@ fun HyloSplitSendButton(
         )
 
         if (dropdownContent != null) {
-            DropdownMenu(
+            HyloSegmentedDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { onExpandToggle(false) },
                 content = dropdownContent,
             )
+        }
+    }
+}
+
+@Immutable
+data class HyloNavBarItem(
+    val key: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String? = null,
+)
+
+/**
+ * Floating M3 Expressive capsule navigation bar with asymmetric spring-sliding active pill
+ * (`essentials`-inspired), tactile tick haptics, and `Calmer Motion` compliance.
+ */
+@Composable
+fun HyloFloatingBottomBar(
+    items: List<HyloNavBarItem>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (items.isEmpty()) return
+
+    val haptics = rememberHyloHaptics()
+    val calmerMotion = LocalHyloCalmerMotion.current
+    val density = LocalDensity.current
+    val colorScheme = MaterialTheme.colorScheme
+    val isDarkSurface = colorScheme.surface.luminance() < 0.5f
+
+    val itemBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val pillLeft = remember { Animatable(0f) }
+    val pillRight = remember { Animatable(0f) }
+    var pillPlaced by remember { mutableStateOf(false) }
+
+    val selectedBounds = itemBounds[selectedIndex]
+    val targetLeft = selectedBounds?.first
+    val targetRight = selectedBounds?.second
+
+    LaunchedEffect(targetLeft, targetRight, calmerMotion) {
+        if (targetLeft == null || targetRight == null) return@LaunchedEffect
+        if (!pillPlaced || calmerMotion) {
+            pillLeft.snapTo(targetLeft)
+            pillRight.snapTo(targetRight)
+            pillPlaced = true
+            return@LaunchedEffect
+        }
+        val movingRight = targetLeft > pillLeft.value
+        val lead = spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+        val trail = spring<Float>(
+            dampingRatio = 0.65f,
+            stiffness = Spring.StiffnessLow,
+        )
+        launch { pillLeft.animateTo(targetLeft, if (movingRight) trail else lead) }
+        launch { pillRight.animateTo(targetRight, if (movingRight) lead else trail) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(),
+            shape = HyloShapeTokens.Full,
+            color = colorScheme.surfaceContainerHigh,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            border = if (isDarkSurface) BorderStroke(1.dp, colorScheme.outlineVariant) else null,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (pillPlaced) {
+                    val pillWidthDp = with(density) { (pillRight.value - pillLeft.value).coerceAtLeast(0f).toDp() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
+                            .width(pillWidthDp)
+                            .height(52.dp)
+                            .clip(CircleShape)
+                            .background(colorScheme.secondaryContainer),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items.forEachIndexed { index, item ->
+                        val isSelected = selectedIndex == index
+                        val bounds = itemBounds[index]
+                        val coverage = if (pillPlaced && bounds != null && (bounds.second - bounds.first) > 0f) {
+                            val overlap = (minOf(bounds.second, pillRight.value) - maxOf(bounds.first, pillLeft.value))
+                                .coerceAtLeast(0f)
+                            (overlap / (bounds.second - bounds.first)).coerceIn(0f, 1f)
+                        } else if (isSelected) {
+                            1f
+                        } else {
+                            0f
+                        }
+                        val tint = lerp(
+                            colorScheme.onSurfaceVariant,
+                            colorScheme.onSecondaryContainer,
+                            coverage,
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected && !calmerMotion) 1.08f else 1f,
+                            animationSpec = HyloMotion.spatialFast(),
+                            label = "nav_icon_pop_$index",
+                        )
+                        val tagModifier = if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
+                        val initialFallbackBg = if (!pillPlaced && isSelected) {
+                            colorScheme.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .onPlaced { coords ->
+                                    val x = coords.positionInParent().x
+                                    itemBounds[index] = x to (x + coords.size.width)
+                                }
+                                .then(tagModifier)
+                                .defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = 52.dp,
+                                )
+                                .clip(HyloShapeTokens.Full)
+                                .background(initialFallbackBg)
+                                .clickable(role = Role.Tab) {
+                                    haptics(HyloHapticEvent.TICK)
+                                    onSelectIndex(index)
+                                }
+                                .semantics { this.selected = isSelected }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label,
+                                tint = tint,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .scale(iconScale),
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                style = if (isSelected) {
+                                    MaterialTheme.typography.labelSmallEmphasized
+                                } else {
+                                    MaterialTheme.typography.labelSmall
+                                },
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

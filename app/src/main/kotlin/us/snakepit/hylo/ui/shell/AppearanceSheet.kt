@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,7 +17,6 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
@@ -37,7 +35,10 @@ import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.database.prefs.UserPreferences
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 
 /**
  * Standalone Appearance & Motion quick-settings bottom sheet (`Card Req 2`,
@@ -58,18 +59,15 @@ fun AppearanceSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -104,6 +102,7 @@ fun AppearanceControlsSection(
     onCalmerMotionChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberHyloHaptics()
     val systemDark = isSystemInDarkTheme()
     val isDarkActive = when (preferences.themeMode) {
         ThemeMode.SYSTEM -> systemDark
@@ -147,7 +146,10 @@ fun AppearanceControlsSection(
                         }
                         ToggleButton(
                             checked = preferences.paletteSource == source,
-                            onCheckedChange = { onPaletteSourceChange(source) },
+                            onCheckedChange = {
+                                haptics(HyloHapticEvent.TICK)
+                                onPaletteSourceChange(source)
+                            },
                             shapes = shapes,
                             modifier = Modifier
                                 .weight(1f)
@@ -194,7 +196,10 @@ fun AppearanceControlsSection(
                         }
                         ToggleButton(
                             checked = preferences.themeMode == mode,
-                            onCheckedChange = { onThemeModeChange(mode) },
+                            onCheckedChange = {
+                                haptics(HyloHapticEvent.TICK)
+                                onThemeModeChange(mode)
+                            },
                             shapes = shapes,
                             modifier = Modifier
                                 .weight(1f)
@@ -223,7 +228,10 @@ fun AppearanceControlsSection(
         // 3. AMOLED Pure-Black Override Switch
         SegmentedListItem(
             checked = preferences.amoledDark,
-            onCheckedChange = onAmoledDarkChange,
+            onCheckedChange = { next ->
+                haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                onAmoledDarkChange(next)
+            },
             shapes = ListItemDefaults.segmentedShapes(index = 2, count = 4),
             modifier = Modifier
                 .fillMaxWidth()
@@ -261,7 +269,10 @@ fun AppearanceControlsSection(
         // 4. Calmer Motion Accessibility Switch
         SegmentedListItem(
             checked = preferences.calmerMotion,
-            onCheckedChange = onCalmerMotionChange,
+            onCheckedChange = { next ->
+                haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                onCalmerMotionChange(next)
+            },
             shapes = ListItemDefaults.segmentedShapes(index = 3, count = 4),
             modifier = Modifier
                 .fillMaxWidth()

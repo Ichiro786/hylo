@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,7 +23,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -47,7 +45,10 @@ import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 
 /**
@@ -101,18 +102,16 @@ fun AgentSwitcherSheet(
         }
     }
 
-    ModalBottomSheet(
+    val haptics = rememberHyloHaptics()
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -146,7 +145,10 @@ fun AgentSwitcherSheet(
 
                     SegmentedListItem(
                         selected = isActive,
-                        onClick = { onSelectAgentProfile(profile.profileName) },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onSelectAgentProfile(profile.profileName)
+                        },
                         shapes = ListItemDefaults.segmentedShapes(
                             index = index,
                             count = effectiveProfiles.size,

@@ -49,8 +49,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -82,11 +80,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.delay
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.PendingServerRequest
@@ -179,6 +179,7 @@ fun ApprovalCard(
     // a double-tap, not a deliberate second step.
     var armedAtMs by remember(requestId) { mutableLongStateOf(0L) }
     val armClock = LocalApprovalArmClock.current
+    val haptics = rememberHyloHaptics()
 
     LaunchedEffect(alwaysArmed, requestId) {
         if (alwaysArmed) {
@@ -372,11 +373,21 @@ fun ApprovalCard(
                                                 alwaysArmed = alwaysArmed,
                                                 alwaysConfirmReady = alwaysArmed && (armClock() - armedAtMs) >= ALWAYS_CONFIRM_MIN_INTERVAL_MS,
                                                 onArmAlways = {
+                                                    haptics(HyloHapticEvent.TICK)
                                                     armedAtMs = armClock()
                                                     alwaysArmed = true
                                                 },
                                                 denyReason = denyReason.takeIf { supportsDenyReason },
-                                                onRespond = onRespond,
+                                                onRespond = { result ->
+                                                    haptics(
+                                                        if (result.choice == ApprovalChoice.DENY) {
+                                                            HyloHapticEvent.REJECT
+                                                        } else {
+                                                            HyloHapticEvent.CONFIRM
+                                                        },
+                                                    )
+                                                    onRespond(result)
+                                                },
                                             )
                                         },
                                         modifier = Modifier.weight(1f),
@@ -401,11 +412,21 @@ fun ApprovalCard(
                                         alwaysArmed = alwaysArmed,
                                         alwaysConfirmReady = alwaysArmed && (armClock() - armedAtMs) >= ALWAYS_CONFIRM_MIN_INTERVAL_MS,
                                         onArmAlways = {
+                                            haptics(HyloHapticEvent.TICK)
                                             armedAtMs = armClock()
                                             alwaysArmed = true
                                         },
                                         denyReason = denyReason.takeIf { supportsDenyReason },
-                                        onRespond = onRespond,
+                                        onRespond = { result ->
+                                            haptics(
+                                                if (result.choice == ApprovalChoice.DENY) {
+                                                    HyloHapticEvent.REJECT
+                                                } else {
+                                                    HyloHapticEvent.CONFIRM
+                                                },
+                                            )
+                                            onRespond(result)
+                                        },
                                     )
                                 },
                                 modifier = Modifier.weight(1f),
@@ -860,14 +881,11 @@ fun SecretVaultSheet(
         onCancelRequest(request.id)
     }
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = ::cancelCurrent,
         sheetState = sheetState,
-        shape = HyloShapeTokens.ExtraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        properties = ModalBottomSheetProperties(
-            securePolicy = SecureFlagPolicy.SecureOn,
-        ),
+        secure = true,
         modifier = Modifier.testTag(ChatTestTags.SECRET_VAULT_SHEET),
     ) {
         Column(

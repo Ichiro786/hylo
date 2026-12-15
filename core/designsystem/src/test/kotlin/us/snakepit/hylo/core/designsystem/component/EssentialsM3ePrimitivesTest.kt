@@ -1,0 +1,263 @@
+package us.snakepit.hylo.core.designsystem.component
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h700dp")
+class EssentialsM3ePrimitivesTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun floatingBottomBar_rendersAt320dpWith48dpTargetsAndSwitchesSelection() {
+        val navItems = listOf(
+            HyloNavBarItem(
+                key = "chats",
+                label = "Chats",
+                selectedIcon = Icons.AutoMirrored.Filled.Chat,
+                unselectedIcon = Icons.AutoMirrored.Outlined.Chat,
+                testTag = "nav_CHATS",
+            ),
+            HyloNavBarItem(
+                key = "agents",
+                label = "Agents",
+                selectedIcon = Icons.Filled.Hub,
+                unselectedIcon = Icons.Outlined.Hub,
+                testTag = "nav_AGENTS",
+            ),
+            HyloNavBarItem(
+                key = "routines",
+                label = "Routines",
+                selectedIcon = Icons.Filled.Schedule,
+                unselectedIcon = Icons.Outlined.Schedule,
+                testTag = "nav_ROUTINES",
+            ),
+            HyloNavBarItem(
+                key = "host",
+                label = "Host",
+                selectedIcon = Icons.Filled.Dns,
+                unselectedIcon = Icons.Outlined.Dns,
+                testTag = "nav_HOST",
+            ),
+        )
+        var selectedIndex by mutableIntStateOf(0)
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                HyloFloatingBottomBar(
+                    items = navItems,
+                    selectedIndex = selectedIndex,
+                    onSelectIndex = { selectedIndex = it },
+                    modifier = Modifier.testTag("floating_bar"),
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("floating_bar").assertIsDisplayed()
+        navItems.forEach { item ->
+            composeTestRule
+                .onNodeWithTag(item.testTag!!)
+                .assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+        }
+
+        composeTestRule.onNodeWithTag("nav_HOST").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(3, selectedIndex)
+    }
+
+    @Test
+    fun expandableSection_displaysCountBadgeAndTogglesBodyVisibility() {
+        var expanded by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                HyloExpandableSection(
+                    title = "Top Tools",
+                    itemCount = 4,
+                    expanded = expanded,
+                    onToggleExpand = { expanded = !expanded },
+                    icon = Icons.Rounded.Tune,
+                ) {
+                    HyloSegmentedCardItem {
+                        Text(
+                            text = "terminal · 42",
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Top Tools").assertIsDisplayed()
+        composeTestRule.onNodeWithText("4").assertIsDisplayed()
+        composeTestRule.onNodeWithText("terminal · 42").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Top Tools").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("terminal · 42").assertIsDisplayed()
+    }
+
+    @Test
+    fun connectedButtonGroup_exposesRadioRoleAndSelectsOption() {
+        val options = listOf("7d", "30d", "90d")
+        var selected by mutableStateOf("30d")
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                HyloConnectedButtonGroup(
+                    items = options,
+                    selectedItem = selected,
+                    onSelect = { selected = it },
+                    labelProvider = { it },
+                    itemTestTag = { "opt_$it" },
+                )
+            }
+        }
+
+        composeTestRule
+            .onNodeWithTag("opt_7d")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .performClick()
+
+        composeTestRule.waitForIdle()
+        assertEquals("7d", selected)
+    }
+
+    @Test
+    fun segmentedCardGroupAndSegmentedDropdownMenu_dispatchClicks() {
+        var cardClicks by mutableIntStateOf(0)
+        var menuClicks by mutableIntStateOf(0)
+        var menuExpanded by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                Column {
+                    HyloSegmentedCardGroup {
+                        HyloSegmentedCardItem(
+                            onClick = { cardClicks++ },
+                            modifier = Modifier.testTag("card_item"),
+                        ) {
+                            Text("Row 1", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+
+                    Box {
+                        Button(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("open_menu"),
+                        ) {
+                            Text("Menu")
+                        }
+                        HyloSegmentedDropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            HyloSegmentedMenuItem(
+                                text = "Rename item",
+                                icon = Icons.Rounded.Edit,
+                                onClick = {
+                                    menuExpanded = false
+                                    menuClicks++
+                                },
+                                modifier = Modifier.testTag("menu_rename"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("card_item").performClick()
+        composeTestRule.onNodeWithTag("open_menu").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_rename").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, cardClicks)
+        assertEquals(1, menuClicks)
+    }
+
+    @Test
+    fun categoryIconBadge_usesDistinctHarmonizedTintsInLightAndDarkModes() {
+        val (lightAgentBg, lightAgentFg) = resolveCategoryBadgeColors("agent", isLight = true)
+        val (lightSecurityBg, _) = resolveCategoryBadgeColors("security", isLight = true)
+        val (darkAgentBg, darkAgentFg) = resolveCategoryBadgeColors("agent", isLight = false)
+        assertNotEquals(lightAgentBg, lightSecurityBg)
+        assertNotEquals(lightAgentBg, darkAgentBg)
+        assertNotEquals(lightAgentFg, darkAgentFg)
+
+        var darkMode by mutableStateOf(false)
+        composeTestRule.setContent {
+            HyloExpressiveTheme(darkTheme = darkMode, animatePaletteTransition = false) {
+                Row {
+                    HyloCategoryIconBadge(
+                        categoryKey = "agent",
+                        icon = Icons.Rounded.Memory,
+                        modifier = Modifier.testTag("badge_agent"),
+                    )
+                    HyloCategoryIconBadge(
+                        categoryKey = "security",
+                        icon = Icons.Rounded.Security,
+                        modifier = Modifier.testTag("badge_security"),
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("badge_agent").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("badge_security").assertIsDisplayed()
+
+        darkMode = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("badge_agent").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("badge_security").assertIsDisplayed()
+    }
+}

@@ -81,8 +81,6 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -92,7 +90,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -117,6 +114,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -141,12 +140,18 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSendButton
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSendMode
 import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
+import us.snakepit.hylo.core.designsystem.component.hyloMarquee
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.genui.parser.GenUiDirectiveParser
@@ -550,10 +555,20 @@ fun ChatThreadScreen(
             }
 
             // Layered Floating Bottom Console Dock (`DIRECTION-wave2-chat.md` §3)
+            val dockBackdropSurface = MaterialTheme.colorScheme.surface
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.28f to dockBackdropSurface.copy(alpha = 0.78f),
+                                1.0f to dockBackdropSurface,
+                            ),
+                        ),
+                    )
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 12.dp)
@@ -899,8 +914,11 @@ private fun ActiveChatTopBar(
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .hyloMarquee(),
                 )
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
@@ -935,94 +953,89 @@ private fun ActiveChatTopBar(
                     modifier = Modifier.testTag(ChatTestTags.CHAT_AGENT_OVERFLOW_AVATAR),
                 )
 
-                DropdownMenu(
+                HyloSegmentedDropdownMenu(
                     expanded = actionsMenuOpen,
                     onDismissRequest = { actionsMenuOpen = false },
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Model & thinking") },
-                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Model & thinking",
+                        icon = Icons.Rounded.Tune,
                         onClick = {
                             actionsMenuOpen = false
                             onOpenModelPicker()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Context breakdown") },
-                        leadingIcon = { Icon(Icons.Rounded.DataUsage, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Context breakdown",
+                        icon = Icons.Rounded.DataUsage,
                         onClick = {
                             actionsMenuOpen = false
                             onOpenUsageDetails()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Checkpoints") },
-                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Checkpoints",
+                        icon = Icons.Rounded.History,
                         onClick = {
                             actionsMenuOpen = false
                             onOpenCheckpoints()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Branch chat") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.CallSplit, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Branch chat",
+                        icon = Icons.AutoMirrored.Rounded.CallSplit,
                         enabled = uiState.timeline.isNotEmpty(),
                         onClick = {
                             actionsMenuOpen = false
                             onBranchSession()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Export Markdown") },
-                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Export Markdown",
+                        icon = Icons.Rounded.Share,
                         enabled = uiState.timeline.isNotEmpty(),
                         onClick = {
                             actionsMenuOpen = false
                             onExportMarkdown()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Switch agent") },
-                        leadingIcon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Switch agent",
+                        icon = Icons.Rounded.SmartToy,
                         onClick = {
                             actionsMenuOpen = false
                             onOpenAgentSwitcher()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Rename thread") },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Rename thread",
+                        icon = Icons.Rounded.Edit,
                         onClick = {
                             actionsMenuOpen = false
                             onOpenRename()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Undo last turn") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Undo last turn",
+                        icon = Icons.AutoMirrored.Rounded.Undo,
                         enabled = !uiState.isRunning && uiState.timeline.isNotEmpty(),
                         onClick = {
                             actionsMenuOpen = false
                             onRequestUndo()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Archive") },
-                        leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+                    HyloSegmentedMenuItem(
+                        text = "Archive",
+                        icon = Icons.Rounded.Archive,
                         onClick = {
                             actionsMenuOpen = false
                             onArchiveSession()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        },
+                    HyloSegmentedMenuItem(
+                        text = "Delete",
+                        icon = Icons.Rounded.DeleteOutline,
+                        isDestructive = true,
                         onClick = {
                             actionsMenuOpen = false
                             onRequestDelete()
@@ -1966,6 +1979,7 @@ private fun FloatingComposerDock(
         }
     }
 
+    val dockHaptics = rememberHyloHaptics()
     val hasDraftContent = uiState.draftText.isNotBlank() || uiState.readyAttachments.isNotEmpty()
     val splitMode = when {
         !uiState.isRunning -> HyloSplitSendMode.SEND
@@ -2066,7 +2080,10 @@ private fun FloatingComposerDock(
                         minHeight = HyloMotion.MinimumTouchTarget,
                     )
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onStopTurn)
+                    .clickable(role = Role.Button) {
+                        dockHaptics(HyloHapticEvent.REJECT)
+                        onStopTurn()
+                    }
                     .semantics { contentDescription = "Stop turn" }
                     .testTag(ChatTestTags.CHAT_DEDICATED_STOP_BUTTON),
                 contentAlignment = Alignment.Center,
@@ -2102,9 +2119,9 @@ private fun FloatingComposerDock(
             onExpandToggle = { splitMenuExpanded = it },
             modifier = Modifier.testTag(ChatTestTags.CHAT_SPLIT_SEND_BUTTON),
         ) {
-            DropdownMenuItem(
-                text = { Text("Queue prompt") },
-                leadingIcon = { Icon(Icons.Rounded.Queue, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = "Queue prompt",
+                icon = Icons.Rounded.Queue,
                 enabled = hasDraftContent && !uiState.hasUploadingAttachment,
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_QUEUE),
                 onClick = {
@@ -2113,9 +2130,9 @@ private fun FloatingComposerDock(
                 },
             )
 
-            DropdownMenuItem(
-                text = { Text("Steer mid-turn") },
-                leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = "Steer mid-turn",
+                icon = Icons.Rounded.Bolt,
                 enabled = uiState.isRunning && uiState.draftText.isNotBlank(),
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_STEER),
                 onClick = {
@@ -2125,9 +2142,9 @@ private fun FloatingComposerDock(
             )
 
             if (uiState.isRunning) {
-                DropdownMenuItem(
-                    text = { Text("Stop turn") },
-                    leadingIcon = { Icon(Icons.Rounded.Stop, contentDescription = null) },
+                HyloSegmentedMenuItem(
+                    text = "Stop turn",
+                    icon = Icons.Rounded.Stop,
                     modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_STOP),
                     onClick = {
                         splitMenuExpanded = false
@@ -2137,9 +2154,9 @@ private fun FloatingComposerDock(
             }
 
             if (uiState.queueHeld == true) {
-                DropdownMenuItem(
-                    text = { Text("Resume queue") },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                HyloSegmentedMenuItem(
+                    text = "Resume queue",
+                    icon = Icons.Rounded.PlayArrow,
                     modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_RESUME_QUEUE),
                     onClick = {
                         splitMenuExpanded = false
@@ -2148,9 +2165,9 @@ private fun FloatingComposerDock(
                 )
             }
 
-            DropdownMenuItem(
-                text = { Text("Undo last turn") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = "Undo last turn",
+                icon = Icons.AutoMirrored.Rounded.Undo,
                 enabled = !uiState.isRunning && uiState.timeline.isNotEmpty(),
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_UNDO),
                 onClick = {
@@ -2311,19 +2328,17 @@ private fun ContextBreakdownSheet(
     )
     var showCompactConfirm by rememberSaveable { mutableStateOf(false) }
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag(ChatTestTags.CHAT_CONTEXT_BREAKDOWN_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
@@ -2538,19 +2553,17 @@ private fun CheckpointsSheet(
     )
     var pendingRestoreHash by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag(ChatTestTags.CHAT_CHECKPOINTS_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -2749,6 +2762,7 @@ private fun SessionModelPickerSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    val haptics = rememberHyloHaptics()
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var reasoningMenuExpanded by remember { mutableStateOf(false) }
     val query = searchQuery.trim()
@@ -2777,18 +2791,16 @@ private fun SessionModelPickerSheet(
         }
     }
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag(ChatTestTags.CHAT_MODEL_PICKER_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(
@@ -3004,6 +3016,7 @@ private fun SessionModelPickerSheet(
                                             label = "Default",
                                             selected = normalizedCurrent.isEmpty(),
                                             onClick = {
+                                                haptics(HyloHapticEvent.TICK)
                                                 reasoningMenuExpanded = false
                                                 onSelectReasoningEffort(null)
                                             },
@@ -3022,6 +3035,7 @@ private fun SessionModelPickerSheet(
                                             label = ReasoningEffortLadder.shortLabel(level),
                                             selected = normalizedCurrent == level,
                                             onClick = {
+                                                haptics(HyloHapticEvent.TICK)
                                                 reasoningMenuExpanded = false
                                                 onSelectReasoningEffort(level)
                                             },
@@ -3156,6 +3170,7 @@ private fun SessionModelPickerSheet(
                                         selected = isSelected,
                                         enabled = !isSwitching,
                                         onClick = {
+                                            haptics(HyloHapticEvent.TICK)
                                             onSelectModel(
                                                 modelId,
                                                 provider.slug.takeIf { it.isNotBlank() },

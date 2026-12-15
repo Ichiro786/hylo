@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,7 +42,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -60,7 +59,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.LearningNodeReadResponse
 
@@ -303,8 +306,10 @@ private fun SubagentsSubPane(
                 )
             },
             confirmButton = {
+                val haptics = rememberHyloHaptics()
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.REJECT)
                         pendingInterruptTarget = null
                         viewModel.interruptSubagent(interruptTarget.first, interruptTarget.second)
                     },
@@ -329,13 +334,12 @@ private fun SubagentsSubPane(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         )
-        ModalBottomSheet(onDismissRequest = viewModel::closeSubagentTail, sheetState = sheetState) {
+        HyloBottomSheet(onDismissRequest = viewModel::closeSubagentTail, sheetState = sheetState) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
@@ -360,16 +364,16 @@ private fun SubagentsSubPane(
 
     steerTarget?.let { (sessionId, subagentId) ->
         var steerMessage by remember { mutableStateOf("") }
+        val haptics = rememberHyloHaptics()
         val sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         )
-        ModalBottomSheet(onDismissRequest = { steerTarget = null }, sheetState = sheetState) {
+        HyloBottomSheet(onDismissRequest = { steerTarget = null }, sheetState = sheetState) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Steer $subagentId", style = MaterialTheme.typography.titleLargeEmphasized)
@@ -389,6 +393,7 @@ private fun SubagentsSubPane(
                     OutlinedButton(onClick = { steerTarget = null }) { Text("Cancel") }
                     Button(
                         onClick = {
+                            haptics(HyloHapticEvent.CONFIRM)
                             viewModel.steerSubagent(sessionId, subagentId, steerMessage)
                             steerTarget = null
                         },
@@ -538,8 +543,10 @@ private fun BackgroundProcessesSubPane(
                 )
             },
             confirmButton = {
+                val haptics = rememberHyloHaptics()
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.REJECT)
                         pendingKillTarget = null
                         viewModel.killBackgroundProcess(killTarget.first, killTarget.second)
                     },
@@ -692,15 +699,18 @@ private fun MemoryLearningGraphSubPane(
             )
         }
 
-        items(filteredNodes, key = { it.id }) { node ->
-            Surface(
+        itemsIndexed(
+            items = filteredNodes,
+            key = { _, node -> node.id },
+        ) { idx, node ->
+            HyloGroupedRowContainer(
+                index = idx,
+                count = filteredNodes.size,
+                outerRadius = 20.dp,
+                innerRadius = 6.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 onClick = { viewModel.openLearningNode(node.id) },
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
+                modifier = Modifier.testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
             ) {
                 Row(
                     modifier = Modifier
@@ -755,17 +765,17 @@ private fun LearningNodeEditorSheet(
 ) {
     var content by remember(node.id, node.content) { mutableStateOf(node.content) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(node.label.ifBlank { node.id }, style = MaterialTheme.typography.titleLargeEmphasized)
@@ -805,7 +815,10 @@ private fun LearningNodeEditorSheet(
                         modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                     ) { Text("Close") }
                     Button(
-                        onClick = { onSave(content) },
+                        onClick = {
+                            haptics(HyloHapticEvent.CONFIRM)
+                            onSave(content)
+                        },
                         enabled = !isBusy,
                         modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                     ) { Text("Save") }
@@ -827,6 +840,7 @@ private fun LearningNodeEditorSheet(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.REJECT)
                         showDeleteConfirm = false
                         onDelete()
                     },

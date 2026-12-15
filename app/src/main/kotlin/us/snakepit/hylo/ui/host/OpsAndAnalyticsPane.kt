@@ -58,8 +58,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
+import us.snakepit.hylo.core.designsystem.component.HyloExpandableSection
+import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
 import us.snakepit.hylo.system.widget.HyloWidgetUpdater
@@ -125,15 +131,12 @@ private fun AnalyticsSubPane(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "analytics_window") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(7, 30, 90).forEach { days ->
-                    HostOptionPill(
-                        label = "${days}d",
-                        selected = uiState.analyticsDays == days,
-                        onClick = { viewModel.setAnalyticsDays(days) },
-                    )
-                }
-            }
+            HyloConnectedButtonGroup(
+                items = listOf(7, 30, 90),
+                selectedItem = uiState.analyticsDays,
+                onSelect = viewModel::setAnalyticsDays,
+                labelProvider = { "${it}d" },
+            )
         }
 
         if (usage != null) {
@@ -189,18 +192,20 @@ private fun AnalyticsSubPane(
             }
 
             if (usage.byModel.isNotEmpty()) {
+                val topModels = usage.byModel.take(10)
                 item(key = "analytics_models_header") {
                     Text("By Model", style = MaterialTheme.typography.titleSmallEmphasized)
                 }
                 itemsIndexed(
-                    items = usage.byModel.take(10),
+                    items = topModels,
                     key = { idx, row -> "${idx}_${row.provider}_${row.model}" },
-                ) { _, row ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
+                ) { idx, row ->
+                    HyloGroupedRowContainer(
+                        index = idx,
+                        count = topModels.size,
+                        outerRadius = 20.dp,
+                        innerRadius = 6.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
                         Row(
                             modifier = Modifier
@@ -232,25 +237,26 @@ private fun AnalyticsSubPane(
 
             if (usage.tools.isNotEmpty()) {
                 item(key = "analytics_tools") {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
+                    var toolsExpanded by remember { mutableStateOf(true) }
+                    HyloExpandableSection(
+                        title = "Top Tools",
+                        itemCount = usage.tools.size,
+                        expanded = toolsExpanded,
+                        onToggleExpand = { toolsExpanded = !toolsExpanded },
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("Top Tools", style = MaterialTheme.typography.titleSmallEmphasized)
-                            usage.tools.take(8).forEach { tool ->
+                        usage.tools.take(8).forEach { tool ->
+                            HyloSegmentedCardItem {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = tool.tool,
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                        modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = "${tool.count} (${String.format(Locale.US, "%.0f", tool.percentage)}%)",
@@ -312,18 +318,12 @@ private fun LiveLogsSubPane(
             }
         }
 
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf("ALL", "INFO", "WARNING", "ERROR").forEach { level ->
-                HostOptionPill(
-                    label = level,
-                    selected = uiState.selectedLogLevel == level,
-                    onClick = { viewModel.setLogFilter(level = level) },
-                )
-            }
-        }
+        HyloConnectedButtonGroup(
+            items = listOf("ALL", "INFO", "WARNING", "ERROR"),
+            selectedItem = uiState.selectedLogLevel,
+            onSelect = { level -> viewModel.setLogFilter(level = level) },
+            labelProvider = { it },
+        )
 
         OutlinedTextField(
             value = uiState.logSearchQuery,
@@ -405,12 +405,16 @@ private fun MaintenanceAndControlsSubPane(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val haptics = rememberHyloHaptics()
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
-                            onClick = viewModel::runDoctor,
+                            onClick = {
+                                haptics(HyloHapticEvent.TAP)
+                                viewModel.runDoctor()
+                            },
                             enabled = !uiState.isBusy,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.testTag(HostControlTestTags.OPS_DOCTOR_BUTTON),
@@ -420,7 +424,10 @@ private fun MaintenanceAndControlsSubPane(
                             Text("Run Doctor")
                         }
                         FilledTonalButton(
-                            onClick = viewModel::runSecurityAudit,
+                            onClick = {
+                                haptics(HyloHapticEvent.TAP)
+                                viewModel.runSecurityAudit()
+                            },
                             enabled = !uiState.isBusy,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.testTag(HostControlTestTags.OPS_AUDIT_BUTTON),
@@ -465,24 +472,25 @@ private fun MaintenanceAndControlsSubPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (update.channelSelectable) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("stable", "canary", "main").forEach { channel ->
-                                    HostOptionPill(
-                                        label = channel,
-                                        selected = update.channel == channel,
-                                        onClick = { viewModel.selectUpdateChannel(channel) },
-                                    )
-                                }
-                            }
+                            HyloConnectedButtonGroup(
+                                items = listOf("stable", "canary", "main"),
+                                selectedItem = update.channel.orEmpty(),
+                                onSelect = viewModel::selectUpdateChannel,
+                                labelProvider = { it },
+                            )
                         }
                     }
 
+                    val haptics = rememberHyloHaptics()
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
-                            onClick = viewModel::forceCheckHermesUpdate,
+                            onClick = {
+                                haptics(HyloHapticEvent.TAP)
+                                viewModel.forceCheckHermesUpdate()
+                            },
                             enabled = !uiState.isBusy,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.testTag(HostControlTestTags.OPS_UPDATE_CHECK_BUTTON),
@@ -490,7 +498,10 @@ private fun MaintenanceAndControlsSubPane(
 
                         if (update?.canApply == true && update.updateAvailable) {
                             Button(
-                                onClick = { showApplyUpdateConfirm = true },
+                                onClick = {
+                                    haptics(HyloHapticEvent.TAP)
+                                    showApplyUpdateConfirm = true
+                                },
                                 enabled = !uiState.isBusy,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
@@ -680,8 +691,10 @@ private fun MaintenanceAndControlsSubPane(
                 )
             },
             confirmButton = {
+                val haptics = rememberHyloHaptics()
                 Button(
                     onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
                         showApplyUpdateConfirm = false
                         viewModel.applyHermesUpdate()
                     },

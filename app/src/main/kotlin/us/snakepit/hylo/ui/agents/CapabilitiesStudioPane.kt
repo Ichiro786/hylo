@@ -46,8 +46,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -69,10 +67,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloMultiBrowseCarousel
+import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.AgentPluginHubItem
@@ -562,13 +564,12 @@ private fun SkillEditorSheet(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
             modifier = Modifier
@@ -688,6 +689,7 @@ private fun ToolsetRow(
     toolset: ToolsetSummaryItem,
     onToggle: (Boolean) -> Unit,
 ) {
+    val haptics = rememberHyloHaptics()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = HyloShapeTokens.Large,
@@ -724,9 +726,13 @@ private fun ToolsetRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            HyloSplitSwitchDivider()
             Switch(
                 checked = toolset.enabled,
-                onCheckedChange = onToggle,
+                onCheckedChange = { next ->
+                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                    onToggle(next)
+                },
                 modifier = Modifier.testTag("${AgentsStudioTestTags.TOOLSET_TOGGLE_PREFIX}${toolset.name}"),
             )
         }
@@ -782,6 +788,7 @@ private fun PluginRow(
     plugin: AgentPluginHubItem,
     onToggle: (Boolean) -> Unit,
 ) {
+    val haptics = rememberHyloHaptics()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = HyloShapeTokens.Large,
@@ -818,9 +825,13 @@ private fun PluginRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            HyloSplitSwitchDivider()
             Switch(
                 checked = plugin.effectiveEnabled,
-                onCheckedChange = onToggle,
+                onCheckedChange = { next ->
+                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                    onToggle(next)
+                },
                 modifier = Modifier.testTag("${AgentsStudioTestTags.PLUGIN_TOGGLE_PREFIX}${plugin.name}"),
             )
         }
@@ -978,6 +989,7 @@ private fun McpServerRow(
 ) {
     val cfg = entry.config
     val needsAuth = entry.statusLabel == "needs_auth" || cfg.auth.equals("oauth", ignoreCase = true)
+    val haptics = rememberHyloHaptics()
 
     Surface(
         modifier = Modifier
@@ -1022,9 +1034,13 @@ private fun McpServerRow(
                         )
                     }
                 }
+                HyloSplitSwitchDivider()
                 Switch(
                     checked = entry.enabled,
-                    onCheckedChange = onToggleEnabled,
+                    onCheckedChange = { next ->
+                        haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                        onToggleEnabled(next)
+                    },
                 )
             }
 
@@ -1094,15 +1110,15 @@ private fun AddMcpServerDialog(
     var args by remember { mutableStateOf("") }
     var authMode by remember { mutableStateOf("none") }
     var bearerToken by remember { mutableStateOf("") }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        shape = HyloShapeTokens.ExtraLarge,
+        secure = true,
     ) {
         Column(
             modifier = Modifier
@@ -1125,10 +1141,12 @@ private fun AddMcpServerDialog(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = isHttp, onClick = { isHttp = true }, label = { Text("HTTP") })
-                FilterChip(selected = !isHttp, onClick = { isHttp = false }, label = { Text("Stdio") })
-            }
+            HyloConnectedButtonGroup(
+                items = listOf(true, false),
+                selectedItem = isHttp,
+                onSelect = { isHttp = it },
+                labelProvider = { if (it) "HTTP" else "Stdio" },
+            )
             OutlinedTextField(
                 value = target,
                 onValueChange = { target = it },
@@ -1138,15 +1156,12 @@ private fun AddMcpServerDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
             if (isHttp) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("none", "oauth", "header").forEach { mode ->
-                        FilterChip(
-                            selected = authMode == mode,
-                            onClick = { authMode = mode },
-                            label = { Text(mode) },
-                        )
-                    }
-                }
+                HyloConnectedButtonGroup(
+                    items = listOf("none", "oauth", "header"),
+                    selectedItem = authMode,
+                    onSelect = { authMode = it },
+                    labelProvider = { it },
+                )
                 if (authMode == "header") {
                     OutlinedTextField(
                         value = bearerToken,
@@ -1181,7 +1196,10 @@ private fun AddMcpServerDialog(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = { onConfirm(name, isHttp, target, args, authMode, bearerToken) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onConfirm(name, isHttp, target, args, authMode, bearerToken)
+                    },
                     enabled = name.trim().isNotEmpty() && target.trim().isNotEmpty(),
                     shape = HyloShapeTokens.Full,
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),

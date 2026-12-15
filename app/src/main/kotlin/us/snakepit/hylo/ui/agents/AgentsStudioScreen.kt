@@ -84,7 +84,10 @@ import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.hyloMarquee
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 
@@ -96,6 +99,7 @@ fun AgentsStudioScreen(
     onLaunchExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberHyloHaptics()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -116,7 +120,10 @@ fun AgentsStudioScreen(
                     val selected = uiState.selectedTab == tab
                     FilterChip(
                         selected = selected,
-                        onClick = { viewModel.selectTab(tab) },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            viewModel.selectTab(tab)
+                        },
                         label = {
                             Text(
                                 text = tab.label,
@@ -666,7 +673,10 @@ private fun ActiveAgentHeroCard(
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hyloMarquee(),
                     )
                     if (profile.description.isNotBlank()) {
                         Text(

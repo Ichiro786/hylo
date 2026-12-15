@@ -41,8 +41,6 @@ import androidx.compose.material.icons.rounded.ViewKanban
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -70,6 +68,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.KanbanColumnSnapshot
@@ -406,13 +406,13 @@ private fun KanbanTaskCardItem(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                        DropdownMenu(
+                        HyloSegmentedDropdownMenu(
                             expanded = moveMenuExpanded,
                             onDismissRequest = { moveMenuExpanded = false },
                         ) {
                             allowedTargets.forEach { target ->
-                                DropdownMenuItem(
-                                    text = { Text("Move to $target") },
+                                HyloSegmentedMenuItem(
+                                    text = "Move to $target",
                                     onClick = {
                                         moveMenuExpanded = false
                                         onMove(target)

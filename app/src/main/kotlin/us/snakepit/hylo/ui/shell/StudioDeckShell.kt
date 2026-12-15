@@ -4,7 +4,9 @@ package us.snakepit.hylo.ui.shell
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,8 +63,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.ShortNavigationBar
-import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,7 +75,10 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,13 +99,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.HyloFloatingBottomBar
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloNavBarItem
+import us.snakepit.hylo.core.designsystem.component.HyloSpotlightMenuState
+import us.snakepit.hylo.core.designsystem.component.LocalHyloSpotlightMenuState
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.ConnectionStatus
@@ -240,15 +252,35 @@ fun StudioDeckShell(
             onSelectDestination(TopLevelDestination.CHATS)
         }
 
+    val haptics = rememberHyloHaptics()
+    val calmerMotion = LocalHyloCalmerMotion.current
+    val spotlightMenuState = remember { HyloSpotlightMenuState() }
+
     val activeThreadVm = chatThreadViewModel
-    if (
-        !useWideRail &&
+    var chatBackSwipeProgress by remember { mutableFloatStateOf(0f) }
+    var chatBackSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val compactThreadBackEnabled = !useWideRail &&
         uiState.currentDestination == TopLevelDestination.CHATS &&
         chatThreadState.hasActiveSession &&
         activeThreadVm != null
-    ) {
-        BackHandler(onBack = { activeThreadVm.closeActiveSession() })
+
+    if (compactThreadBackEnabled && activeThreadVm != null) {
+        PredictiveBackHandler(enabled = true) { progressFlow ->
+            try {
+                progressFlow.collect { backEvent ->
+                    chatBackSwipeEdge = backEvent.swipeEdge
+                    chatBackSwipeProgress = backEvent.progress.coerceIn(0f, 1f)
+                }
+                chatBackSwipeProgress = 0f
+                activeThreadVm.closeActiveSession()
+            } catch (_: CancellationException) {
+                chatBackSwipeProgress = 0f
+            }
+        }
+    } else if (chatBackSwipeProgress != 0f) {
+        chatBackSwipeProgress = 0f
     }
+
     if (
         uiState.currentDestination == TopLevelDestination.AGENTS &&
         agentsStudioState.activeRoom != null &&
@@ -257,6 +289,7 @@ fun StudioDeckShell(
         BackHandler(onBack = { agentsStudioViewModel.closeRoom() })
     }
 
+    CompositionLocalProvider(LocalHyloSpotlightMenuState provides spotlightMenuState) {
     if (useWideRail) {
         val railState = rememberWideNavigationRailState()
         val coroutineScope = rememberCoroutineScope()
@@ -307,7 +340,10 @@ fun StudioDeckShell(
                         val selected = uiState.currentDestination == destination
                         WideNavigationRailItem(
                             selected = selected,
-                            onClick = { onSelectDestination(destination) },
+                            onClick = {
+                                haptics(HyloHapticEvent.TICK)
+                                onSelectDestination(destination)
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) {
@@ -504,41 +540,26 @@ fun StudioDeckShell(
             containerColor = MaterialTheme.colorScheme.surface,
             bottomBar = {
                 if (!compactInActiveRoom) {
-                    ShortNavigationBar(
-                        modifier = Modifier.testTag(StudioDeckTestTags.SHORT_NAV),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ) {
-                        TopLevelDestination.entries.forEach { destination ->
-                            val selected = uiState.currentDestination == destination
-                            ShortNavigationBarItem(
-                                selected = selected,
-                                onClick = { onSelectDestination(destination) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) {
-                                            destination.selectedIcon
-                                        } else {
-                                            destination.unselectedIcon
-                                        },
-                                        contentDescription = destination.label,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = destination.label,
-                                        style = if (selected) {
-                                            MaterialTheme.typography.labelMediumEmphasized
-                                        } else {
-                                            MaterialTheme.typography.labelMedium
-                                        },
-                                    )
-                                },
-                                modifier = Modifier.testTag(
-                                    "${StudioDeckTestTags.NAV_ITEM_PREFIX}${destination.name}",
-                                ),
+                    val navItems = remember {
+                        TopLevelDestination.entries.map { dest ->
+                            HyloNavBarItem(
+                                key = dest.name,
+                                label = dest.label,
+                                selectedIcon = dest.selectedIcon,
+                                unselectedIcon = dest.unselectedIcon,
+                                testTag = "${StudioDeckTestTags.NAV_ITEM_PREFIX}${dest.name}",
                             )
                         }
                     }
+                    HyloFloatingBottomBar(
+                        items = navItems,
+                        selectedIndex = TopLevelDestination.entries.indexOf(uiState.currentDestination)
+                            .coerceAtLeast(0),
+                        onSelectIndex = { idx ->
+                            TopLevelDestination.entries.getOrNull(idx)?.let(onSelectDestination)
+                        },
+                        modifier = Modifier.testTag(StudioDeckTestTags.SHORT_NAV),
+                    )
                 }
             },
         ) { innerPadding ->
@@ -612,6 +633,7 @@ fun StudioDeckShell(
             onRemoveMachine = onRemoveMachine,
             onDismiss = onDismissMachineSheet,
         )
+    }
     }
 }
 

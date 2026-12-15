@@ -6,7 +6,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -70,15 +78,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -87,6 +94,8 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -102,8 +112,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -111,7 +123,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloCategoryIconBadge
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardGroup
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
+import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.ConfigIssueItem
@@ -182,11 +202,29 @@ private fun SchemaConfigSubPane(
     var showIssuesSheet by remember { mutableStateOf(false) }
     var editingDotKey by remember { mutableStateOf<String?>(null) }
 
+    val haptics = rememberHyloHaptics()
+    val calmerMotion = LocalHyloCalmerMotion.current
     val trimmedQuery = searchQuery.trim()
     val activeCategory = uiState.selectedConfigCategory?.takeIf { trimmedQuery.isBlank() }
 
+    var categoryBackProgress by remember { mutableFloatStateOf(0f) }
+    var categoryBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+
     if (activeCategory != null) {
-        BackHandler { viewModel.selectConfigCategory(null) }
+        PredictiveBackHandler(enabled = true) { progressFlow ->
+            try {
+                progressFlow.collect { backEvent ->
+                    categoryBackEdge = backEvent.swipeEdge
+                    categoryBackProgress = backEvent.progress.coerceIn(0f, 1f)
+                }
+                categoryBackProgress = 0f
+                viewModel.selectConfigCategory(null)
+            } catch (_: CancellationException) {
+                categoryBackProgress = 0f
+            }
+        }
+    } else if (categoryBackProgress != 0f) {
+        categoryBackProgress = 0f
     }
 
     val orderedCategories = remember(uiState.configCategoryOrder, uiState.configSchemaFields) {
@@ -236,9 +274,47 @@ private fun SchemaConfigSubPane(
         }
     }
 
-    if (activeCategory != null) {
-        val categoryFields = fieldsByCategory[activeCategory].orEmpty()
-        Column(modifier = Modifier.fillMaxSize()) {
+    val spatialSpec = HyloMotion.spatialDefault<IntOffset>()
+    val fadeSpec = HyloMotion.effectsFast<Float>()
+    AnimatedContent(
+        targetState = activeCategory,
+        transitionSpec = {
+            if (calmerMotion) {
+                fadeIn(animationSpec = fadeSpec) togetherWith
+                    fadeOut(animationSpec = fadeSpec)
+            } else if (targetState != null && initialState == null) {
+                (slideInHorizontally(animationSpec = spatialSpec) { it / 5 } +
+                    fadeIn(animationSpec = fadeSpec)) togetherWith
+                    (slideOutHorizontally(animationSpec = spatialSpec) { -it / 8 } +
+                        fadeOut(animationSpec = fadeSpec))
+            } else {
+                (slideInHorizontally(animationSpec = spatialSpec) { -it / 8 } +
+                    fadeIn(animationSpec = fadeSpec)) togetherWith
+                    (slideOutHorizontally(animationSpec = spatialSpec) { it / 5 } +
+                        fadeOut(animationSpec = fadeSpec))
+            }
+        },
+        label = "config_category_drilldown",
+        modifier = Modifier.fillMaxSize(),
+    ) { animatedCategory ->
+    if (animatedCategory != null) {
+        val categoryFields = fieldsByCategory[animatedCategory].orEmpty()
+        val detailScale = if (calmerMotion) 1f else 1f - 0.06f * categoryBackProgress
+        val detailCornerDp = if (calmerMotion) 0.dp else (24f * categoryBackProgress).dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (!calmerMotion && categoryBackProgress > 0f) {
+                        val direction = if (categoryBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                        translationX = direction * size.width * 0.08f * categoryBackProgress
+                        scaleX = detailScale
+                        scaleY = detailScale
+                        shape = RoundedCornerShape(detailCornerDp)
+                        clip = true
+                    }
+                },
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth(),
@@ -250,7 +326,10 @@ private fun SchemaConfigSubPane(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
-                        onClick = { viewModel.selectConfigCategory(null) },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            viewModel.selectConfigCategory(null)
+                        },
                         modifier = Modifier
                             .defaultMinSize(
                                 minWidth = HyloMotion.MinimumTouchTarget,
@@ -263,20 +342,11 @@ private fun SchemaConfigSubPane(
                             contentDescription = "Back to settings categories",
                         )
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = configCategoryIcon(activeCategory),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                    HyloCategoryIconBadge(
+                        categoryKey = animatedCategory,
+                        icon = configCategoryIcon(animatedCategory),
+                        size = 34.dp,
+                    )
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -284,7 +354,7 @@ private fun SchemaConfigSubPane(
                         verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Text(
-                            text = humanizeConfigCategory(activeCategory),
+                            text = humanizeConfigCategory(animatedCategory),
                             style = MaterialTheme.typography.titleLargeEmphasized,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -313,14 +383,14 @@ private fun SchemaConfigSubPane(
                     )
                 }
             } else {
-                val subGroups = remember(categoryFields, activeCategory) {
+                val subGroups = remember(categoryFields, animatedCategory) {
                     if (categoryFields.size <= 12) {
                         listOf(null to categoryFields)
                     } else {
                         val grouped = categoryFields.groupBy { (dotKey, _) ->
                             val parts = dotKey.split('.')
-                            val catSeg = activeCategory.substringBefore('_')
-                            val trimmed = if (parts.size > 1 && (parts.first() == activeCategory || parts.first() == catSeg)) {
+                            val catSeg = animatedCategory.substringBefore('_')
+                            val trimmed = if (parts.size > 1 && (parts.first() == animatedCategory || parts.first() == catSeg)) {
                                 parts.drop(1)
                             } else {
                                 parts
@@ -356,26 +426,22 @@ private fun SchemaConfigSubPane(
                                     modifier = Modifier.padding(start = 4.dp),
                                 )
                             }
-                            GroupedSettingsCard {
-                                groupFields.forEachIndexed { idx, (dotKey, field) ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            HyloSegmentedCardGroup {
+                                groupFields.forEach { (dotKey, field) ->
+                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
+                                    HyloSegmentedCardItem {
+                                        SettingFieldRow(
+                                            title = humanizeSettingTitle(dotKey, animatedCategory),
+                                            dotKey = dotKey,
+                                            field = field,
+                                            currentValue = currentVal,
+                                            isBusy = uiState.isBusy,
+                                            onToggleBoolean = { checked ->
+                                                viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
+                                            },
+                                            onOpenEditor = { editingDotKey = dotKey },
                                         )
                                     }
-                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
-                                    SettingFieldRow(
-                                        title = humanizeSettingTitle(dotKey, activeCategory),
-                                        dotKey = dotKey,
-                                        field = field,
-                                        currentValue = currentVal,
-                                        isBusy = uiState.isBusy,
-                                        onToggleBoolean = { checked ->
-                                            viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
-                                        },
-                                        onOpenEditor = { editingDotKey = dotKey },
-                                    )
                                 }
                             }
                         }
@@ -475,25 +541,27 @@ private fun SchemaConfigSubPane(
             if (trimmedQuery.isNotBlank()) {
                 if (searchMatches.isEmpty()) {
                     item(key = "config_search_empty") {
-                        GroupedSettingsCard {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = "No settings match \"$trimmedQuery\".",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                OutlinedButton(
-                                    onClick = { searchQuery = "" },
-                                    shape = HyloShapeTokens.Full,
-                                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        HyloSegmentedCardGroup {
+                            HyloSegmentedCardItem {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text("Clear search")
+                                    Text(
+                                        text = "No settings match \"$trimmedQuery\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedButton(
+                                        onClick = { searchQuery = "" },
+                                        shape = HyloShapeTokens.Full,
+                                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                                    ) {
+                                        Text("Clear search")
+                                    }
                                 }
                             }
                         }
@@ -507,26 +575,22 @@ private fun SchemaConfigSubPane(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(start = 4.dp),
                             )
-                            GroupedSettingsCard {
-                                searchMatches.forEachIndexed { idx, (dotKey, field) ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            HyloSegmentedCardGroup {
+                                searchMatches.forEach { (dotKey, field) ->
+                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
+                                    HyloSegmentedCardItem {
+                                        SettingFieldRow(
+                                            title = "${humanizeConfigCategory(field.category)} · ${humanizeSettingTitle(dotKey, field.category)}",
+                                            dotKey = dotKey,
+                                            field = field,
+                                            currentValue = currentVal,
+                                            isBusy = uiState.isBusy,
+                                            onToggleBoolean = { checked ->
+                                                viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
+                                            },
+                                            onOpenEditor = { editingDotKey = dotKey },
                                         )
                                     }
-                                    val currentVal = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
-                                    SettingFieldRow(
-                                        title = "${humanizeConfigCategory(field.category)} · ${humanizeSettingTitle(dotKey, field.category)}",
-                                        dotKey = dotKey,
-                                        field = field,
-                                        currentValue = currentVal,
-                                        isBusy = uiState.isBusy,
-                                        onToggleBoolean = { checked ->
-                                            viewModel.updateSchemaConfigField(dotKey, JsonPrimitive(checked))
-                                        },
-                                        onOpenEditor = { editingDotKey = dotKey },
-                                    )
                                 }
                             }
                         }
@@ -534,18 +598,20 @@ private fun SchemaConfigSubPane(
                 }
             } else if (groupedSections.isEmpty()) {
                 item(key = "config_menu_empty") {
-                    GroupedSettingsCard {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (uiState.isLoading) "Loading configuration schema…" else "No settings loaded yet.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    HyloSegmentedCardGroup {
+                        HyloSegmentedCardItem {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (uiState.isLoading) "Loading configuration schema…" else "No settings loaded yet.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -558,31 +624,31 @@ private fun SchemaConfigSubPane(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(start = 4.dp),
                         )
-                        GroupedSettingsCard {
-                            categories.forEachIndexed { idx, category ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                    )
-                                }
+                        HyloSegmentedCardGroup {
+                            categories.forEach { category ->
                                 val fields = fieldsByCategory[category].orEmpty()
                                 val configuredCount = fields.count { (dotKey, _) ->
                                     val value = HostControlViewModel.lookupDotPath(uiState.configValues, dotKey)
                                     value != null && value !is JsonNull
                                 }
-                                CategoryMenuRow(
-                                    category = category,
-                                    totalCount = fields.size,
-                                    configuredCount = configuredCount,
-                                    onClick = { viewModel.selectConfigCategory(category) },
-                                )
+                                HyloSegmentedCardItem {
+                                    CategoryMenuRow(
+                                        category = category,
+                                        totalCount = fields.size,
+                                        configuredCount = configuredCount,
+                                        onClick = {
+                                            haptics(HyloHapticEvent.TICK)
+                                            viewModel.selectConfigCategory(category)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
     }
 
     if (showIssuesSheet) {
@@ -610,22 +676,6 @@ private fun SchemaConfigSubPane(
 }
 
 @Composable
-private fun GroupedSettingsCard(
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
-    }
-}
-
-@Composable
 private fun CategoryMenuRow(
     category: String,
     totalCount: Int,
@@ -642,20 +692,11 @@ private fun CategoryMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.size(36.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = configCategoryIcon(category),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        HyloCategoryIconBadge(
+            categoryKey = category,
+            icon = configCategoryIcon(category),
+            size = 36.dp,
+        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -696,6 +737,7 @@ private fun SettingFieldRow(
     onToggleBoolean: (Boolean) -> Unit,
     onOpenEditor: () -> Unit,
 ) {
+    val haptics = rememberHyloHaptics()
     val isBoolean = field.type.equals("bool", ignoreCase = true) ||
         field.type.equals("boolean", ignoreCase = true)
     val primitive = currentValue as? JsonPrimitive
@@ -754,10 +796,14 @@ private fun SettingFieldRow(
         if (isBoolean) {
             val checked = primitive?.booleanOrNull
                 ?: (primitive?.contentOrNull?.equals("true", ignoreCase = true) == true)
+            HyloSplitSwitchDivider()
             Switch(
                 checked = checked,
                 enabled = !isBusy,
-                onCheckedChange = onToggleBoolean,
+                onCheckedChange = { next ->
+                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                    onToggleBoolean(next)
+                },
             )
         } else {
             Icon(
@@ -778,16 +824,13 @@ private fun ConfigIssuesSheet(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -870,18 +913,16 @@ private fun EditSchemaSettingSheet(
     }
     var draft by remember(dotKey, currentValue) { mutableStateOf(initialDraft) }
     var optionQuery by remember(dotKey) { mutableStateOf("") }
+    val haptics = rememberHyloHaptics()
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag(HostControlTestTags.CONFIG_EDIT_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -958,7 +999,10 @@ private fun EditSchemaSettingSheet(
                             Switch(
                                 checked = checked,
                                 enabled = !isBusy,
-                                onCheckedChange = { onSave(JsonPrimitive(it)) },
+                                onCheckedChange = { next ->
+                                    haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                                    onSave(JsonPrimitive(next))
+                                },
                             )
                         }
                     }
@@ -996,52 +1040,51 @@ private fun EditSchemaSettingSheet(
                             field.options.filter { it.contains(trimmedOptionQuery, ignoreCase = true) }
                         }
                     }
-                    GroupedSettingsCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            filteredOptions.forEachIndexed { idx, option ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                    )
-                                }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        HyloSegmentedCardGroup {
+                            filteredOptions.forEach { option ->
                                 val selected = initialDraft == option
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = !isBusy) {
-                                            onSave(JsonPrimitive(option))
-                                        }
-                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                HyloSegmentedCardItem(
+                                    onClick = {
+                                        haptics(HyloHapticEvent.CONFIRM)
+                                        onSave(JsonPrimitive(option))
+                                    },
+                                    enabled = !isBusy,
                                 ) {
-                                    Text(
-                                        text = option,
-                                        style = if (selected) {
-                                            MaterialTheme.typography.titleSmallEmphasized
-                                        } else {
-                                            MaterialTheme.typography.bodyMedium
-                                        },
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = option,
+                                            style = if (selected) {
+                                                MaterialTheme.typography.titleSmallEmphasized
+                                            } else {
+                                                MaterialTheme.typography.bodyMedium
+                                            },
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            modifier = Modifier.weight(1f),
                                         )
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1071,6 +1114,92 @@ private fun EditSchemaSettingSheet(
 
                 else -> {
                     val lowerType = field.type.lowercase()
+                    val isInteger = lowerType in setOf("int", "integer")
+                    val isFloat = lowerType in setOf("float", "number")
+                    val isNumeric = isInteger || isFloat
+                    val sliderBounds = remember(dotKey, isNumeric) {
+                        if (!isNumeric) {
+                            null
+                        } else {
+                            val lastSeg = dotKey.lowercase().substringAfterLast('.')
+                            when {
+                                lastSeg == "temperature" || lastSeg.endsWith("_temperature") -> 0f..2f
+                                lastSeg == "top_p" || lastSeg == "ratio" || lastSeg == "threshold" ||
+                                    lastSeg.endsWith("_ratio") || lastSeg.endsWith("_threshold") -> 0f..1f
+                                else -> null
+                            }
+                        }
+                    }
+                    if (isNumeric) {
+                        if (sliderBounds != null) {
+                            val currentSliderValue = (draft.trim().toFloatOrNull() ?: sliderBounds.start)
+                                .coerceIn(sliderBounds.start, sliderBounds.endInclusive)
+                            var lastSteppedValue by remember(dotKey) { mutableFloatStateOf(currentSliderValue) }
+                            Slider(
+                                value = currentSliderValue,
+                                onValueChange = { raw ->
+                                    val snapped = (raw * 20f).roundToInt() / 20f
+                                    val bounded = snapped.coerceIn(sliderBounds.start, sliderBounds.endInclusive)
+                                    if (bounded != lastSteppedValue) {
+                                        lastSteppedValue = bounded
+                                        haptics(HyloHapticEvent.TICK)
+                                        draft = formatNumericConfigDraft(bounded.toDouble(), isInteger = isInteger)
+                                    }
+                                },
+                                valueRange = sliderBounds,
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isInteger) "Step by 1" else "Step by 0.1",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    draft = stepNumericConfigDraft(
+                                        currentDraft = draft,
+                                        delta = if (isInteger) -1.0 else -0.1,
+                                        isInteger = isInteger,
+                                        bounds = sliderBounds,
+                                    )
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease value")
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    draft = stepNumericConfigDraft(
+                                        currentDraft = draft,
+                                        delta = if (isInteger) 1.0 else 0.1,
+                                        isInteger = isInteger,
+                                        bounds = sliderBounds,
+                                    )
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Increase value")
+                            }
+                        }
+                    }
                     val keyboardType = when (lowerType) {
                         "int", "integer" -> KeyboardType.Number
                         "float", "number" -> KeyboardType.Decimal
@@ -1114,7 +1243,10 @@ private fun EditSchemaSettingSheet(
                             modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                         ) { Text("Cancel") }
                         Button(
-                            onClick = { onSave(HostControlViewModel.parseConfigFieldValue(field.type, draft)) },
+                            onClick = {
+                                haptics(HyloHapticEvent.CONFIRM)
+                                onSave(HostControlViewModel.parseConfigFieldValue(field.type, draft))
+                            },
                             enabled = !isBusy && draft != initialDraft,
                             shape = HyloShapeTokens.Full,
                             modifier = Modifier
@@ -1534,21 +1666,21 @@ private fun EnvSecretEditorSheet(
     var keyDraft by remember(initialKey) { mutableStateOf(initialKey) }
     var valueDraft by remember { mutableStateOf("") }
     var showValue by remember { mutableStateOf(false) }
+    val haptics = rememberHyloHaptics()
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        secure = true,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -1599,13 +1731,42 @@ private fun EnvSecretEditorSheet(
             ) {
                 OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
-                    onClick = { onSave(keyDraft, valueDraft) },
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        onSave(keyDraft, valueDraft)
+                    },
                     enabled = !isBusy && keyDraft.isNotBlank() && valueDraft.isNotBlank(),
                     modifier = Modifier.testTag(HostControlTestTags.ENV_SAVE_BUTTON),
                 ) { Text("Save Secret") }
             }
         }
     }
+}
+
+private fun stepNumericConfigDraft(
+    currentDraft: String,
+    delta: Double,
+    isInteger: Boolean,
+    bounds: ClosedFloatingPointRange<Float>?,
+): String {
+    val current = currentDraft.trim().toDoubleOrNull() ?: 0.0
+    val stepped = current + delta
+    val clamped = if (bounds != null) {
+        stepped.coerceIn(bounds.start.toDouble(), bounds.endInclusive.toDouble())
+    } else {
+        stepped
+    }
+    return formatNumericConfigDraft(clamped, isInteger = isInteger)
+}
+
+private fun formatNumericConfigDraft(
+    value: Double,
+    isInteger: Boolean,
+): String {
+    if (isInteger) return value.roundToInt().toString()
+    return java.math.BigDecimal.valueOf((value * 100.0).roundToInt().toLong(), 2)
+        .stripTrailingZeros()
+        .toPlainString()
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

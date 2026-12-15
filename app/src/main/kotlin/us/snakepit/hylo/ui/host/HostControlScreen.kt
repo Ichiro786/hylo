@@ -33,7 +33,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 
@@ -47,6 +49,7 @@ fun HostControlScreen(
     onLaunchExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberHyloHaptics()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -64,7 +67,10 @@ fun HostControlScreen(
             HostControlTab.entries.forEach { tab ->
                 val selected = uiState.selectedTab == tab
                 Surface(
-                    onClick = { viewModel.selectTab(tab) },
+                    onClick = {
+                        haptics(HyloHapticEvent.TICK)
+                        viewModel.selectTab(tab)
+                    },
                     shape = RoundedCornerShape(12.dp),
                     color = if (selected) {
                         MaterialTheme.colorScheme.secondaryContainer
@@ -222,9 +228,13 @@ internal fun HostSubModePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberHyloHaptics()
     FilterChip(
         selected = selected,
-        onClick = onClick,
+        onClick = {
+            haptics(HyloHapticEvent.TICK)
+            onClick()
+        },
         shape = HyloShapeTokens.Full,
         colors = hostPillColors(),
         border = FilterChipDefaults.filterChipBorder(
@@ -257,9 +267,13 @@ internal fun HostOptionPill(
     modifier: Modifier = Modifier,
     monospace: Boolean = false,
 ) {
+    val haptics = rememberHyloHaptics()
     FilterChip(
         selected = selected,
-        onClick = onClick,
+        onClick = {
+            haptics(HyloHapticEvent.TICK)
+            onClick()
+        },
         shape = HyloShapeTokens.Full,
         colors = hostPillColors(),
         border = FilterChipDefaults.filterChipBorder(

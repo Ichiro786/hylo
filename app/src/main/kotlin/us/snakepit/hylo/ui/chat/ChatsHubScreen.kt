@@ -51,8 +51,6 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -63,7 +61,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -93,8 +90,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -108,9 +103,15 @@ import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
+import us.snakepit.hylo.core.designsystem.component.hyloSpotlightDim
+import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
+import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
@@ -156,6 +157,7 @@ fun ChatsHubScreen(
     var agentPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPendingRename by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
+    val fabHaptics = rememberHyloHaptics()
 
     Surface(
         // Two-pane: the workspace only pads the status bar, so the roster and its FAB clear the
@@ -348,7 +350,10 @@ fun ChatsHubScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SmallFloatingActionButton(
-                    onClick = { agentPickerOpen = true },
+                    onClick = {
+                        fabHaptics(HyloHapticEvent.TAP)
+                        agentPickerOpen = true
+                    },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier
@@ -366,7 +371,10 @@ fun ChatsHubScreen(
                 }
 
                 FloatingActionButton(
-                    onClick = { onCreateNewChat(null) },
+                    onClick = {
+                        fabHaptics(HyloHapticEvent.TAP)
+                        onCreateNewChat(null)
+                    },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier
@@ -568,6 +576,7 @@ private fun ChatsFilterChipRow(
     onToggleOtherProfiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberHyloHaptics()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -594,7 +603,10 @@ private fun ChatsFilterChipRow(
             val (onClick, tag) = actionAndTag
             FilterChip(
                 selected = selected,
-                onClick = onClick,
+                onClick = {
+                    haptics(HyloHapticEvent.TICK)
+                    onClick()
+                },
                 shape = HyloShapeTokens.Full,
                 colors = filterPillColors,
                 border = FilterChipDefaults.filterChipBorder(
@@ -694,7 +706,8 @@ private fun SwipeableUnsegmentedSessionRow(
     onRequestRename: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberHyloHaptics()
+    val spotlightKey = "session_${session.profileName}_${session.sessionId}"
     var contextMenuOpen by remember { mutableStateOf(false) }
     var thresholdHapticFired by remember { mutableStateOf(false) }
 
@@ -721,7 +734,7 @@ private fun SwipeableUnsegmentedSessionRow(
         if (targetValue != SwipeToDismissBoxValue.Settled && progress >= 0.35f) {
             if (!thresholdHapticFired) {
                 thresholdHapticFired = true
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptics(HyloHapticEvent.GESTURE_THRESHOLD)
             }
         } else if (targetValue == SwipeToDismissBoxValue.Settled) {
             thresholdHapticFired = false
@@ -733,6 +746,7 @@ private fun SwipeableUnsegmentedSessionRow(
             state = dismissState,
             enableDismissFromStartToEnd = true,
             enableDismissFromEndToStart = true,
+            modifier = Modifier.hyloSpotlightDim(spotlightKey),
             backgroundContent = {
                 val direction = dismissState.dismissDirection
                 val isPinSwipe = direction == SwipeToDismissBoxValue.StartToEnd
@@ -806,52 +820,46 @@ private fun SwipeableUnsegmentedSessionRow(
                 isSelected = isSelected,
                 baseBackgroundColor = baseBackgroundColor,
                 onClick = onClick,
-                onLongClick = { contextMenuOpen = true },
+                onLongClick = {
+                    haptics(HyloHapticEvent.LONG_PRESS)
+                    contextMenuOpen = true
+                },
             )
         }
 
-        DropdownMenu(
+        HyloSegmentedDropdownMenu(
             expanded = contextMenuOpen,
             onDismissRequest = { contextMenuOpen = false },
+            spotlightKey = spotlightKey,
         ) {
-            DropdownMenuItem(
-                text = { Text(if (session.isPinned) "Unpin" else "Pin") },
-                leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = if (session.isPinned) "Unpin" else "Pin",
+                icon = Icons.Rounded.PushPin,
                 onClick = {
                     contextMenuOpen = false
                     onTogglePin()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("Rename") },
-                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = "Rename",
+                icon = Icons.Rounded.Edit,
                 onClick = {
                     contextMenuOpen = false
                     onRequestRename()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("Archive") },
-                leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+            HyloSegmentedMenuItem(
+                text = "Archive",
+                icon = Icons.Rounded.Archive,
                 onClick = {
                     contextMenuOpen = false
                     onArchive()
                 },
             )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = "Delete",
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                },
+            HyloSegmentedMenuItem(
+                text = "Delete",
+                icon = Icons.Rounded.DeleteOutline,
+                isDestructive = true,
                 onClick = {
                     contextMenuOpen = false
                     onRequestDelete()
@@ -1255,18 +1263,16 @@ private fun NewChatAgentPickerSheet(
         }
     }
 
-    ModalBottomSheet(
+    HyloBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = HyloShapeTokens.ExtraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
