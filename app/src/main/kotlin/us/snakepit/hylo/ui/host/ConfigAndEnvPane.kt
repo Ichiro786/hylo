@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
@@ -155,6 +156,8 @@ internal fun ConfigAndEnvPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -189,7 +192,12 @@ internal fun ConfigAndEnvPane(
         }
 
         when (uiState.configSubMode) {
-            ConfigSubMode.SCHEMA -> SchemaConfigSubPane(uiState = uiState, viewModel = viewModel)
+            ConfigSubMode.SCHEMA -> SchemaConfigSubPane(
+                uiState = uiState,
+                viewModel = viewModel,
+                linkPreviewsEnabled = linkPreviewsEnabled,
+                onLinkPreviewsChange = onLinkPreviewsChange,
+            )
             ConfigSubMode.RAW_YAML -> RawYamlConfigSubPane(uiState = uiState, viewModel = viewModel)
             ConfigSubMode.ENV -> EnvSecretsSubPane(uiState = uiState, viewModel = viewModel)
         }
@@ -200,6 +208,8 @@ internal fun ConfigAndEnvPane(
 private fun SchemaConfigSubPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
+    linkPreviewsEnabled: Boolean,
+    onLinkPreviewsChange: (Boolean) -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showIssuesSheet by remember { mutableStateOf(false) }
@@ -275,6 +285,14 @@ private fun SchemaConfigSubPane(
                 }
                 .sortedBy { it.key }
         }
+    }
+
+    val matchesAppLinkPreviews = remember(trimmedQuery) {
+        trimmedQuery.isNotBlank() && (
+            "link previews in chat".contains(trimmedQuery, ignoreCase = true) ||
+                "preview".contains(trimmedQuery, ignoreCase = true) ||
+                "url".contains(trimmedQuery, ignoreCase = true)
+            )
     }
 
     val spatialSpec = HyloMotion.spatialDefault<IntOffset>()
@@ -552,7 +570,15 @@ private fun SchemaConfigSubPane(
             }
 
             if (trimmedQuery.isNotBlank()) {
-                if (searchMatches.isEmpty()) {
+                if (matchesAppLinkPreviews) {
+                    item(key = "app_link_previews_search") {
+                        AppChatPreferencesGroup(
+                            linkPreviewsEnabled = linkPreviewsEnabled,
+                            onLinkPreviewsChange = onLinkPreviewsChange,
+                        )
+                    }
+                }
+                if (searchMatches.isEmpty() && !matchesAppLinkPreviews) {
                     item(key = "config_search_empty") {
                         HyloSegmentedCardGroup {
                             HyloSegmentedCardItem {
@@ -579,7 +605,7 @@ private fun SchemaConfigSubPane(
                             }
                         }
                     }
-                } else {
+                } else if (searchMatches.isNotEmpty()) {
                     item(key = "config_search_results") {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -610,6 +636,12 @@ private fun SchemaConfigSubPane(
                     }
                 }
             } else if (groupedSections.isEmpty()) {
+                item(key = "app_link_previews_section") {
+                    AppChatPreferencesGroup(
+                        linkPreviewsEnabled = linkPreviewsEnabled,
+                        onLinkPreviewsChange = onLinkPreviewsChange,
+                    )
+                }
                 item(key = "config_menu_empty") {
                     HyloSegmentedCardGroup {
                         HyloSegmentedCardItem {
@@ -659,6 +691,12 @@ private fun SchemaConfigSubPane(
                         }
                     }
                 }
+                item(key = "app_link_previews_section") {
+                    AppChatPreferencesGroup(
+                        linkPreviewsEnabled = linkPreviewsEnabled,
+                        onLinkPreviewsChange = onLinkPreviewsChange,
+                    )
+                }
             }
         }
     }
@@ -685,6 +723,66 @@ private fun SchemaConfigSubPane(
             },
             onDismiss = { editingDotKey = null },
         )
+    }
+}
+
+@Composable
+private fun AppChatPreferencesGroup(
+    linkPreviewsEnabled: Boolean,
+    onLinkPreviewsChange: (Boolean) -> Unit,
+) {
+    val haptics = rememberHyloHaptics()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "HYLO APP",
+            style = MaterialTheme.typography.labelSmallEmphasized,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        HyloSegmentedCardGroup {
+            HyloSegmentedCardItem {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 60.dp)
+                        .clickable(role = Role.Switch) {
+                            val next = !linkPreviewsEnabled
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onLinkPreviewsChange(next)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag(HostControlTestTags.APP_LINK_PREVIEWS_SWITCH),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HyloCategoryIconBadge(
+                        categoryKey = "general",
+                        icon = Icons.Rounded.Link,
+                        size = 36.dp,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Link previews in chat",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Show rich preview cards for HTTPS links shared in messages",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    HyloSplitSwitchDivider()
+                    Switch(
+                        checked = linkPreviewsEnabled,
+                        onCheckedChange = null,
+                    )
+                }
+            }
+        }
     }
 }
 

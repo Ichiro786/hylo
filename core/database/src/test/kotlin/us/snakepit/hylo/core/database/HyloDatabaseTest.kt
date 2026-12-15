@@ -689,6 +689,7 @@ class HyloDatabaseTest {
                     paletteSource = PaletteSourceMode.AGENT_SEED,
                     amoledDark = false,
                     calmerMotion = false,
+                    linkPreviewsEnabled = true,
                 ),
                 awaitItem(),
             )
@@ -703,6 +704,9 @@ class HyloDatabaseTest {
             assertTrue(awaitItem().amoledDark)
 
             repository.setCalmerMotion(true)
+            assertTrue(awaitItem().calmerMotion)
+
+            repository.setLinkPreviewsEnabled(false)
             val finalSnapshot = awaitItem()
             assertEquals(
                 UserPreferences(
@@ -710,6 +714,7 @@ class HyloDatabaseTest {
                     paletteSource = PaletteSourceMode.DYNAMIC_WALLPAPER,
                     amoledDark = true,
                     calmerMotion = true,
+                    linkPreviewsEnabled = false,
                 ),
                 finalSnapshot,
             )

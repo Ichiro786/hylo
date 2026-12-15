@@ -145,6 +145,7 @@ object HostControlTestTags {
     const val CONFIG_EDIT_SHEET = "host_config_edit_sheet"
     const val CONFIG_EDIT_INPUT = "host_config_edit_input"
     const val CONFIG_EDIT_SAVE = "host_config_edit_save"
+    const val APP_LINK_PREVIEWS_SWITCH = "host_app_link_previews_switch"
     const val ENV_ROW_PREFIX = "host_env_row_"
     const val ENV_ADD_BUTTON = "host_env_add_button"
     const val ENV_KEY_INPUT = "host_env_key_input"

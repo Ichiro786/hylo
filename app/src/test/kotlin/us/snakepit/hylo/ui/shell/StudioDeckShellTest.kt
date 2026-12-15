@@ -203,6 +203,7 @@ class StudioDeckShellTest {
                     onPaletteSourceChange = viewModel::setPaletteSource,
                     onAmoledDarkChange = viewModel::setAmoledDark,
                     onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
                     onReconnect = viewModel::reconnect,
                     onRequestReauth = {},
                     onRequestAddMachine = {},
@@ -291,6 +292,7 @@ class StudioDeckShellTest {
                     onPaletteSourceChange = viewModel::setPaletteSource,
                     onAmoledDarkChange = viewModel::setAmoledDark,
                     onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
                     onReconnect = viewModel::reconnect,
                     onRequestReauth = {},
                     onRequestAddMachine = {},
@@ -368,6 +370,7 @@ class StudioDeckShellTest {
                     onPaletteSourceChange = viewModel::setPaletteSource,
                     onAmoledDarkChange = viewModel::setAmoledDark,
                     onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
                     onReconnect = viewModel::reconnect,
                     onRequestReauth = {},
                     onRequestAddMachine = {},
@@ -467,6 +470,7 @@ class StudioDeckShellTest {
                     onPaletteSourceChange = viewModel::setPaletteSource,
                     onAmoledDarkChange = viewModel::setAmoledDark,
                     onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
                     onReconnect = viewModel::reconnect,
                     onRequestReauth = { target -> reauthMachineRequested.set(target) },
                     onRequestAddMachine = {},
@@ -553,6 +557,7 @@ class StudioDeckShellTest {
                     onPaletteSourceChange = viewModel::setPaletteSource,
                     onAmoledDarkChange = viewModel::setAmoledDark,
                     onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
                     onReconnect = viewModel::reconnect,
                     onRequestReauth = {},
                     onRequestAddMachine = {},
@@ -598,6 +603,15 @@ class StudioDeckShellTest {
 
         awaitMainLooper { viewModel.uiState.value.preferences.calmerMotion }
         assertEquals(MotionScheme.standard(), observedMotionScheme)
+
+        assertTrue(viewModel.uiState.value.preferences.linkPreviewsEnabled)
+        composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.LINK_PREVIEWS_SWITCH)
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitMainLooper { !viewModel.uiState.value.preferences.linkPreviewsEnabled }
 
         // Select sibling agent "researcher" (JadeCanopy HCT seed)
         composeTestRule

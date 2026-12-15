@@ -68,6 +68,7 @@ fun AgentSwitcherSheet(
     onCalmerMotionChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -228,6 +229,7 @@ fun AgentSwitcherSheet(
                 onPaletteSourceChange = onPaletteSourceChange,
                 onAmoledDarkChange = onAmoledDarkChange,
                 onCalmerMotionChange = onCalmerMotionChange,
+                onLinkPreviewsChange = onLinkPreviewsChange,
             )
 
             Spacer(modifier = Modifier.height(8.dp))

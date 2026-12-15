@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -32,8 +33,10 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
+import us.snakepit.hylo.ui.chat.ChatLinkPreviewRepository
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
+import us.snakepit.hylo.ui.chat.LocalChatLinkPreviewFetcher
 import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.onboarding.OnboardingScreen
@@ -43,12 +46,16 @@ import us.snakepit.hylo.ui.shell.OnboardingOverlayRequest
 import us.snakepit.hylo.ui.shell.PendingSystemActionEvent
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val _authBounceEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val authBounceEvents: SharedFlow<Unit> = _authBounceEvents.asSharedFlow()
+
+    @Inject
+    lateinit var chatLinkPreviewRepository: ChatLinkPreviewRepository
 
     private val studioDeckViewModel: StudioDeckViewModel by viewModels()
 
@@ -58,7 +65,11 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            HyloAppRoot(studioDeckViewModel = studioDeckViewModel)
+            CompositionLocalProvider(
+                LocalChatLinkPreviewFetcher provides chatLinkPreviewRepository,
+            ) {
+                HyloAppRoot(studioDeckViewModel = studioDeckViewModel)
+            }
         }
     }
 
@@ -263,6 +274,7 @@ fun HyloAppRoot(
                     onPaletteSourceChange = studioDeckViewModel::setPaletteSource,
                     onAmoledDarkChange = studioDeckViewModel::setAmoledDark,
                     onCalmerMotionChange = studioDeckViewModel::setCalmerMotion,
+                    onLinkPreviewsChange = studioDeckViewModel::setLinkPreviewsEnabled,
                     onReconnect = studioDeckViewModel::reconnect,
                     onRequestReauth = studioDeckViewModel::requestReauth,
                     onRequestAddMachine = studioDeckViewModel::requestAddMachine,

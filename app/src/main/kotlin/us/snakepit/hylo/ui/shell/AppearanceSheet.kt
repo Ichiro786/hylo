@@ -53,6 +53,7 @@ fun AppearanceSheet(
     onCalmerMotionChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -82,6 +83,7 @@ fun AppearanceSheet(
                 onPaletteSourceChange = onPaletteSourceChange,
                 onAmoledDarkChange = onAmoledDarkChange,
                 onCalmerMotionChange = onCalmerMotionChange,
+                onLinkPreviewsChange = onLinkPreviewsChange,
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -101,6 +103,7 @@ fun AppearanceControlsSection(
     onAmoledDarkChange: (Boolean) -> Unit,
     onCalmerMotionChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     val haptics = rememberHyloHaptics()
     val systemDark = isSystemInDarkTheme()
@@ -127,7 +130,7 @@ fun AppearanceControlsSection(
     ) {
         // 1. Palette Source Connected ButtonGroup
         SegmentedListItem(
-            shapes = ListItemDefaults.segmentedShapes(index = 0, count = 4),
+            shapes = ListItemDefaults.segmentedShapes(index = 0, count = 5),
             colors = ListItemDefaults.segmentedColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
             ),
@@ -177,7 +180,7 @@ fun AppearanceControlsSection(
 
         // 2. Theme Mode Connected ButtonGroup
         SegmentedListItem(
-            shapes = ListItemDefaults.segmentedShapes(index = 1, count = 4),
+            shapes = ListItemDefaults.segmentedShapes(index = 1, count = 5),
             colors = ListItemDefaults.segmentedColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
             ),
@@ -232,7 +235,7 @@ fun AppearanceControlsSection(
                 haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
                 onAmoledDarkChange(next)
             },
-            shapes = ListItemDefaults.segmentedShapes(index = 2, count = 4),
+            shapes = ListItemDefaults.segmentedShapes(index = 2, count = 5),
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(
@@ -273,7 +276,7 @@ fun AppearanceControlsSection(
                 haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
                 onCalmerMotionChange(next)
             },
-            shapes = ListItemDefaults.segmentedShapes(index = 3, count = 4),
+            shapes = ListItemDefaults.segmentedShapes(index = 3, count = 5),
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(
@@ -300,6 +303,45 @@ fun AppearanceControlsSection(
             content = {
                 Text(
                     text = "Calmer motion",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                )
+            },
+        )
+
+        // 5. Link Previews in Chat Switch
+        SegmentedListItem(
+            checked = preferences.linkPreviewsEnabled,
+            onCheckedChange = { next ->
+                haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                onLinkPreviewsChange(next)
+            },
+            shapes = ListItemDefaults.segmentedShapes(index = 4, count = 5),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(
+                    minWidth = HyloMotion.MinimumTouchTarget,
+                    minHeight = HyloMotion.MinimumTouchTarget,
+                )
+                .testTag(StudioDeckTestTags.LINK_PREVIEWS_SWITCH),
+            colors = ListItemDefaults.segmentedColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+            supportingContent = {
+                Text(
+                    text = "Show rich preview cards for web links in messages",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            trailingContent = {
+                Switch(
+                    checked = preferences.linkPreviewsEnabled,
+                    onCheckedChange = null,
+                )
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            content = {
+                Text(
+                    text = "Link previews in chat",
                     style = MaterialTheme.typography.titleSmallEmphasized,
                 )
             },

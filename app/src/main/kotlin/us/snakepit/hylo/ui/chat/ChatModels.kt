@@ -72,6 +72,7 @@ object ChatTestTags {
     const val CHAT_COMPACTION_DIVIDER_PREFIX = "chat_compaction_divider_"
     const val CHAT_CODE_COPY_PREFIX = "chat_code_copy_"
     const val CHAT_MATH_COPY_PREFIX = "chat_math_copy_"
+    const val CHAT_LINK_PREVIEW_PREFIX = "chat_link_preview_"
 
     const val CHAT_COMPOSER_BAR = "chat_composer_bar"
     const val CHAT_ATTACH_PHOTO_BUTTON = "chat_attach_photo_button"
@@ -235,6 +236,7 @@ sealed interface TimelineItem {
         val attachments: List<CanonicalAttachment> = emptyList(),
         val rowId: Long? = null,
         val isSteer: Boolean = false,
+        val submissionId: String? = null,
     ) : TimelineItem
 
     @Immutable

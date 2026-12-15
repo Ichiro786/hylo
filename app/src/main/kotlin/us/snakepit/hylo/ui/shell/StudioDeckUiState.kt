@@ -29,6 +29,7 @@ object StudioDeckTestTags {
     const val THEME_OPTION_PREFIX = "theme_mode_option_"
     const val AMOLED_SWITCH = "amoled_black_switch"
     const val CALMER_MOTION_SWITCH = "calmer_motion_switch"
+    const val LINK_PREVIEWS_SWITCH = "link_previews_switch"
     const val HOST_APPEARANCE_ROW = "host_appearance_row"
     const val HOST_ADD_MACHINE_ROW = "host_add_machine_row"
 }

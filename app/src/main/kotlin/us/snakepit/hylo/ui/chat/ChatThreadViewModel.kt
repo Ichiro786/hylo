@@ -116,6 +116,17 @@ private data class SessionDraftKey(
     val sessionId: String,
 )
 
+private data class InFlightPromptRecord(
+    val submissionId: String,
+    val machineId: String,
+    val profileName: String,
+    val sessionId: String,
+    val text: String,
+    val attachments: List<CanonicalAttachment>,
+    val queued: Boolean,
+    val createdAtEpochMs: Long,
+)
+
 private data class ActiveThreadWorkingState(
     val machineId: String = "",
     val profileName: String = "default",
@@ -201,6 +212,7 @@ class ChatThreadViewModel internal constructor(
     private val attachmentsBySession = ConcurrentHashMap<SessionDraftKey, List<DraftImageAttachment>>()
     private val inFlightSubmissionIds: MutableSet<String> =
         Collections.synchronizedSet(LinkedHashSet())
+    private val inFlightDispatchedPrompts = ConcurrentHashMap<String, InFlightPromptRecord>()
     private val syntheticIdCounter = AtomicLong(0L)
     private var attachJob: Job? = null
     private var autoTitleJob: Job? = null
@@ -225,13 +237,25 @@ class ChatThreadViewModel internal constructor(
             }
         }
 
+    private data class OutboxObserveCoords(
+        val machineId: String,
+        val profileName: String,
+        val activeSessionId: String,
+        val storedSessionId: String,
+    )
+
     private val outboxForActiveSessionFlow = workingState
         .map { state ->
             val sid = state.activeSessionId
             if (state.machineId.isBlank() || sid.isNullOrBlank()) {
                 null
             } else {
-                Triple(state.machineId, state.profileName, sid)
+                OutboxObserveCoords(
+                    machineId = state.machineId,
+                    profileName = state.profileName,
+                    activeSessionId = sid,
+                    storedSessionId = state.storedSessionId?.takeIf { it.isNotBlank() } ?: sid,
+                )
             }
         }
         .distinctUntilChanged()
@@ -239,10 +263,11 @@ class ChatThreadViewModel internal constructor(
             if (coords == null) {
                 flowOf(emptyList())
             } else {
-                pendingSubmissionDao.observeForSession(
-                    machineId = coords.first,
-                    profileName = coords.second,
-                    sessionId = coords.third,
+                pendingSubmissionDao.observeForSessionIds(
+                    machineId = coords.machineId,
+                    profileName = coords.profileName,
+                    primarySessionId = coords.activeSessionId,
+                    secondarySessionId = coords.storedSessionId,
                 )
             }
         }
@@ -297,6 +322,10 @@ class ChatThreadViewModel internal constructor(
                 req.payload is ServerRequestPayload.VaultSaveLogin
         }
 
+        val timelineSubmissionIds = work.timeline
+            .mapNotNull { (it as? TimelineItem.UserMessage)?.submissionId }
+            .toSet()
+
         ChatThreadUiState(
             machineId = resolvedMachineId,
             profileName = resolvedProfileName,
@@ -317,7 +346,10 @@ class ChatThreadViewModel internal constructor(
             queueHeld = work.queueHeld,
             pendingAdmissions = work.pendingAdmissions,
             timeline = work.timeline,
-            pendingOutbox = outboxRows.filter { it.status == PendingSubmissionStatus.PENDING },
+            pendingOutbox = outboxRows.filter {
+                it.status == PendingSubmissionStatus.PENDING &&
+                    it.submissionId !in timelineSubmissionIds
+            },
             draftText = work.draftText,
             draftAttachments = work.draftAttachments,
             usageSummary = work.usageSummary.copy(
@@ -1437,6 +1469,16 @@ class ChatThreadViewModel internal constructor(
                 entity.attachmentPathsJson,
             )
         }.getOrDefault(emptyList())
+        inFlightDispatchedPrompts[entity.submissionId] = InFlightPromptRecord(
+            submissionId = entity.submissionId,
+            machineId = entity.machineId,
+            profileName = entity.profileName,
+            sessionId = entity.sessionId,
+            text = entity.text,
+            attachments = decodedAttachments,
+            queued = entity.queued,
+            createdAtEpochMs = entity.createdAtEpochMs,
+        )
         try {
             val result = gatewaySessionEngine.sendRpc<CanonicalSubmitParams, PromptSubmitResult>(
                 machineId = entity.machineId,
@@ -1459,17 +1501,28 @@ class ChatThreadViewModel internal constructor(
             pendingSubmissionDao.deleteById(entity.submissionId)
 
             workingState.update { state ->
-                if (state.machineId != entity.machineId || state.activeSessionId != entity.sessionId) {
+                val resultSessionId = result.ref?.sessionId?.takeIf { it.isNotBlank() }
+                val matchesTarget = state.machineId == entity.machineId && (
+                    state.activeSessionId == entity.sessionId ||
+                        state.storedSessionId == entity.sessionId ||
+                        (resultSessionId != null && (state.activeSessionId == resultSessionId || state.storedSessionId == resultSessionId))
+                    )
+                if (!matchesTarget) {
                     return@update state
                 }
                 val isQueuedOutcome = entity.queued || result.status == "queued"
-                val nextAdmissions = if (isQueuedOutcome && !result.admissionId.isNullOrBlank()) {
-                    val alreadyListed = state.pendingAdmissions.any { it.admissionId == result.admissionId }
+                val effectiveAdmissionId = if (isQueuedOutcome) {
+                    result.admissionId?.takeIf { it.isNotBlank() } ?: "queued_${entity.submissionId}"
+                } else {
+                    null
+                }
+                val nextAdmissions = if (isQueuedOutcome && effectiveAdmissionId != null) {
+                    val alreadyListed = state.pendingAdmissions.any { it.admissionId == effectiveAdmissionId }
                     if (alreadyListed) {
                         state.pendingAdmissions
                     } else {
                         state.pendingAdmissions + CanonicalPendingAdmission(
-                            admissionId = result.admissionId!!,
+                            admissionId = effectiveAdmissionId,
                             ref = result.ref ?: CanonicalSessionRef(
                                 profileId = entity.profileName,
                                 sessionId = entity.sessionId,
@@ -1486,18 +1539,16 @@ class ChatThreadViewModel internal constructor(
                 }
 
                 val nextTimeline = if (!isQueuedOutcome) {
-                    val alreadyHasRow = result.userRowId != null &&
-                        state.timeline.any { (it as? TimelineItem.UserMessage)?.rowId == result.userRowId }
-                    if (alreadyHasRow) {
-                        state.timeline
-                    } else {
-                        state.timeline + TimelineItem.UserMessage(
+                    insertOrMergeAdmittedUserMessage(
+                        timeline = state.timeline,
+                        candidate = TimelineItem.UserMessage(
                             itemKey = "user_${entity.submissionId}",
                             text = entity.text,
                             attachments = decodedAttachments,
                             rowId = result.userRowId,
-                        )
-                    }
+                            submissionId = entity.submissionId,
+                        ),
+                    )
                 } else {
                     state.timeline
                 }
@@ -1521,7 +1572,7 @@ class ChatThreadViewModel internal constructor(
             pendingSubmissionDao.deleteById(entity.submissionId)
             val draftKey = SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)
             val isOpenSession = workingState.value.let {
-                it.machineId == entity.machineId && it.activeSessionId == entity.sessionId
+                it.machineId == entity.machineId && (it.activeSessionId == entity.sessionId || it.storedSessionId == entity.sessionId)
             }
             workingState.update { state ->
                 val baseDraft = if (isOpenSession) state.draftText else draftsBySession[draftKey].orEmpty()
@@ -1552,6 +1603,7 @@ class ChatThreadViewModel internal constructor(
             // Transient IOException / disconnected socket (`W2-D5`): keep PendingSubmissionEntity
             // in Room with its EXACT `submissionId` so reconnect retries idempotently!
         } finally {
+            inFlightDispatchedPrompts.remove(entity.submissionId)
             inFlightSubmissionIds.remove(entity.submissionId)
         }
     }
@@ -1601,13 +1653,10 @@ class ChatThreadViewModel internal constructor(
                 if (cur.machineId != machineId || (cur.activeSessionId != sessionId && cur.activeSessionId != resolvedRuntimeId)) {
                     return@update cur
                 }
-                val inFlightTurn = cur.timeline.lastOrNull()
-                    ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
-                val mergedTimeline = if (inFlightTurn != null) {
-                    mappedItems + inFlightTurn
-                } else {
-                    mappedItems
-                }
+                val mergedTimeline = mergeTranscriptWithUnpersistedTail(
+                    mappedItems = mappedItems,
+                    currentTimeline = cur.timeline,
+                )
                 genUiLivingBoardRegistry.retainOccurrences(
                     sessionId = resolvedRuntimeId,
                     activeOccurrenceKeys = collectBoardOccurrenceKeys(mergedTimeline),
@@ -1794,18 +1843,96 @@ class ChatThreadViewModel internal constructor(
     ): ActiveThreadWorkingState {
         return when (val event = envelope.event) {
             is GatewayEvent.MessageStart -> {
+                val existingSubIds = state.timeline
+                    .mapNotNull { (it as? TimelineItem.UserMessage)?.submissionId }
+                    .toSet()
+                val matchingInFlight = if (promotedAdmission == null) {
+                    inFlightDispatchedPrompts.values
+                        .filter { rec ->
+                            rec.machineId == state.machineId &&
+                                !rec.queued &&
+                                (rec.sessionId == state.activeSessionId || rec.sessionId == state.storedSessionId) &&
+                                rec.submissionId !in existingSubIds
+                        }
+                        .minByOrNull { it.createdAtEpochMs }
+                } else {
+                    null
+                }
+                val fallbackQueued = if (
+                    promotedAdmission == null &&
+                    event.payload.displayText.isNullOrBlank() &&
+                    matchingInFlight == null &&
+                    state.pendingAdmissions.isNotEmpty() &&
+                    state.timeline.lastOrNull() !is TimelineItem.UserMessage
+                ) {
+                    state.pendingAdmissions.first()
+                } else {
+                    null
+                }
+
                 val startPromptText = promotedAdmission?.text?.takeIf { it.isNotBlank() }
                     ?: event.payload.displayText?.takeIf { it.isNotBlank() }
-                val timelineWithPromotedUser = if (
-                    !startPromptText.isNullOrBlank() &&
-                    (state.timeline.lastOrNull() as? TimelineItem.UserMessage)?.text != startPromptText
-                ) {
-                    state.timeline + TimelineItem.UserMessage(
-                        itemKey = "user_start_${envelope.seq ?: syntheticIdCounter.incrementAndGet()}",
-                        text = startPromptText,
+                    ?: matchingInFlight?.text?.takeIf { it.isNotBlank() }
+                    ?: fallbackQueued?.text?.takeIf { it.isNotBlank() }
+                val startAttachments = matchingInFlight?.attachments.orEmpty()
+                val tailMessage = when (val last = state.timeline.lastOrNull()) {
+                    is TimelineItem.UserMessage -> last
+                    is TimelineItem.AssistantTurn -> if (last.isTurnStreaming) {
+                        state.timeline.getOrNull(state.timeline.lastIndex - 1) as? TimelineItem.UserMessage
+                    } else {
+                        null
+                    }
+                    else -> null
+                }
+                val isDistinctInFlightSubmission = matchingInFlight != null &&
+                    tailMessage?.submissionId != null &&
+                    tailMessage.submissionId != matchingInFlight.submissionId
+                val alreadyHasStartPrompt = (
+                    matchingInFlight != null && matchingInFlight.submissionId in existingSubIds
+                    ) || (
+                    !isDistinctInFlightSubmission &&
+                        !startPromptText.isNullOrBlank() &&
+                        tailMessage?.text?.trim() == startPromptText.trim()
                     )
+
+                val timelineWithPromotedUser = if (
+                    (!startPromptText.isNullOrBlank() || startAttachments.isNotEmpty()) &&
+                    !alreadyHasStartPrompt
+                ) {
+                    val userCandidate = TimelineItem.UserMessage(
+                        itemKey = if (matchingInFlight != null) {
+                            "user_${matchingInFlight.submissionId}"
+                        } else {
+                            "user_start_${envelope.seq ?: syntheticIdCounter.incrementAndGet()}"
+                        },
+                        text = startPromptText.orEmpty(),
+                        attachments = startAttachments,
+                        submissionId = matchingInFlight?.submissionId,
+                    )
+                    val lastItem = state.timeline.lastOrNull()
+                    if (lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming) {
+                        state.timeline.dropLast(1) + userCandidate + lastItem
+                    } else {
+                        state.timeline + userCandidate
+                    }
                 } else {
                     state.timeline
+                }
+
+                val cleanedAdmissions = when {
+                    fallbackQueued != null -> state.pendingAdmissions.drop(1)
+                    promotedAdmission == null &&
+                        !event.payload.displayText.isNullOrBlank() &&
+                        state.pendingAdmissions.isNotEmpty() -> {
+                        val displayTrimmed = event.payload.displayText!!.trim()
+                        val matchIdx = state.pendingAdmissions.indexOfFirst { it.text.trim() == displayTrimmed }
+                        if (matchIdx >= 0) {
+                            state.pendingAdmissions.filterIndexed { i, _ -> i != matchIdx }
+                        } else {
+                            state.pendingAdmissions
+                        }
+                    }
+                    else -> state.pendingAdmissions
                 }
 
                 val turnId = event.payload.turnId?.takeIf { it.isNotBlank() }
@@ -1832,6 +1959,7 @@ class ChatThreadViewModel internal constructor(
                 state.copy(
                     isRunning = true,
                     statusCaption = null,
+                    pendingAdmissions = cleanedAdmissions,
                     timeline = nextTimeline,
                 )
             }
@@ -3293,6 +3421,88 @@ class ChatThreadViewModel internal constructor(
 }
 
 // ── Pure Transcript & Turn-Segment Reducers ──────────────────────────────────────────────────────
+
+internal fun insertOrMergeAdmittedUserMessage(
+    timeline: List<TimelineItem>,
+    candidate: TimelineItem.UserMessage,
+): List<TimelineItem> {
+    fun mergeUser(existing: TimelineItem.UserMessage): TimelineItem.UserMessage = existing.copy(
+        rowId = candidate.rowId ?: existing.rowId,
+        submissionId = existing.submissionId ?: candidate.submissionId,
+        attachments = existing.attachments.ifEmpty { candidate.attachments },
+    )
+
+    if (candidate.rowId != null) {
+        val rowIdx = timeline.indexOfLast { (it as? TimelineItem.UserMessage)?.rowId == candidate.rowId }
+        if (rowIdx >= 0) {
+            return timeline.toMutableList().apply {
+                this[rowIdx] = mergeUser(this[rowIdx] as TimelineItem.UserMessage)
+            }
+        }
+    }
+
+    if (!candidate.submissionId.isNullOrBlank()) {
+        val subIdx = timeline.indexOfLast {
+            (it as? TimelineItem.UserMessage)?.submissionId == candidate.submissionId
+        }
+        if (subIdx >= 0) {
+            return timeline.toMutableList().apply {
+                this[subIdx] = mergeUser(this[subIdx] as TimelineItem.UserMessage)
+            }
+        }
+    }
+
+    val lastItem = timeline.lastOrNull()
+    val candidateTrimmed = candidate.text.trim()
+    val tailUserIdx = when {
+        lastItem is TimelineItem.UserMessage -> timeline.lastIndex
+        lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming &&
+            timeline.getOrNull(timeline.lastIndex - 1) is TimelineItem.UserMessage -> timeline.lastIndex - 1
+        else -> -1
+    }
+    if (tailUserIdx >= 0) {
+        val tailUser = timeline[tailUserIdx] as TimelineItem.UserMessage
+        if (tailUser.rowId == null && tailUser.text.trim() == candidateTrimmed) {
+            return timeline.toMutableList().apply {
+                this[tailUserIdx] = mergeUser(tailUser)
+            }
+        }
+    }
+
+    return if (lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming) {
+        timeline.dropLast(1) + candidate + lastItem
+    } else {
+        timeline + candidate
+    }
+}
+
+internal fun mergeTranscriptWithUnpersistedTail(
+    mappedItems: List<TimelineItem>,
+    currentTimeline: List<TimelineItem>,
+): List<TimelineItem> {
+    val lastItem = currentTimeline.lastOrNull() ?: return mappedItems
+    val existingRowIds = mappedItems.mapNotNull { (it as? TimelineItem.UserMessage)?.rowId }.toSet()
+    val lastMappedUser = mappedItems.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+
+    fun unpersistedUserOrNull(item: TimelineItem?): TimelineItem.UserMessage? {
+        val user = item as? TimelineItem.UserMessage ?: return null
+        if (user.rowId != null && user.rowId in existingRowIds) return null
+        val isFreshLocal = user.submissionId != null || user.rowId == null
+        if (!isFreshLocal) return null
+        val alreadyAtTranscriptTail = lastMappedUser != null &&
+            ((user.rowId != null && user.rowId == lastMappedUser.rowId) ||
+                (user.rowId == null && lastMappedUser.text.trim() == user.text.trim()))
+        return if (alreadyAtTranscriptTail) null else user
+    }
+
+    return if (lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming) {
+        val precedingUser = unpersistedUserOrNull(currentTimeline.getOrNull(currentTimeline.lastIndex - 1))
+        if (precedingUser != null) mappedItems + precedingUser + lastItem else mappedItems + lastItem
+    } else {
+        val trailingUser = unpersistedUserOrNull(lastItem)
+        if (trailingUser != null) mappedItems + trailingUser else mappedItems
+    }
+}
 
 internal fun normalizeChronologicalOrder(rows: List<StoredTranscriptRow>): List<StoredTranscriptRow> {
     if (rows.size < 2) return rows

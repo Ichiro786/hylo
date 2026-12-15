@@ -99,6 +99,7 @@ fun AgentsStudioScreen(
     onOpenBotChat: (machineId: String, profileName: String, sessionId: String, title: String, model: String) -> Unit,
     onLaunchExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
 ) {
     val haptics = rememberHyloHaptics()
     Column(
@@ -220,6 +221,7 @@ fun AgentsStudioScreen(
                 GroupRoomsStage(
                     uiState = uiState,
                     viewModel = viewModel,
+                    linkPreviewsEnabled = linkPreviewsEnabled,
                     modifier = Modifier.weight(1f),
                 )
             }

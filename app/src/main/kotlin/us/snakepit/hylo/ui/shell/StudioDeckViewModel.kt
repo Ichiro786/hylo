@@ -275,4 +275,10 @@ class StudioDeckViewModel internal constructor(
             preferencesRepository.setCalmerMotion(enabled)
         }
     }
+
+    fun setLinkPreviewsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setLinkPreviewsEnabled(enabled)
+        }
+    }
 }

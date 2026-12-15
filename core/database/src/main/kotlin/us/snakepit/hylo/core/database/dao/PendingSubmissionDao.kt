@@ -26,6 +26,19 @@ interface PendingSubmissionDao {
 
     @Query(
         "SELECT * FROM pending_submissions " +
+            "WHERE machineId = :machineId AND profileName = :profileName " +
+            "AND (sessionId = :primarySessionId OR sessionId = :secondarySessionId) " +
+            "ORDER BY createdAtEpochMs ASC",
+    )
+    fun observeForSessionIds(
+        machineId: String,
+        profileName: String,
+        primarySessionId: String,
+        secondarySessionId: String,
+    ): Flow<List<PendingSubmissionEntity>>
+
+    @Query(
+        "SELECT * FROM pending_submissions " +
             "WHERE machineId = :machineId AND status = :status " +
             "ORDER BY createdAtEpochMs ASC",
     )

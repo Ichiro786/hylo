@@ -167,6 +167,7 @@ fun StudioDeckShell(
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
     modifier: Modifier = Modifier,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
     chatsHubViewModel: ChatsHubViewModel? = null,
     chatThreadViewModel: ChatThreadViewModel? = null,
     agentsStudioViewModel: AgentsStudioViewModel? = null,
@@ -420,6 +421,7 @@ fun StudioDeckShell(
                     onReconnect = onReconnect,
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
+                    onLinkPreviewsChange = onLinkPreviewsChange,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -452,6 +454,7 @@ fun StudioDeckShell(
                 genUiLivingRegistry = compactThreadVm.genUiLivingBoardRegistry,
                 isExpandedWidth = false,
                 showBackButton = true,
+                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
                 onNavigateBack = compactThreadVm::closeActiveSession,
                 onDraftChanged = compactThreadVm::onDraftChanged,
                 onSendPrompt = compactThreadVm::sendPrompt,
@@ -580,6 +583,7 @@ fun StudioDeckShell(
                     onReconnect = onReconnect,
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
+                    onLinkPreviewsChange = onLinkPreviewsChange,
                     modifier = Modifier
                         .fillMaxSize()
                         .hyloBackdropSource(
@@ -632,6 +636,7 @@ fun StudioDeckShell(
             onPaletteSourceChange = onPaletteSourceChange,
             onAmoledDarkChange = onAmoledDarkChange,
             onCalmerMotionChange = onCalmerMotionChange,
+            onLinkPreviewsChange = onLinkPreviewsChange,
             onDismiss = onDismissAgentSwitcher,
         )
     }
@@ -643,6 +648,7 @@ fun StudioDeckShell(
             onPaletteSourceChange = onPaletteSourceChange,
             onAmoledDarkChange = onAmoledDarkChange,
             onCalmerMotionChange = onCalmerMotionChange,
+            onLinkPreviewsChange = onLinkPreviewsChange,
             onDismiss = onDismissAppearanceSheet,
         )
     }
@@ -689,6 +695,7 @@ private fun StudioMainWorkspace(
     onReconnect: () -> Unit,
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -736,6 +743,7 @@ private fun StudioMainWorkspace(
             StudioChatsHubWorkspace(
                 useWideRail = useWideRail,
                 isExpandedWindow = isExpandedWindow,
+                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
                 chatsHubState = chatsHubState,
                 chatThreadState = chatThreadState,
                 chatsHubViewModel = chatsHubViewModel,
@@ -751,6 +759,7 @@ private fun StudioMainWorkspace(
                 viewModel = agentsStudioViewModel,
                 onOpenBotChat = onOpenBotChat,
                 onLaunchExternalUrl = onLaunchExternalUrl,
+                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -772,6 +781,8 @@ private fun StudioMainWorkspace(
                 onOpenMachineSheet = onOpenMachineSheet,
                 onRequestAddMachine = onRequestAddMachine,
                 onLaunchExternalUrl = onLaunchExternalUrl,
+                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                onLinkPreviewsChange = onLinkPreviewsChange,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -795,6 +806,7 @@ private fun StudioMainWorkspace(
 private fun StudioChatsHubWorkspace(
     useWideRail: Boolean,
     isExpandedWindow: Boolean,
+    linkPreviewsEnabled: Boolean = true,
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
     chatsHubViewModel: ChatsHubViewModel?,
@@ -904,6 +916,7 @@ private fun StudioChatsHubWorkspace(
                                 genUiLivingRegistry = chatThreadViewModel.genUiLivingBoardRegistry,
                                 isExpandedWidth = true,
                                 showBackButton = false,
+                                linkPreviewsEnabled = linkPreviewsEnabled,
                                 onNavigateBack = chatThreadViewModel::closeActiveSession,
                                 onDraftChanged = chatThreadViewModel::onDraftChanged,
                                 onSendPrompt = chatThreadViewModel::sendPrompt,

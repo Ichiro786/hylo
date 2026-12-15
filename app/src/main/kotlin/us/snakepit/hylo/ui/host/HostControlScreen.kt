@@ -48,6 +48,8 @@ fun HostControlScreen(
     onRequestAddMachine: () -> Unit,
     onLaunchExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     val haptics = rememberHyloHaptics()
     Column(
@@ -196,6 +198,8 @@ fun HostControlScreen(
                 HostControlTab.CONFIG -> ConfigAndEnvPane(
                     uiState = uiState,
                     viewModel = viewModel,
+                    linkPreviewsEnabled = linkPreviewsEnabled,
+                    onLinkPreviewsChange = onLinkPreviewsChange,
                 )
 
                 HostControlTab.OPS -> OpsAndAnalyticsPane(

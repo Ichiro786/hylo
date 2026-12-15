@@ -536,6 +536,7 @@ class Wave2ChatAndCardsTest {
         submissionIdProvider: () -> String = { java.util.UUID.randomUUID().toString() },
         autoTitleInitialGraceMs: Long = ChatThreadViewModel.DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS,
         autoTitlePendingTimeoutMs: Long = ChatThreadViewModel.DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS,
+        linkPreviewFetcher: ChatLinkPreviewFetcher? = null,
     ): Triple<StudioDeckViewModel, ChatsHubViewModel, ChatThreadViewModel> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val deckVm = StudioDeckViewModel(
@@ -568,7 +569,10 @@ class Wave2ChatAndCardsTest {
 
         composeTestRule.setContent {
             val deckState by deckVm.uiState.collectAsStateWithLifecycle()
-            CompositionLocalProvider(LocalApprovalArmClock provides { approvalArmClockNowMs.get() }) {
+            CompositionLocalProvider(
+                LocalApprovalArmClock provides { approvalArmClockNowMs.get() },
+                LocalChatLinkPreviewFetcher provides (linkPreviewFetcher ?: LocalChatLinkPreviewFetcher.current),
+            ) {
             HyloExpressiveTheme(
                 darkTheme = false,
                 paletteSource = deckState.resolvedPaletteSource,
@@ -591,6 +595,7 @@ class Wave2ChatAndCardsTest {
                     onPaletteSourceChange = deckVm::setPaletteSource,
                     onAmoledDarkChange = deckVm::setAmoledDark,
                     onCalmerMotionChange = deckVm::setCalmerMotion,
+                    onLinkPreviewsChange = deckVm::setLinkPreviewsEnabled,
                     onReconnect = deckVm::reconnect,
                     onRequestReauth = {},
                     onRequestAddMachine = {},
@@ -2218,5 +2223,283 @@ class Wave2ChatAndCardsTest {
             chatThreadVm.uiState.value.sessionTitle == "Gateway Updated Header"
         }
         composeTestRule.onNodeWithText("Gateway Updated Header").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun sentUserMessage_appearsBeforeStreamingTurnWhenMessageStartArrivesFirstAndAcrossTranscriptReload() {
+        runBlocking { seedPairedMachine() }
+        val heldPromptSubmit = AtomicReference<Triple<WebSocket, String, String>?>(null)
+        val submitCount = AtomicInteger(0)
+        val promptReleased = AtomicBoolean(false)
+        val transcriptReloadCount = AtomicInteger(0)
+
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject
+            when (method) {
+                GatewayMethods.CLIENT_HELLO -> {
+                    if (promptReleased.get()) {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"capabilities_result":{"ok":true,"capabilities":[]},"skin_etag":"w2-etag","per_session_replay":[{"session_id":"sess-race-rt-1","events":[],"latest_seq":5,"replay_epoch":"ep-w2-reset","snapshot_required":true,"truncated":false}],"open_requests":[]}}""",
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                GatewayMethods.SESSION_CREATE -> {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-race-rt-1","stored_session_id":"sess-race-stored-1","messages":[],"message_count":0,"running":false,"authority_epoch":4,"replay_epoch":"ep-w2","last_sequence":1,"subscription_id":"sub-race-1","revision":1,"execution_generation":1,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"Race Reproduction","model":"anthropic/claude-opus-4-6","context_length":200000}}}""",
+                    )
+                    true
+                }
+
+                GatewayMethods.PROMPT_SUBMIT -> {
+                    val subId = params?.get("submission_id")?.jsonPrimitive?.content ?: "adm-race"
+                    submitCount.incrementAndGet()
+                    heldPromptSubmit.set(Triple(webSocket, id, subId))
+                    true
+                }
+
+                GatewayMethods.SESSION_RESUME -> {
+                    val sid = params?.get("session_id")?.jsonPrimitive?.content.orEmpty()
+                    if (sid == "sess-race-rt-1" || sid == "sess-race-stored-1") {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-race-rt-1","stored_session_id":"sess-race-stored-1","messages":[],"messages_omitted":true,"message_count":0,"running":true,"authority_epoch":5,"replay_epoch":"ep-w2","last_sequence":5,"subscription_id":"sub-race-2","revision":2,"execution_generation":2,"pending":[],"prompts":[],"info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"coder","title":"Race Reproduction","model":"anthropic/claude-opus-4-6","context_length":200000}}}""",
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                GatewayMethods.SESSION_TRANSCRIPT -> {
+                    val sid = params?.get("session_id")?.jsonPrimitive?.content.orEmpty()
+                    if (sid == "sess-race-rt-1" || sid == "sess-race-stored-1") {
+                        if (promptReleased.get()) {
+                            transcriptReloadCount.incrementAndGet()
+                        }
+                        // Gateway has not persisted the brand-new turn to transcript yet
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-race-rt-1","reset":false,"rows":[]}}""",
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                else -> false
+            }
+        }
+
+        val subIdCounter = AtomicInteger(0)
+        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat(
+            submissionIdProvider = { "sub-race-00${subIdCounter.incrementAndGet()}" },
+        )
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session sess-race-rt-1 open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-race-rt-1"
+        }
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_COMPOSER_INPUT)
+            .performTextInput("Explain why user message vanished")
+        composeTestRule
+            .onNodeWithContentDescription("Send message")
+            .performClick()
+
+        awaitCondition("prompt.submit frame arrived at server while response is held") {
+            heldPromptSubmit.get() != null
+        }
+
+        // Server streams message.start (no display_text) + delta BEFORE prompt.submit resolves
+        val serverWs = trackedServerSockets.last()
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-race-rt-1","seq":2,"replay_epoch":"ep-w2","authority_epoch":4,"execution_generation":2,"payload":{"turn_id":"turn-race-1"}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"sess-race-rt-1","seq":3,"replay_epoch":"ep-w2","payload":{"turn_id":"turn-race-1","segment":0,"offset":0,"text":"Here is the answer."}}}""",
+        )
+
+        awaitCondition("user message rendered immediately above streaming assistant turn") {
+            val timeline = chatThreadVm.uiState.value.timeline
+            val userIdx = timeline.indexOfFirst {
+                it is TimelineItem.UserMessage && it.text == "Explain why user message vanished"
+            }
+            val turnIdx = timeline.indexOfFirst {
+                it is TimelineItem.AssistantTurn && it.turnId == "turn-race-1"
+            }
+            userIdx >= 0 && turnIdx > userIdx
+        }
+        composeTestRule.onNodeWithText("Explain why user message vanished").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Here is the answer.").assertIsDisplayed()
+
+        // Resolve held prompt.submit using stored_session_id alias -> updates metadata without duplicating
+        val (submitWs, rpcId, subId) = heldPromptSubmit.get()!!
+        promptReleased.set(true)
+        submitWs.send(
+            """{"jsonrpc":"2.0","id":"$rpcId","result":{"admission_id":"adm-$subId","status":"started","authority_epoch":4,"execution_generation":2,"user_row_id":77,"session_id":"sess-race-stored-1"}}""",
+        )
+
+        awaitCondition("admitted prompt metadata merged without duplicate") {
+            val timeline = chatThreadVm.uiState.value.timeline
+            val userMsgs = timeline.filterIsInstance<TimelineItem.UserMessage>()
+            chatThreadVm.uiState.value.pendingOutbox.isEmpty() &&
+                userMsgs.size == 1 &&
+                userMsgs.single().rowId == 77L
+        }
+        val postAdmitTimeline = chatThreadVm.uiState.value.timeline
+        assertTrue(
+            postAdmitTimeline.indexOfFirst { it is TimelineItem.UserMessage } <
+                postAdmitTimeline.indexOfFirst { it is TimelineItem.AssistantTurn },
+        )
+
+        // Force disconnect + reconnect -> gateway snapshot/transcript still omits fresh turn; user message must remain!
+        sessionEngine.disconnect()
+        awaitCondition("disconnected before snapshot reload") {
+            sessionEngine.connectionState.value is ConnectionStatus.Disconnected
+        }
+        sessionEngine.connect("machine-w2", force = true)
+
+        awaitCondition("reconnected and snapshot/transcript reloaded") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                transcriptReloadCount.get() >= 1
+        }
+        composeTestRule.waitForIdle()
+
+        val afterReloadTimeline = chatThreadVm.uiState.value.timeline
+        val userIdxAfterReload = afterReloadTimeline.indexOfFirst {
+            it is TimelineItem.UserMessage && it.text == "Explain why user message vanished"
+        }
+        val turnIdxAfterReload = afterReloadTimeline.indexOfFirst {
+            it is TimelineItem.AssistantTurn
+        }
+        assertEquals(1, afterReloadTimeline.count { it is TimelineItem.UserMessage })
+        assertTrue(userIdxAfterReload >= 0 && turnIdxAfterReload > userIdxAfterReload)
+        composeTestRule.onNodeWithText("Explain why user message vanished").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Here is the answer.").assertIsDisplayed()
+
+        // Complete turn 1 and send the exact same text again -> must append a distinct second UserMessage
+        val reconnectedWs = trackedServerSockets.last()
+        reconnectedWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-race-rt-1","seq":6,"replay_epoch":"ep-w2","payload":{"turn_id":"turn-race-1","text":"Here is the answer.","status":"complete"}}}""",
+        )
+        awaitCondition("turn 1 settled before repeat prompt") {
+            !chatThreadVm.uiState.value.isRunning
+        }
+
+        composeTestRule
+            .onNodeWithTag(ChatTestTags.CHAT_COMPOSER_INPUT)
+            .performTextInput("Explain why user message vanished")
+        composeTestRule
+            .onNodeWithContentDescription("Send message")
+            .performClick()
+
+        awaitCondition("second prompt.submit arrived while held") {
+            submitCount.get() == 2 && heldPromptSubmit.get()?.third == "sub-race-002"
+        }
+
+        reconnectedWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-race-rt-1","seq":7,"replay_epoch":"ep-w2","authority_epoch":5,"execution_generation":3,"payload":{"turn_id":"turn-race-2"}}}""",
+        )
+        awaitCondition("repeated identical user prompt rendered for turn 2") {
+            chatThreadVm.uiState.value.timeline.count {
+                it is TimelineItem.UserMessage && it.text == "Explain why user message vanished"
+            } == 2
+        }
+
+        val (submitWs2, rpcId2, subId2) = heldPromptSubmit.get()!!
+        submitWs2.send(
+            """{"jsonrpc":"2.0","id":"$rpcId2","result":{"admission_id":"adm-$subId2","status":"started","authority_epoch":5,"execution_generation":3,"user_row_id":78,"session_id":"sess-race-rt-1"}}""",
+        )
+        awaitCondition("second prompt admitted without extra duplicate") {
+            chatThreadVm.uiState.value.pendingOutbox.isEmpty() &&
+                chatThreadVm.uiState.value.timeline.count {
+                    it is TimelineItem.UserMessage && it.text == "Explain why user message vanished"
+                } == 2
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun linkPreviews_toggleInSettingsControlsChatPreviewCardVisibility() {
+        runBlocking { seedPairedMachine() }
+        val fetchCount = AtomicInteger(0)
+        val fakeFetcher = object : ChatLinkPreviewFetcher {
+            override suspend fun fetchPreview(url: String): LinkPreviewMetadata? {
+                fetchCount.incrementAndGet()
+                return if (url == "https://kotlinlang.org/docs/compose.html") {
+                    LinkPreviewMetadata(
+                        url = url,
+                        domain = "kotlinlang.org",
+                        title = "Jetpack Compose Docs",
+                        description = "Modern declarative UI toolkit for Android.",
+                        siteName = "Kotlin",
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+
+        val (deckVm, _, chatThreadVm) = mountStudioDeckWithWave2Chat(
+            linkPreviewFetcher = fakeFetcher,
+        )
+
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("session sess-new-gui-1 open") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        val serverWs = trackedServerSockets.last()
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-new-gui-1","seq":2,"replay_epoch":"ep-w2","authority_epoch":4,"execution_generation":2,"payload":{"turn_id":"turn-link-1"}}}""",
+        )
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-new-gui-1","seq":3,"replay_epoch":"ep-w2","payload":{"turn_id":"turn-link-1","text":"Read https://kotlinlang.org/docs/compose.html for details.","status":"complete"}}}""",
+        )
+
+        awaitCondition("link preview card rendered") {
+            composeTestRule.onAllNodesWithText("Jetpack Compose Docs").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(fetchCount.get() >= 1)
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_LINK_PREVIEW_PREFIX}0").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Jetpack Compose Docs").assertIsDisplayed()
+
+        // Toggle link previews OFF via AppearanceSheet
+        composeTestRule.runOnIdle { deckVm.openAppearanceSheet() }
+        awaitCondition("link preview toggle visible in appearance sheet") {
+            runCatching {
+                composeTestRule.onNodeWithTag(StudioDeckTestTags.LINK_PREVIEWS_SWITCH).fetchSemanticsNode()
+                true
+            }.getOrDefault(false)
+        }
+        composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.LINK_PREVIEWS_SWITCH)
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        awaitCondition("linkPreviewsEnabled persisted as false") {
+            !deckVm.uiState.value.preferences.linkPreviewsEnabled
+        }
+        composeTestRule.runOnIdle { deckVm.dismissAppearanceSheet() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_LINK_PREVIEW_PREFIX}0").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Jetpack Compose Docs").assertDoesNotExist()
     }
 }

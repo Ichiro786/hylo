@@ -2,6 +2,7 @@
 
 package us.snakepit.hylo.ui.agents
 
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,15 +11,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -80,6 +85,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.ui.chat.ChatLinkPreviewStrip
 import us.snakepit.hylo.ui.chat.MarkdownContent
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -107,6 +113,7 @@ fun GroupRoomsStage(
     uiState: AgentsStudioUiState,
     viewModel: AgentsStudioViewModel,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
 ) {
     val activeRoom = uiState.activeRoom
     if (activeRoom != null) {
@@ -114,6 +121,7 @@ fun GroupRoomsStage(
             room = activeRoom,
             uiState = uiState,
             viewModel = viewModel,
+            linkPreviewsEnabled = linkPreviewsEnabled,
             modifier = modifier,
         )
     } else {
@@ -296,6 +304,7 @@ private fun ActiveGroupRoomConversation(
     room: RoomDescriptor,
     uiState: AgentsStudioUiState,
     viewModel: AgentsStudioViewModel,
+    linkPreviewsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -419,15 +428,37 @@ private fun ActiveGroupRoomConversation(
         val roomBackdropState = rememberHyloBackdropState()
         val density = LocalDensity.current
         var roomComposerHeightPx by remember { mutableIntStateOf(0) }
-        val roomBottomPadding = if (roomComposerHeightPx > 0) {
+        val roomBottomInsetDp = with(density) {
+            WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density).toDp()
+        }
+        val roomDockSpaceDp = if (roomComposerHeightPx > 0) {
             with(density) { roomComposerHeightPx.toDp() + 16.dp }
         } else {
             112.dp
         }
+        val roomBottomPadding = roomBottomInsetDp + roomDockSpaceDp
         LaunchedEffect(roomListState, roomBackdropState) {
             snapshotFlow {
                 roomListState.firstVisibleItemIndex to roomListState.firstVisibleItemScrollOffset
             }.collect {
+                roomBackdropState.invalidate()
+            }
+        }
+        LaunchedEffect(roomListState, roomBackdropState) {
+            var previousAfterPadding = 0
+            snapshotFlow { roomListState.layoutInfo.afterContentPadding }.collect { currentAfterPadding ->
+                val delta = currentAfterPadding - previousAfterPadding
+                val hadPriorLayout = previousAfterPadding > 0
+                previousAfterPadding = currentAfterPadding
+                if (hadPriorLayout && delta > 0) {
+                    val layoutInfo = roomListState.layoutInfo
+                    val totalItems = layoutInfo.totalItemsCount
+                    val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    val nearBottom = totalItems > 0 && lastVisibleIndex >= (totalItems - 2).coerceAtLeast(0)
+                    if (nearBottom) {
+                        roomListState.scrollBy(delta.toFloat())
+                    }
+                }
                 roomBackdropState.invalidate()
             }
         }
@@ -459,6 +490,7 @@ private fun ActiveGroupRoomConversation(
                 ) { evt ->
                     RoomEventCard(
                         event = evt,
+                        linkPreviewsEnabled = linkPreviewsEnabled,
                         onContinueDiscussion = { discussionId ->
                             viewModel.continueRoomDiscussion(discussionId)
                         },
@@ -471,10 +503,9 @@ private fun ActiveGroupRoomConversation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .onSizeChanged { roomComposerHeightPx = it.height }
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .onSizeChanged { roomComposerHeightPx = it.height },
             ) {
                 HyloFloatingComposerBar(backdropState = roomBackdropState) {
                     OutlinedTextField(
@@ -569,12 +600,17 @@ private fun ActiveGroupRoomConversation(
 @Composable
 private fun RoomEventCard(
     event: RoomEvent,
+    linkPreviewsEnabled: Boolean,
     onContinueDiscussion: (String) -> Unit,
 ) {
     val text = (event.payload["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
     when (event.kind) {
         "message.user" -> {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Surface(
                     shape = HyloShapeTokens.LargeIncreased,
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -588,6 +624,11 @@ private fun RoomEventCard(
                         )
                     }
                 }
+                ChatLinkPreviewStrip(
+                    text = text,
+                    enabled = linkPreviewsEnabled,
+                    modifier = Modifier.widthIn(max = 320.dp),
+                )
             }
         }
 
@@ -628,6 +669,10 @@ private fun RoomEventCard(
                             keyPrefix = "room_${event.eventId}_${event.seq}",
                         )
                     }
+                    ChatLinkPreviewStrip(
+                        text = text,
+                        enabled = linkPreviewsEnabled,
+                    )
                 }
             }
         }

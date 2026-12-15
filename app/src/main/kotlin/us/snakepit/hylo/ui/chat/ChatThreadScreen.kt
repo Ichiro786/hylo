@@ -21,6 +21,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,18 +32,21 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -245,6 +250,7 @@ fun ChatThreadScreen(
     onRespondSecret: (String, ValueResult) -> Unit,
     onRejectSecret: (String) -> Unit,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
     connectionBannerContent: (@Composable () -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
@@ -273,6 +279,24 @@ fun ChatThreadScreen(
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }.collect {
+            chatBackdropState.invalidate()
+        }
+    }
+    LaunchedEffect(listState, chatBackdropState) {
+        var previousAfterPadding = 0
+        snapshotFlow { listState.layoutInfo.afterContentPadding }.collect { currentAfterPadding ->
+            val delta = currentAfterPadding - previousAfterPadding
+            val hadPriorLayout = previousAfterPadding > 0
+            previousAfterPadding = currentAfterPadding
+            if (hadPriorLayout && delta > 0) {
+                val layoutInfo = listState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                val nearBottom = totalItems > 0 && lastVisibleIndex >= (totalItems - 2).coerceAtLeast(0)
+                if (nearBottom) {
+                    listState.scrollBy(delta.toFloat())
+                }
+            }
             chatBackdropState.invalidate()
         }
     }
@@ -337,20 +361,85 @@ fun ChatThreadScreen(
     val totalTimelineCount = headerOffset + uiState.timeline.size + uiState.pendingOutbox.size
     val tailItemKey = uiState.pendingOutbox.lastOrNull()?.let { "outbox_${it.submissionId}" }
         ?: uiState.timeline.lastOrNull()?.itemKey
+
+    suspend fun scrollToTimelineBottom(animated: Boolean) {
+        if (totalTimelineCount <= 0) return
+        val lastIdx = totalTimelineCount - 1
+        if (animated) {
+            listState.animateScrollToItem(lastIdx)
+        } else {
+            listState.scrollToItem(lastIdx)
+        }
+        val layoutInfo = listState.layoutInfo
+        val lastInfo = layoutInfo.visibleItemsInfo.lastOrNull()
+        if (lastInfo != null && lastInfo.index == lastIdx) {
+            val visibleBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+            val overflow = (lastInfo.offset + lastInfo.size) - visibleBottom
+            if (overflow > 1) {
+                listState.scrollBy(overflow.toFloat())
+            }
+        }
+    }
+
     LaunchedEffect(uiState.activeSessionId, tailItemKey) {
         if (totalTimelineCount > 0 && tailItemKey != null && !uiState.isLoadingOlderTranscript) {
-            listState.animateScrollToItem((totalTimelineCount - 1).coerceAtLeast(0))
+            scrollToTimelineBottom(animated = true)
+        }
+    }
+
+    LaunchedEffect(uiState.isRunning, listState) {
+        if (!uiState.isRunning) return@LaunchedEffect
+        var wasPinnedToBottom = !listState.canScrollForward
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastInfo = layoutInfo.visibleItemsInfo.lastOrNull()
+            val totalCount = layoutInfo.totalItemsCount
+            val lastBottom = if (lastInfo != null && totalCount > 0 && lastInfo.index == totalCount - 1) {
+                lastInfo.offset + lastInfo.size
+            } else {
+                null
+            }
+            val visibleBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+            Triple(
+                listState.isScrollInProgress to listState.canScrollForward,
+                totalCount to lastBottom,
+                visibleBottom,
+            )
+        }.collect { (scrollState, countAndBottom, visibleBottom) ->
+            val (inProgress, canScrollFwd) = scrollState
+            val (totalCount, lastBottom) = countAndBottom
+            if (inProgress && canScrollFwd) {
+                wasPinnedToBottom = false
+            } else if (!canScrollFwd) {
+                wasPinnedToBottom = true
+            }
+            if (!inProgress && wasPinnedToBottom && totalCount > 0) {
+                if (lastBottom != null) {
+                    val overflow = lastBottom - visibleBottom
+                    if (overflow > 1) {
+                        listState.scrollBy(overflow.toFloat())
+                    }
+                } else {
+                    scrollToTimelineBottom(animated = false)
+                }
+            }
         }
     }
 
     val horizontalGutter: Dp = if (isExpandedWidth) 24.dp else 16.dp
-    val dynamicBottomPadding: Dp = with(density) {
+    val bottomSystemInsetPx = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
+    val bottomSystemInsetDp = with(density) { bottomSystemInsetPx.toDp() }
+    LaunchedEffect(bottomSystemInsetPx, dockHeightPx, chatBackdropState) {
+        chatBackdropState.invalidate()
+    }
+    val dockSpaceDp: Dp = with(density) {
         if (dockHeightPx > 0) {
-            maxOf(140.dp, dockHeightPx.toDp() + 20.dp)
+            maxOf(108.dp, dockHeightPx.toDp() + 24.dp)
         } else {
-            168.dp
+            144.dp
         }
     }
+    val dynamicBottomPadding: Dp = bottomSystemInsetDp + dockSpaceDp
     val lastAssistantTurnKey = remember(uiState.timeline) {
         uiState.timeline.lastOrNull { it is TimelineItem.AssistantTurn }?.itemKey
     }
@@ -455,6 +544,7 @@ fun ChatThreadScreen(
                                                 item = item,
                                                 isExpandedWidth = isExpandedWidth,
                                                 canRewind = !uiState.isRunning && item.rowId != null,
+                                                linkPreviewsEnabled = linkPreviewsEnabled,
                                                 onCopy = {
                                                     clipboard.setText(AnnotatedString(item.text))
                                                 },
@@ -474,6 +564,7 @@ fun ChatThreadScreen(
                                                 canRegenerate = !uiState.isRunning &&
                                                     hasRegeneratableUserRow &&
                                                     item.itemKey == lastAssistantTurnKey,
+                                                linkPreviewsEnabled = linkPreviewsEnabled,
                                                 onCopyTurn = { text ->
                                                     clipboard.setText(AnnotatedString(text))
                                                 },
@@ -581,8 +672,7 @@ fun ChatThreadScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .imePadding()
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                         .padding(end = 16.dp, bottom = jumpBottomOffset)
                         .defaultMinSize(
                             minWidth = HyloMotion.MinimumTouchTarget,
@@ -605,7 +695,7 @@ fun ChatThreadScreen(
                         .clip(CircleShape)
                         .clickable(role = Role.Button) {
                             coroutineScope.launch {
-                                listState.animateScrollToItem((totalTimelineCount - 1).coerceAtLeast(0))
+                                scrollToTimelineBottom(animated = true)
                             }
                         }
                         .testTag(ChatTestTags.CHAT_JUMP_TO_BOTTOM_BUTTON),
@@ -635,8 +725,7 @@ fun ChatThreadScreen(
                             ),
                         ),
                     )
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 12.dp)
                     .onSizeChanged { dockHeightPx = it.height },
@@ -1206,6 +1295,7 @@ private fun UserPromptCapsule(
     item: TimelineItem.UserMessage,
     isExpandedWidth: Boolean,
     canRewind: Boolean = false,
+    linkPreviewsEnabled: Boolean = true,
     onCopy: () -> Unit = {},
     onEditAndRewind: (Long) -> Unit = {},
 ) {
@@ -1270,6 +1360,12 @@ private fun UserPromptCapsule(
                 )
             }
         }
+
+        ChatLinkPreviewStrip(
+            text = item.text,
+            enabled = linkPreviewsEnabled,
+            modifier = Modifier.widthIn(max = maxCapsuleWidth),
+        )
 
         if (item.text.isNotBlank()) {
             Row(
@@ -1370,6 +1466,7 @@ private fun AssistantTurnBlock(
     genUiRepository: GenUiBoardRepository,
     genUiLivingRegistry: GenUiLivingBoardRegistry,
     canRegenerate: Boolean = false,
+    linkPreviewsEnabled: Boolean = true,
     onCopyTurn: (String) -> Unit = {},
     onRegenerate: () -> Unit = {},
     onSendGenUiPrompt: (String) -> Unit,
@@ -1500,6 +1597,12 @@ private fun AssistantTurnBlock(
             turn.parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
                 .joinToString("\n\n") { it.rawText.trim() }
                 .trim()
+        }
+        if (!turn.isTurnStreaming && copyableText.isNotEmpty()) {
+            ChatLinkPreviewStrip(
+                text = copyableText,
+                enabled = linkPreviewsEnabled,
+            )
         }
         if (!turn.isTurnStreaming && copyableText.isNotEmpty()) {
             Row(
@@ -2067,16 +2170,23 @@ private fun FloatingComposerDock(
     }
 
     val dockHaptics = rememberHyloHaptics()
-    val hasDraftContent = uiState.draftText.isNotBlank() || uiState.readyAttachments.isNotEmpty()
+    val currentDraftText = composerFieldState.text.toString()
+    val hasDraftContent = currentDraftText.isNotBlank() || uiState.readyAttachments.isNotEmpty()
     val splitMode = when {
         !uiState.isRunning -> HyloSplitSendMode.SEND
-        uiState.draftText.isBlank() -> HyloSplitSendMode.STOP
+        currentDraftText.isBlank() -> HyloSplitSendMode.STOP
         else -> HyloSplitSendMode.STEER
     }
     val leadEnabled = when (splitMode) {
         HyloSplitSendMode.SEND -> hasDraftContent && !uiState.hasUploadingAttachment
         HyloSplitSendMode.STOP -> true
-        HyloSplitSendMode.STEER -> uiState.draftText.isNotBlank() && !uiState.hasUploadingAttachment
+        HyloSplitSendMode.STEER -> currentDraftText.isNotBlank() && !uiState.hasUploadingAttachment
+    }
+    val syncDraftBeforeDispatch: () -> Unit = {
+        val latest = composerFieldState.text.toString()
+        if (latest != uiState.draftText) {
+            onDraftChanged(latest)
+        }
     }
 
     HyloFloatingComposerBar(
@@ -2199,8 +2309,14 @@ private fun FloatingComposerDock(
             expanded = splitMenuExpanded,
             onLeadClick = {
                 when (splitMode) {
-                    HyloSplitSendMode.SEND -> onSendPrompt(false)
-                    HyloSplitSendMode.STEER -> onSteerTurn()
+                    HyloSplitSendMode.SEND -> {
+                        syncDraftBeforeDispatch()
+                        onSendPrompt(false)
+                    }
+                    HyloSplitSendMode.STEER -> {
+                        syncDraftBeforeDispatch()
+                        onSteerTurn()
+                    }
                     HyloSplitSendMode.STOP -> onStopTurn()
                 }
             },
@@ -2214,6 +2330,7 @@ private fun FloatingComposerDock(
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_QUEUE),
                 onClick = {
                     splitMenuExpanded = false
+                    syncDraftBeforeDispatch()
                     onSendPrompt(true)
                 },
             )
@@ -2221,10 +2338,11 @@ private fun FloatingComposerDock(
             HyloSegmentedMenuItem(
                 text = "Steer mid-turn",
                 icon = Icons.Rounded.Bolt,
-                enabled = uiState.isRunning && uiState.draftText.isNotBlank(),
+                enabled = uiState.isRunning && currentDraftText.isNotBlank(),
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_STEER),
                 onClick = {
                     splitMenuExpanded = false
+                    syncDraftBeforeDispatch()
                     onSteerTurn()
                 },
             )

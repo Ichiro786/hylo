@@ -30,6 +30,7 @@ data class UserPreferences(
     val paletteSource: PaletteSourceMode = PaletteSourceMode.AGENT_SEED,
     val amoledDark: Boolean = false,
     val calmerMotion: Boolean = false,
+    val linkPreviewsEnabled: Boolean = true,
 )
 
 @Singleton
@@ -53,12 +54,14 @@ class HyloPreferencesRepository @Inject constructor(
                 ?: PaletteSourceMode.AGENT_SEED
             val amoledDark = prefs[KEY_AMOLED_DARK] ?: false
             val calmerMotion = prefs[KEY_CALMER_MOTION] ?: false
+            val linkPreviewsEnabled = prefs[KEY_LINK_PREVIEWS_ENABLED] ?: true
 
             UserPreferences(
                 themeMode = themeMode,
                 paletteSource = paletteSource,
                 amoledDark = amoledDark,
                 calmerMotion = calmerMotion,
+                linkPreviewsEnabled = linkPreviewsEnabled,
             )
         }
 
@@ -86,10 +89,17 @@ class HyloPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setLinkPreviewsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LINK_PREVIEWS_ENABLED] = enabled
+        }
+    }
+
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_PALETTE_SOURCE = stringPreferencesKey("palette_source")
         private val KEY_AMOLED_DARK = booleanPreferencesKey("amoled_dark")
         private val KEY_CALMER_MOTION = booleanPreferencesKey("calmer_motion")
+        private val KEY_LINK_PREVIEWS_ENABLED = booleanPreferencesKey("link_previews_enabled")
     }
 }
