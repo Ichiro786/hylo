@@ -2,10 +2,6 @@
 
 package us.snakepit.hylo.ui.host
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,11 +29,8 @@ import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -56,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
@@ -68,15 +60,12 @@ import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
-import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
-import us.snakepit.hylo.system.widget.HyloWidgetUpdater
 import java.util.Locale
 
 @Composable
 internal fun OpsAndAnalyticsPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
-    onOpenAppearanceSheet: () -> Unit,
     onOpenMachineSheet: () -> Unit,
     onRequestAddMachine: () -> Unit,
     modifier: Modifier = Modifier,
@@ -112,7 +101,6 @@ internal fun OpsAndAnalyticsPane(
             OpsSubMode.MAINTENANCE -> MaintenanceAndControlsSubPane(
                 uiState = uiState,
                 viewModel = viewModel,
-                onOpenAppearanceSheet = onOpenAppearanceSheet,
                 onOpenMachineSheet = onOpenMachineSheet,
                 onRequestAddMachine = onRequestAddMachine,
             )
@@ -386,7 +374,6 @@ private fun LiveLogsSubPane(
 private fun MaintenanceAndControlsSubPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
-    onOpenAppearanceSheet: () -> Unit,
     onOpenMachineSheet: () -> Unit,
     onRequestAddMachine: () -> Unit,
 ) {
@@ -576,80 +563,7 @@ private fun MaintenanceAndControlsSubPane(
             }
         }
 
-        // Android 16 System Integration (Live Updates, Approval Alerts & Home Widgets)
-        item(key = "ops_android16_system") {
-            val context = LocalContext.current
-            var notificationsGranted by remember {
-                mutableStateOf(HyloLiveUpdateManager.canPostNotifications(context))
-            }
-            val notifPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission(),
-            ) { granted ->
-                notificationsGranted = granted
-            }
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Android 16 System", style = MaterialTheme.typography.titleMediumEmphasized)
-                    Text(
-                        text = if (notificationsGranted) {
-                            "Notifications enabled for Live Updates and background approval alerts."
-                        } else {
-                            "Enable notifications for Android 16 Live Updates and background approval alerts."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            FilledTonalButton(
-                                onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Enable Notifications")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        HyloLiveUpdateManager.buildPromotedNotificationsSettingsIntent(context),
-                                    )
-                                }
-                            },
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Live Updates Settings")
-                        }
-                        OutlinedButton(
-                            onClick = { HyloWidgetUpdater.requestPinQuickWidget(context) },
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Pin Home Widget")
-                        }
-                    }
-                }
-            }
-        }
-
-        // App Appearance & Paired Hosts shortcuts (preserves Wave 1 Host controls)
+        // Paired Hosts shortcuts (preserves Wave 1 Host controls)
         item(key = "ops_host_shortcuts") {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -661,19 +575,11 @@ private fun MaintenanceAndControlsSubPane(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("App & Paired Hosts", style = MaterialTheme.typography.titleMediumEmphasized)
+                    Text("Paired Hosts", style = MaterialTheme.typography.titleMediumEmphasized)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = onOpenAppearanceSheet,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Appearance")
-                        }
                         OutlinedButton(
                             onClick = onOpenMachineSheet,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

@@ -5,13 +5,17 @@ import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -400,6 +404,8 @@ class Wave4HostControlPlaneTest {
         composeTestRule.waitForIdle()
 
         assertEquals(null, viewModel.uiState.value.selectedConfigCategory)
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_MENU_LIST)
+            .performScrollToNode(hasTestTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent"))
         composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent").assertIsDisplayed()
         composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").assertDoesNotExist()
 
@@ -420,11 +426,93 @@ class Wave4HostControlPlaneTest {
         // Back button returns to categories menu; search finds field directly across categories
         composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_MENU_LIST)
+            .performScrollToNode(hasTestTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent"))
         composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_CATEGORY_ROW_PREFIX}agent").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextInput("max turns")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${HostControlTestTags.CONFIG_FIELD_ROW_PREFIX}agent.max_turns").assertIsDisplayed()
+    }
+
+    @Test
+    fun hostScreen_removesTopRefreshAndMovesAppSettingsToConfigSettings() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+        var appearanceOpenedCount = 0
+        var linkPreviewsEnabled by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = { appearanceOpenedCount += 1 },
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                    linkPreviewsEnabled = linkPreviewsEnabled,
+                    onLinkPreviewsChange = { linkPreviewsEnabled = it },
+                )
+            }
+        }
+
+        // Top-right Host refresh icon button removed
+        composeTestRule.onNodeWithTag(HostControlTestTags.REFRESH_BUTTON).assertDoesNotExist()
+
+        // Config > Settings now hosts APP SETTINGS (Appearance, Android 16 System, Link previews)
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.CONFIG.name}").performClick()
+        waitUntil { viewModel.uiState.value.configSchemaFields.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("APP SETTINGS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_APPEARANCE_ROW).performClick()
+        assertEquals(1, appearanceOpenedCount)
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_LINK_PREVIEWS_SWITCH).performClick()
+        assertFalse(linkPreviewsEnabled)
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Android 16 System").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_LIVE_UPDATES_ROW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_PIN_WIDGET_ROW).assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_APPEARANCE_ROW).assertIsDisplayed()
+
+        // Searching filters App Settings and clears query when drilling into Android 16 System
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextInput("appearance")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_APPEARANCE_ROW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_SEARCH_INPUT).performTextReplacement("widget")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_PIN_WIDGET_ROW).assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
+        composeTestRule.waitForIdle()
+
+        // Ops > Ops & Update no longer shows Android 16 System or Appearance
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.OPS.name}").performClick()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${OpsSubMode.MAINTENANCE.name}").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Android 16 System").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Live Updates Settings").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Pin Home Widget").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Appearance").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Paired Hosts").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Host Diagnostics").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Add Host").assertIsDisplayed()
     }
 
     private fun createHostDispatcher(): Dispatcher = object : Dispatcher() {

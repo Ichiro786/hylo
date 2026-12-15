@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -53,42 +52,23 @@ fun HostControlScreen(
     linkPreviewsEnabled: Boolean = true,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
-    val haptics = rememberHyloHaptics()
     Column(
         modifier = modifier
             .fillMaxSize()
             .testTag(HostControlTestTags.ROOT),
     ) {
         // 4-tab Host Control Plane segmented strip
-        Row(
+        HyloConnectedButtonGroup(
+            items = HostControlTab.entries,
+            selectedItem = uiState.selectedTab,
+            onSelect = viewModel::selectTab,
+            labelProvider = { it.label },
+            itemTestTag = { "${HostControlTestTags.TAB_PREFIX}${it.name}" },
+            accessibilityRole = Role.Tab,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HyloConnectedButtonGroup(
-                items = HostControlTab.entries,
-                selectedItem = uiState.selectedTab,
-                onSelect = viewModel::selectTab,
-                labelProvider = { it.label },
-                itemTestTag = { "${HostControlTestTags.TAB_PREFIX}${it.name}" },
-                accessibilityRole = Role.Tab,
-                modifier = Modifier.weight(1f),
-            )
-
-            IconButton(
-                onClick = viewModel::refreshCurrentSection,
-                modifier = Modifier
-                    .defaultMinSize(
-                        minWidth = HyloMotion.MinimumTouchTarget,
-                        minHeight = HyloMotion.MinimumTouchTarget,
-                    )
-                    .testTag(HostControlTestTags.REFRESH_BUTTON),
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh host control plane")
-            }
-        }
+        )
 
         // Inline banner / error surface
         val feedback = uiState.errorMessage ?: uiState.bannerMessage
@@ -159,6 +139,7 @@ fun HostControlScreen(
                 HostControlTab.CONFIG -> ConfigAndEnvPane(
                     uiState = uiState,
                     viewModel = viewModel,
+                    onOpenAppearanceSheet = onOpenAppearanceSheet,
                     linkPreviewsEnabled = linkPreviewsEnabled,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                 )
@@ -166,7 +147,6 @@ fun HostControlScreen(
                 HostControlTab.OPS -> OpsAndAnalyticsPane(
                     uiState = uiState,
                     viewModel = viewModel,
-                    onOpenAppearanceSheet = onOpenAppearanceSheet,
                     onOpenMachineSheet = onOpenMachineSheet,
                     onRequestAddMachine = onRequestAddMachine,
                 )
