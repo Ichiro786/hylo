@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.onboarding.OnboardingScreen
@@ -167,6 +168,7 @@ fun HyloAppRoot(
             else -> {
                 val chatsHubViewModel: ChatsHubViewModel = hiltViewModel()
                 val chatThreadViewModel: ChatThreadViewModel = hiltViewModel()
+                val agentsStudioViewModel: AgentsStudioViewModel = hiltViewModel()
                 StudioDeckShell(
                     uiState = deckState,
                     onSelectDestination = studioDeckViewModel::selectDestination,
@@ -187,6 +189,7 @@ fun HyloAppRoot(
                     onRequestAddMachine = studioDeckViewModel::requestAddMachine,
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
+                    agentsStudioViewModel = agentsStudioViewModel,
                 )
             }
         }

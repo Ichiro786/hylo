@@ -660,6 +660,57 @@ data class ModelOptionsParams(
 )
 
 @Serializable
+data class ProviderUsageWindow(
+    val label: String = "",
+    @SerialName("used_percent") val usedPercent: Double = 0.0,
+    @SerialName("resets_at") val resetsAt: String? = null,
+    val scope: String = "account",
+)
+
+@Serializable
+data class ProviderUsageAccount(
+    val id: String = "",
+    val label: String = "",
+    val windows: List<ProviderUsageWindow> = emptyList(),
+    val state: String = "unknown",
+    @SerialName("resets_at") val resetsAt: String? = null,
+)
+
+@Serializable
+data class ProviderUsageSummary(
+    val windows: List<ProviderUsageWindow> = emptyList(),
+    val accounts: List<ProviderUsageAccount>? = null,
+)
+
+@Serializable
+data class ProviderPlanGauge(
+    val label: String = "",
+    @SerialName("left_fraction") val leftFraction: Double = 0.0,
+    val style: String = "",
+    @SerialName("resets_at_ms") val resetsAtMs: Long? = null,
+    val scope: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class ProviderPlanUsage(
+    val kind: String = "",
+    val plan: String? = null,
+    val gauges: List<ProviderPlanGauge> = emptyList(),
+    @SerialName("subscription_model_ids") val subscriptionModelIds: List<String> = emptyList(),
+    @SerialName("featured_model_ids") val featuredModelIds: List<String> = emptyList(),
+    @SerialName("paused_reason") val pausedReason: String? = null,
+    @SerialName("credits_pay") val creditsPay: Boolean? = null,
+)
+
+@Serializable
+data class ProviderRateLimit(
+    val scope: String = "account",
+    @SerialName("resets_at") val resetsAt: String? = null,
+    val models: Map<String, String>? = null,
+)
+
+@Serializable
 data class ModelOptionProvider(
     val slug: String = "",
     val name: String = "",
@@ -667,8 +718,13 @@ data class ModelOptionProvider(
     @SerialName("total_models") val totalModels: Int? = null,
     @SerialName("is_current") val isCurrent: Boolean? = null,
     val authenticated: Boolean? = null,
+    @SerialName("auth_type") val authType: String? = null,
+    @SerialName("key_env") val keyEnv: String? = null,
     @SerialName("featured_models") val featuredModels: List<String>? = null,
     val warning: String? = null,
+    val usage: ProviderUsageSummary? = null,
+    @SerialName("plan_usage") val planUsage: ProviderPlanUsage? = null,
+    val limit: ProviderRateLimit? = null,
 )
 
 @Serializable

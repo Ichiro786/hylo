@@ -64,6 +64,49 @@ object GatewayMethods {
 
     const val MODEL_OPTIONS: String = "model.options"
     const val CONFIG_SET: String = "config.set"
+    const val CONFIG_GET: String = "config.get"
+
+    // Wave 3 Multi-Agent Studio, Group Rooms, Quotas & Capabilities Verbs
+    const val PROFILES_CREATE: String = "profiles.create"
+    const val PROFILES_DESCRIBE: String = "profiles.describe"
+    const val PROFILES_CONFIGURE: String = "profiles.configure"
+
+    const val GROUPS_CAPABILITIES: String = "groups.capabilities"
+    const val GROUPS_LIST: String = "groups.list"
+    const val GROUPS_CREATE: String = "groups.create"
+    const val GROUPS_STATE: String = "groups.state"
+    const val GROUPS_SEND: String = "groups.send"
+    const val GROUPS_LOG: String = "groups.log"
+    const val GROUPS_RENAME: String = "groups.rename"
+    const val GROUPS_MEMBERS_UPDATE: String = "groups.members.update"
+    const val GROUPS_CONTEXT: String = "groups.context"
+    const val GROUPS_DISBAND: String = "groups.disband"
+    const val GROUPS_STOP: String = "groups.stop"
+    const val GROUPS_CONTINUE: String = "groups.continue"
+    const val GROUPS_APPROVE: String = "groups.approve"
+    const val GROUPS_RETRY: String = "groups.retry"
+    const val GROUPS_DISCARD: String = "groups.discard"
+
+    const val SESSION_ACCOUNT_USAGE: String = "session.account_usage"
+    const val USAGE_BARS: String = "usage.bars"
+
+    const val TOOLS_LIST: String = "tools.list"
+    const val TOOLSETS_LIST: String = "toolsets.list"
+    const val TOOLS_CONFIGURE: String = "tools.configure"
+    const val SKILLS_MANAGE: String = "skills.manage"
+    const val SKILLS_RELOAD: String = "skills.reload"
+    const val PLUGINS_LIST: String = "plugins.list"
+    const val PLUGINS_MANAGE: String = "plugins.manage"
+
+    const val MCP_SERVERS_LIST: String = "mcp.servers.list"
+    const val MCP_SERVERS_STATUS: String = "mcp.servers.status"
+    const val MCP_SERVERS_ADD: String = "mcp.servers.add"
+    const val MCP_SERVERS_TEST: String = "mcp.servers.test"
+    const val MCP_SERVERS_REMOVE: String = "mcp.servers.remove"
+    const val MCP_SERVERS_OAUTH_START: String = "mcp.servers.oauth.start"
+    const val MCP_SERVERS_OAUTH_POLL: String = "mcp.servers.oauth.poll"
+    const val MCP_SERVERS_OAUTH_CANCEL: String = "mcp.servers.oauth.cancel"
+    const val RELOAD_MCP: String = "reload.mcp"
 }
 
 @Serializable

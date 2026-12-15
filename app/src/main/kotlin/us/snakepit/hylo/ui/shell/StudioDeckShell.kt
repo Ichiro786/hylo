@@ -2,6 +2,8 @@
 
 package us.snakepit.hylo.ui.shell
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -78,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -99,6 +102,9 @@ import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.ui.agents.AgentsStudioScreen
+import us.snakepit.hylo.ui.agents.AgentsStudioUiState
+import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
 import us.snakepit.hylo.ui.chat.ChatThreadScreen
 import us.snakepit.hylo.ui.chat.ChatThreadUiState
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
@@ -139,6 +145,8 @@ fun StudioDeckShell(
     modifier: Modifier = Modifier,
     chatsHubViewModel: ChatsHubViewModel? = null,
     chatThreadViewModel: ChatThreadViewModel? = null,
+    agentsStudioViewModel: AgentsStudioViewModel? = null,
+    onLaunchExternalUrl: ((String) -> Unit)? = null,
 ) {
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val useWideRail = adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
@@ -177,6 +185,35 @@ fun StudioDeckShell(
         ChatThreadUiState()
     }
 
+    val agentsStudioState = if (agentsStudioViewModel != null) {
+        val observed by agentsStudioViewModel.uiState.collectAsStateWithLifecycle()
+        observed
+    } else {
+        AgentsStudioUiState()
+    }
+
+    val context = LocalContext.current
+    val effectiveLaunchUrl: (String) -> Unit = onLaunchExternalUrl ?: { rawUrl ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    val onOpenBotChatFromStudio: (String, String, String, String, String) -> Unit =
+        { machineId, profileName, sessionId, title, model ->
+            chatThreadViewModel?.openExistingSession(
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = sessionId,
+                fallbackTitle = title,
+                fallbackModel = model,
+            )
+            onSelectDestination(TopLevelDestination.CHATS)
+        }
+
     val activeThreadVm = chatThreadViewModel
     if (
         !useWideRail &&
@@ -185,6 +222,13 @@ fun StudioDeckShell(
         activeThreadVm != null
     ) {
         BackHandler(onBack = { activeThreadVm.closeActiveSession() })
+    }
+    if (
+        uiState.currentDestination == TopLevelDestination.AGENTS &&
+        agentsStudioState.activeRoom != null &&
+        agentsStudioViewModel != null
+    ) {
+        BackHandler(onBack = { agentsStudioViewModel.closeRoom() })
     }
 
     if (useWideRail) {
@@ -293,8 +337,12 @@ fun StudioDeckShell(
                     isExpandedWindow = isExpandedWindow,
                     chatsHubState = chatsHubState,
                     chatThreadState = chatThreadState,
+                    agentsStudioState = agentsStudioState,
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
+                    agentsStudioViewModel = agentsStudioViewModel,
+                    onOpenBotChat = onOpenBotChatFromStudio,
+                    onLaunchExternalUrl = effectiveLaunchUrl,
                     outerHorizontalPadding = 24.dp,
                     centerHubTitleSymmetrically = true,
                     onOpenMachineSheet = onOpenMachineSheet,
@@ -451,8 +499,12 @@ fun StudioDeckShell(
                 isExpandedWindow = false,
                 chatsHubState = chatsHubState,
                 chatThreadState = chatThreadState,
+                agentsStudioState = agentsStudioState,
                 chatsHubViewModel = chatsHubViewModel,
                 chatThreadViewModel = chatThreadViewModel,
+                agentsStudioViewModel = agentsStudioViewModel,
+                onOpenBotChat = onOpenBotChatFromStudio,
+                onLaunchExternalUrl = effectiveLaunchUrl,
                 outerHorizontalPadding = 16.dp,
                 centerHubTitleSymmetrically = false,
                 onOpenMachineSheet = onOpenMachineSheet,
@@ -515,8 +567,12 @@ private fun StudioMainWorkspace(
     isExpandedWindow: Boolean,
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
+    agentsStudioState: AgentsStudioUiState,
     chatsHubViewModel: ChatsHubViewModel?,
     chatThreadViewModel: ChatThreadViewModel?,
+    agentsStudioViewModel: AgentsStudioViewModel?,
+    onOpenBotChat: (String, String, String, String, String) -> Unit,
+    onLaunchExternalUrl: (String) -> Unit,
     outerHorizontalPadding: Dp,
     centerHubTitleSymmetrically: Boolean,
     onOpenMachineSheet: () -> Unit,
@@ -575,6 +631,16 @@ private fun StudioMainWorkspace(
                 chatsHubViewModel = chatsHubViewModel,
                 chatThreadViewModel = chatThreadViewModel,
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        } else if (uiState.currentDestination == TopLevelDestination.AGENTS && agentsStudioViewModel != null) {
+            AgentsStudioScreen(
+                uiState = agentsStudioState,
+                viewModel = agentsStudioViewModel,
+                onOpenBotChat = onOpenBotChat,
+                onLaunchExternalUrl = onLaunchExternalUrl,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),

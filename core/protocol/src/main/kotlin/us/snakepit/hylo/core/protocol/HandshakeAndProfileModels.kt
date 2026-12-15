@@ -156,6 +156,19 @@ data class ProfilesListParams(
 )
 
 @Serializable
+data class ProfileCanonicalSession(
+    val id: String = "",
+    @SerialName("resolved_id") val resolvedId: String? = null,
+    @SerialName("root_title") val rootTitle: String? = null,
+    val title: String = "",
+    val preview: String = "",
+    @SerialName("started_at") val startedAt: Double? = null,
+    @SerialName("last_active") val lastActive: Double? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("live_message_count") val liveMessageCount: Int? = null,
+)
+
+@Serializable
 data class ProfileDescriptor(
     val name: String,
     val path: String = "",
@@ -164,9 +177,13 @@ data class ProfileDescriptor(
     val provider: String? = null,
     val description: String = "",
     @SerialName("display_name") val displayName: String = "",
+    @SerialName("bot_title") val botTitle: String = "",
     @SerialName("skill_count") val skillCount: Int = 0,
+    @SerialName("has_env") val hasEnv: Boolean = false,
     @SerialName("has_avatar") val hasAvatar: Boolean = false,
     @SerialName("gateway_running") val gatewayRunning: Boolean = false,
+    @SerialName("canonical_session") val canonicalSession: ProfileCanonicalSession? = null,
+    @SerialName("last_session") val lastSession: ProfileCanonicalSession? = null,
 )
 
 @Serializable

@@ -1,0 +1,949 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package us.snakepit.hylo.ui.agents
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
+import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.RoomContext
+import us.snakepit.hylo.core.protocol.RoomDescriptor
+import us.snakepit.hylo.core.protocol.RoomEvent
+import us.snakepit.hylo.core.protocol.RoomMemberInput
+import us.snakepit.hylo.core.protocol.RoomPendingAction
+
+@Composable
+fun GroupRoomsStage(
+    uiState: AgentsStudioUiState,
+    viewModel: AgentsStudioViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val activeRoom = uiState.activeRoom
+    if (activeRoom != null) {
+        ActiveGroupRoomConversation(
+            room = activeRoom,
+            uiState = uiState,
+            viewModel = viewModel,
+            modifier = modifier,
+        )
+    } else {
+        GroupRoomsRoster(
+            uiState = uiState,
+            onRefresh = viewModel::refreshRooms,
+            onOpenRoom = viewModel::openRoom,
+            onCreateRoom = viewModel::createRoom,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun GroupRoomsRoster(
+    uiState: AgentsStudioUiState,
+    onRefresh: () -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onCreateRoom: (String, List<RoomMemberInput>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showCreateSheet by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "rooms_top_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { showCreateSheet = true },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(AgentsStudioTestTags.ROOMS_CREATE_BUTTON),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New group room", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    ),
+                ) {
+                    if (uiState.isLoadingRooms) {
+                        HyloLoadingIndicator(modifier = Modifier.size(20.dp), contentDescription = "Refreshing rooms")
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh rooms")
+                    }
+                }
+            }
+        }
+
+        if (uiState.rooms.isEmpty() && !uiState.isLoadingRooms) {
+            item(key = "rooms_empty") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = HyloShapeTokens.ExtraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AgentPolygonAvatar(
+                            shapeId = AgentShapeId.CLOVER_4,
+                            contentDescription = null,
+                            visualSize = 56.dp,
+                            content = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Groups,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            },
+                        )
+                        Text(
+                            text = "No multi-bot rooms yet",
+                            style = MaterialTheme.typography.titleLargeEmphasized,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Seat 2 to 6 Hermes agents in one shared room with live @handle routing and approval gates.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = uiState.rooms,
+                key = { _, room -> room.roomId },
+            ) { index, room ->
+                SegmentedListItem(
+                    onClick = { onOpenRoom(room.roomId) },
+                    shapes = ListItemDefaults.segmentedShapes(index = index, count = uiState.rooms.size),
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${AgentsStudioTestTags.ROOM_ROW_PREFIX}${room.roomId}"),
+                    leadingContent = {
+                        AgentPolygonAvatar(
+                            shapeId = AgentShapeId.CLOVER_4,
+                            contentDescription = null,
+                            monogram = room.name.take(1).uppercase().ifBlank { "R" },
+                            visualSize = 44.dp,
+                        )
+                    },
+                    supportingContent = {
+                        val handles = room.members.joinToString(" · ") { "@${it.handle.removePrefix("@")}" }
+                        Text(
+                            text = handles.ifBlank { "${room.members.size} members" },
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    trailingContent = {
+                        Text(
+                            text = "${room.members.size} bots",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    content = {
+                        Text(
+                            text = room.name.ifBlank { room.roomId },
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    if (showCreateSheet) {
+        CreateOrEditRoomMembersSheet(
+            title = "Create Group Room",
+            initialName = "",
+            initialSelectedProfiles = uiState.profiles.take(2).map { it.profileName },
+            availableProfiles = uiState.profiles,
+            showNameField = true,
+            confirmLabel = "Create room",
+            onConfirm = { name, members ->
+                showCreateSheet = false
+                onCreateRoom(name, members)
+            },
+            onDismiss = { showCreateSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ActiveGroupRoomConversation(
+    room: RoomDescriptor,
+    uiState: AgentsStudioUiState,
+    viewModel: AgentsStudioViewModel,
+    modifier: Modifier = Modifier,
+) {
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showMembersSheet by remember { mutableStateOf(false) }
+    var showDisbandConfirm by remember { mutableStateOf(false) }
+
+    val driver = uiState.activeRoomDriverStatus
+    val isWorking = driver?.working == true || driver?.running == true
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag(AgentsStudioTestTags.ROOM_STAGE),
+    ) {
+        // Centered Group Room Header
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .defaultMinSize(minHeight = 52.dp),
+        ) {
+            IconButton(
+                onClick = viewModel::closeRoom,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    )
+                    .testTag(AgentsStudioTestTags.ROOM_BACK_BUTTON),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to rooms")
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = room.name.ifBlank { room.roomId },
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "${room.members.size} agents · ${uiState.activeRoomContext?.routing ?: "everyone"}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isWorking) {
+                    IconButton(
+                        onClick = viewModel::stopActiveRoom,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .testTag(AgentsStudioTestTags.ROOM_STOP_BUTTON),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop room round",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { showSettingsSheet = true },
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(AgentsStudioTestTags.ROOM_MEMBERS_BUTTON),
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Room members and routing")
+                }
+            }
+        }
+
+        if (isWorking) {
+            HyloWavyProgressBar(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                contentDescription = "Agents responding in room",
+            )
+        }
+
+        // Pending Approvals / Failed Task Action Cards
+        val pendingActions = driver?.pendingActions.orEmpty()
+        if (pendingActions.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pendingActions.forEach { action ->
+                    RoomPendingActionCard(
+                        action = action,
+                        onApproveOnce = { viewModel.approveRoomAction(action, allow = true) },
+                        onDeny = { viewModel.approveRoomAction(action, allow = false) },
+                        onRetry = { viewModel.retryRoomAction(action) },
+                        onDiscard = { viewModel.discardRoomAction(action) },
+                    )
+                }
+            }
+        }
+
+        // Chronological Room Event Timeline
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(
+                items = uiState.activeRoomEvents,
+                key = { evt -> "${evt.seq}_${evt.eventId}" },
+            ) { evt ->
+                RoomEventCard(
+                    event = evt,
+                    onContinueDiscussion = { discussionId ->
+                        viewModel.continueRoomDiscussion(discussionId)
+                    },
+                )
+            }
+        }
+
+        // Room Floating Composer Bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            HyloFloatingComposerBar {
+                OutlinedTextField(
+                    value = uiState.roomDraftText,
+                    onValueChange = viewModel::onRoomDraftChanged,
+                    placeholder = { Text("Message room or @mention an agent...") },
+                    maxLines = 4,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(AgentsStudioTestTags.ROOM_COMPOSER_INPUT),
+                    shape = HyloShapeTokens.Large,
+                )
+                FilledTonalIconButton(
+                    onClick = { viewModel.sendRoomMessage() },
+                    enabled = uiState.roomDraftText.trim().isNotEmpty() && !uiState.isSendingRoomMessage,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(AgentsStudioTestTags.ROOM_SEND_BUTTON),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send to room")
+                }
+            }
+        }
+    }
+
+    if (showSettingsSheet) {
+        RoomSettingsSheet(
+            room = room,
+            context = uiState.activeRoomContext ?: RoomContext(),
+            onSaveContext = { purpose, notes, routing, leadId ->
+                showSettingsSheet = false
+                viewModel.updateActiveRoomContext(purpose, notes, routing, leadId)
+            },
+            onEditMembers = {
+                showSettingsSheet = false
+                showMembersSheet = true
+            },
+            onDisband = {
+                showSettingsSheet = false
+                showDisbandConfirm = true
+            },
+            onDismiss = { showSettingsSheet = false },
+        )
+    }
+
+    if (showMembersSheet) {
+        CreateOrEditRoomMembersSheet(
+            title = "Edit Room Members",
+            initialName = room.name,
+            initialSelectedProfiles = room.members.map { it.profile },
+            availableProfiles = uiState.profiles,
+            showNameField = false,
+            confirmLabel = "Save members",
+            onConfirm = { _, members ->
+                showMembersSheet = false
+                viewModel.updateActiveRoomMembers(members)
+            },
+            onDismiss = { showMembersSheet = false },
+        )
+    }
+
+    if (showDisbandConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisbandConfirm = false },
+            title = { Text("Disband '${room.name}'?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = { Text("Active turns will be stopped and the room will be archived.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisbandConfirm = false
+                        viewModel.disbandRoom(room.roomId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Disband")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisbandConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RoomEventCard(
+    event: RoomEvent,
+    onContinueDiscussion: (String) -> Unit,
+) {
+    val text = (event.payload["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    when (event.kind) {
+        "message.user" -> {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Surface(
+                    shape = HyloShapeTokens.LargeIncreased,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+
+        "message.member" -> {
+            val senderLabel = event.actor.displayName?.takeIf { it.isNotBlank() }
+                ?: event.actor.profile?.takeIf { it.isNotBlank() }
+                ?: event.actor.id
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = HyloShapeTokens.Large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val shape = AgentShapeId.fromIdOrDefault(
+                            AgentIdentityDefaults.defaultShapeIdForProfile(event.actor.profile ?: senderLabel),
+                        )
+                        AgentPolygonAvatar(
+                            shapeId = shape,
+                            contentDescription = null,
+                            monogram = senderLabel.take(1).uppercase(),
+                            visualSize = 28.dp,
+                        )
+                        Text(
+                            text = senderLabel,
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                        )
+                    }
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+
+        "room.activity" -> {
+            val status = (event.payload["status"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val discussionId = (event.payload["discussion_event_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (status == "bounded" && discussionId.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = HyloShapeTokens.Medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Round limit reached",
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                        )
+                        FilledTonalButton(
+                            onClick = { onContinueDiscussion(discussionId) },
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Continue")
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            if (event.kind.startsWith("room.") || event.kind == "turn.failed") {
+                val err = (event.payload["error"] as? JsonPrimitive)?.contentOrNull
+                val label = err ?: event.kind.replace('.', ' ')
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    color = if (event.kind == "turn.failed") {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomPendingActionCard(
+    action: RoomPendingAction,
+    onApproveOnce: () -> Unit,
+    onDeny: () -> Unit,
+    onRetry: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = HyloShapeTokens.Large,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (action.kind == "approval") {
+                    "Approval needed · ${action.memberId}"
+                } else {
+                    "Action required · ${action.memberId}"
+                },
+                style = MaterialTheme.typography.labelLargeEmphasized,
+            )
+            val detail = action.command?.takeIf { it.isNotBlank() }
+                ?: action.description?.takeIf { it.isNotBlank() }
+                ?: action.error?.takeIf { it.isNotBlank() }
+                ?: action.reason
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (action.kind == "approval" && !action.requestId.isNullOrBlank()) {
+                    Button(
+                        onClick = onApproveOnce,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .testTag("${AgentsStudioTestTags.ROOM_APPROVE_ONCE_PREFIX}${action.requestId}"),
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Allow once")
+                    }
+                    OutlinedButton(
+                        onClick = onDeny,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .testTag("${AgentsStudioTestTags.ROOM_APPROVE_DENY_PREFIX}${action.requestId}"),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Deny")
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onRetry,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
+                        Text("Retry")
+                    }
+                    TextButton(
+                        onClick = onDiscard,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
+                        Text("Discard")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateOrEditRoomMembersSheet(
+    title: String,
+    initialName: String,
+    initialSelectedProfiles: List<String>,
+    availableProfiles: List<AgentProfileEntity>,
+    showNameField: Boolean,
+    confirmLabel: String,
+    onConfirm: (name: String, members: List<RoomMemberInput>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var roomName by remember { mutableStateOf(initialName) }
+    val selectedSet = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            initialSelectedProfiles.forEach { put(it, true) }
+        }
+    }
+    val handleOverrides = remember {
+        mutableStateMapOf<String, String>().apply {
+            availableProfiles.forEach { put(it.profileName, it.profileName) }
+        }
+    }
+
+    val selectedMembers = availableProfiles
+        .filter { selectedSet[it.profileName] == true }
+        .map { profile ->
+            val rawHandle = handleOverrides[profile.profileName].orEmpty().trim().removePrefix("@")
+            RoomMemberInput(
+                memberId = profile.profileName,
+                profile = profile.profileName,
+                handle = rawHandle.ifBlank { profile.profileName },
+                displayName = profile.displayName,
+            )
+        }
+    val validationError = AgentsStudioViewModel.validateRoomMembers(selectedMembers)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = HyloShapeTokens.ExtraLarge,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (showNameField) {
+                OutlinedTextField(
+                    value = roomName,
+                    onValueChange = { roomName = it },
+                    label = { Text("Room name") },
+                    placeholder = { Text("e.g. Architecture Review") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(AgentsStudioTestTags.ROOM_CREATE_NAME_INPUT),
+                )
+            }
+            Text(
+                text = "Select 2 to 6 agents (${selectedMembers.size} selected)",
+                style = MaterialTheme.typography.titleSmallEmphasized,
+            )
+            availableProfiles.forEach { profile ->
+                val checked = selectedSet[profile.profileName] == true
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${AgentsStudioTestTags.ROOM_CREATE_MEMBER_PREFIX}${profile.profileName}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { selectedSet[profile.profileName] = it },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(profile.displayName, style = MaterialTheme.typography.bodyMediumEmphasized)
+                        Text(
+                            "@${profile.profileName}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (checked) {
+                        OutlinedTextField(
+                            value = handleOverrides[profile.profileName].orEmpty(),
+                            onValueChange = { handleOverrides[profile.profileName] = it },
+                            label = { Text("@handle") },
+                            singleLine = true,
+                            modifier = Modifier.width(120.dp),
+                        )
+                    }
+                }
+            }
+
+            if (validationError != null) {
+                Text(
+                    text = validationError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = { onConfirm(roomName, selectedMembers) },
+                    enabled = validationError == null && (!showNameField || roomName.trim().isNotEmpty()),
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(AgentsStudioTestTags.ROOM_CREATE_SUBMIT_BUTTON),
+                ) {
+                    Text(confirmLabel, style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomSettingsSheet(
+    room: RoomDescriptor,
+    context: RoomContext,
+    onSaveContext: (purpose: String, notes: String, routing: String, leadMemberId: String?) -> Unit,
+    onEditMembers: () -> Unit,
+    onDisband: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var purpose by remember(room.roomId) { mutableStateOf(context.purpose) }
+    var notes by remember(room.roomId) { mutableStateOf(context.notes) }
+    var routing by remember(room.roomId) { mutableStateOf(context.routing.ifBlank { "everyone" }) }
+    var leadMemberId by remember(room.roomId) {
+        mutableStateOf(context.leadMemberId.ifBlank { room.members.firstOrNull()?.memberId.orEmpty() })
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = HyloShapeTokens.ExtraLarge,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Room Settings",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Routing mode", style = MaterialTheme.typography.titleSmallEmphasized)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("everyone", "lead", "auto").forEach { mode ->
+                    FilterChip(
+                        selected = routing == mode,
+                        onClick = { routing = mode },
+                        label = { Text(mode.replaceFirstChar { it.uppercase() }) },
+                    )
+                }
+            }
+            if (routing == "lead" && room.members.isNotEmpty()) {
+                Text("Lead agent", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    room.members.forEach { member ->
+                        FilterChip(
+                            selected = leadMemberId == member.memberId,
+                            onClick = { leadMemberId = member.memberId },
+                            label = { Text("@${member.handle}") },
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = purpose,
+                onValueChange = { purpose = it },
+                label = { Text("Room purpose") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Shared notes") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onEditMembers,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Edit members")
+                }
+                OutlinedButton(
+                    onClick = onDisband,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Disband")
+                }
+            }
+            Button(
+                onClick = { onSaveContext(purpose, notes, routing, leadMemberId.takeIf { routing == "lead" }) },
+                shape = HyloShapeTokens.Full,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+            ) {
+                Text("Save room settings", style = MaterialTheme.typography.labelLargeEmphasized)
+            }
+        }
+    }
+}

@@ -298,6 +298,12 @@ data class SessionsChangedPayload(
 )
 
 @Serializable
+data class GroupsChangedPayload(
+    @SerialName("room_ids") val roomIds: List<String>? = null,
+    @SerialName("broadcast_id") val broadcastId: String? = null,
+)
+
+@Serializable
 data class ErrorPayload(
     val message: String = "",
     val code: String? = null,
@@ -440,6 +446,12 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_SESSIONS_CHANGED
     }
 
+    data class GroupsChanged(
+        val payload: GroupsChangedPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_GROUPS_CHANGED
+    }
+
     data class Error(
         val payload: ErrorPayload,
     ) : GatewayEvent {
@@ -480,6 +492,7 @@ sealed interface GatewayEvent {
         const val EVENT_PLUGIN_CARD: String = "plugin.card"
         const val EVENT_REQUEST_CANCEL: String = "request.cancel"
         const val EVENT_SESSIONS_CHANGED: String = "sessions.changed"
+        const val EVENT_GROUPS_CHANGED: String = "groups.changed"
         const val EVENT_ERROR: String = "error"
         const val EVENT_NOTICE: String = "notice"
     }
@@ -547,6 +560,9 @@ fun decodeGatewayEvent(
         )
         GatewayEvent.EVENT_SESSIONS_CHANGED -> GatewayEvent.SessionsChanged(
             payload = json.decodeFromJsonElement(SessionsChangedPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_GROUPS_CHANGED -> GatewayEvent.GroupsChanged(
+            payload = json.decodeFromJsonElement(GroupsChangedPayload.serializer(), payloadElement),
         )
         GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
             payload = json.decodeFromJsonElement(ErrorPayload.serializer(), payloadElement),

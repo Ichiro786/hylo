@@ -1,9 +1,13 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalMaterial3Api::class,
+)
 
 package us.snakepit.hylo.core.designsystem.component
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +34,10 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
@@ -55,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
@@ -690,6 +698,118 @@ fun HyloSplitSendButton(
                 content = dropdownContent,
             )
         }
+    }
+}
+
+/**
+ * Wave 3 M3E `HorizontalMultiBrowseCarousel` wrapper for Skills Hub featured cards (`ROADMAP` Wave 3).
+ * Masks each item with M3E `largeIncreased` (`20.dp`) corners and enforces consistent spacing.
+ */
+@Composable
+fun <T> HyloMultiBrowseCarousel(
+    items: List<T>,
+    preferredItemWidth: Dp,
+    modifier: Modifier = Modifier,
+    itemSpacing: Dp = 10.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    itemContent: @Composable (item: T, maskShape: Shape) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val carouselState = rememberCarouselState { items.size }
+    HorizontalMultiBrowseCarousel(
+        state = carouselState,
+        preferredItemWidth = preferredItemWidth,
+        modifier = modifier.fillMaxWidth(),
+        itemSpacing = itemSpacing,
+        contentPadding = contentPadding,
+    ) { index ->
+        val item = items[index]
+        Box(
+            modifier = Modifier.maskClip(HyloShapeTokens.LargeIncreased),
+        ) {
+            itemContent(item, HyloShapeTokens.LargeIncreased)
+        }
+    }
+}
+
+/**
+ * Wave 3 Fitbit-inspired animated quota ring (`ROADMAP` Wave 3 & `DIRECTION-wave1-m3e.md`).
+ *
+ * Uses [HyloMotion.spatialDefault] for sweep geometry and zero-overshoot [HyloMotion.effectsDefault]
+ * for stroke color transitions; honors [LocalHyloCalmerMotion].
+ */
+@Composable
+fun HyloQuotaRing(
+    progress: Float,
+    valueLabel: String,
+    caption: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 84.dp,
+    strokeWidth: Dp = 8.dp,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    contentDescription: String = "$caption: $valueLabel",
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = HyloMotion.spatialDefault(),
+        label = "hylo_quota_ring_sweep",
+    )
+
+    Column(
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(size)) {
+                val strokePx = strokeWidth.toPx()
+                val arcSize = Size(
+                    width = this.size.width - strokePx,
+                    height = this.size.height - strokePx,
+                )
+                val topLeft = Offset(strokePx / 2f, strokePx / 2f)
+                drawArc(
+                    color = trackColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+                if (animatedProgress > 0.005f) {
+                    drawArc(
+                        color = activeColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * animatedProgress,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+            }
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = caption,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 

@@ -590,7 +590,36 @@ class HermesGatewayRestClient(
         )
     }
 
-    private suspend fun <T> executeAuthenticatedJson(
+    internal fun <T> encodeJsonBody(
+        serializer: KSerializer<T>,
+        value: T,
+    ): RequestBody = json.encodeToString(serializer, value).toRequestBody(JSON_MEDIA_TYPE)
+
+    internal fun emptyRequestBody(): RequestBody = EMPTY_REQUEST_BODY
+
+    internal fun buildApiPath(
+        pathSegments: List<String>,
+        queryParams: List<Pair<String, String?>> = emptyList(),
+    ): String {
+        val builder = "https://placeholder.invalid".toHttpUrl().newBuilder()
+        for (segment in pathSegments) {
+            builder.addPathSegment(segment)
+        }
+        for ((key, value) in queryParams) {
+            if (!value.isNullOrBlank()) {
+                builder.addQueryParameter(key, value)
+            }
+        }
+        val built = builder.build()
+        val encodedQuery = built.encodedQuery
+        return if (encodedQuery.isNullOrEmpty()) {
+            built.encodedPath
+        } else {
+            "${built.encodedPath}?$encodedQuery"
+        }
+    }
+
+    internal suspend fun <T> executeAuthenticatedJson(
         machineId: String,
         baseUrl: String,
         allowPrivateCleartext: Boolean,
