@@ -1,0 +1,871 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package us.snakepit.hylo.ui.host
+
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.FsReadTextResponse
+
+@Composable
+internal fun WorkspaceFilesGitPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    onLaunchExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            WorkspaceSubMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = uiState.workspaceSubMode == mode,
+                    onClick = { viewModel.selectWorkspaceSubMode(mode) },
+                    label = { Text(mode.label) },
+                    modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
+                )
+            }
+        }
+
+        when (uiState.workspaceSubMode) {
+            WorkspaceSubMode.FILES -> FilesBrowserSubPane(uiState = uiState, viewModel = viewModel)
+            WorkspaceSubMode.GIT -> GitManagerSubPane(
+                uiState = uiState,
+                viewModel = viewModel,
+                onLaunchExternalUrl = onLaunchExternalUrl,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilesBrowserSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    val context = LocalContext.current
+    var showCreateFileSheet by remember { mutableStateOf(false) }
+    var showCreateFolderSheet by remember { mutableStateOf(false) }
+    var pathDraft by remember(uiState.currentPath) { mutableStateOf(uiState.currentPath) }
+
+    val uploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val resolver = context.contentResolver
+            val fileName = resolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+            } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+            val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+            viewModel.uploadFileToWorkspace(fileName = fileName, bytes = bytes, mimeType = mimeType)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "fs_toolbar") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconButton(
+                            onClick = viewModel::navigateUpDirectory,
+                            enabled = uiState.currentPath.isNotBlank() && uiState.currentPath != "/",
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
+                        }
+                        OutlinedTextField(
+                            value = pathDraft,
+                            onValueChange = { pathDraft = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                            label = { Text("Host Path") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = { viewModel.browseDirectory(pathDraft) },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text("Go")
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showCreateFileSheet = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("New File")
+                        }
+                        OutlinedButton(
+                            onClick = { showCreateFolderSheet = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("New Folder")
+                        }
+                        FilledTonalButton(
+                            onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Upload")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!uiState.directoryError.isNullOrBlank()) {
+            item(key = "fs_dir_error") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Directory error: ${uiState.directoryError}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+        }
+
+        items(uiState.directoryEntries, key = { it.path.ifBlank { it.name } }) { entry ->
+            Surface(
+                onClick = {
+                    if (entry.isDirectory) {
+                        viewModel.browseDirectory(entry.path)
+                    } else {
+                        viewModel.openTextFile(entry.path)
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${HostControlTestTags.FILE_ROW_PREFIX}${entry.name}"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
+                        contentDescription = null,
+                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = entry.name,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { viewModel.deleteWorkspacePath(entry.path, recursive = entry.isDirectory) },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = "Delete ${entry.name}",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    uiState.openFile?.let { file ->
+        FileEditorSheet(
+            file = file,
+            isBusy = uiState.isBusy,
+            onDismiss = viewModel::closeTextFile,
+            onSave = { updatedText -> viewModel.saveTextFile(file.path, updatedText) },
+        )
+    }
+
+    if (showCreateFileSheet) {
+        SimpleNameInputSheet(
+            title = "Create File",
+            label = "File name (e.g. notes.md)",
+            actionLabel = "Create",
+            onDismiss = { showCreateFileSheet = false },
+            onConfirm = { name ->
+                viewModel.createNewWorkspaceFile(name)
+                showCreateFileSheet = false
+            },
+        )
+    }
+
+    if (showCreateFolderSheet) {
+        SimpleNameInputSheet(
+            title = "Create Folder",
+            label = "Folder name",
+            actionLabel = "Create",
+            onDismiss = { showCreateFolderSheet = false },
+            onConfirm = { name ->
+                viewModel.createWorkspaceDirectory(name)
+                showCreateFolderSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun FileEditorSheet(
+    file: FsReadTextResponse,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var content by remember(file.path, file.text) { mutableStateOf(file.text) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = file.path.substringAfterLast('/'),
+                style = MaterialTheme.typography.titleLargeEmphasized,
+            )
+            Text(
+                text = "${file.path} · ${file.byteSize} B${if (file.truncated) " (truncated)" else ""}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (file.binary) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Binary file (${file.mimeType}). Inline text editing is disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                    minLines = 10,
+                    maxLines = 22,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(HostControlTestTags.FILE_EDITOR_INPUT),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                OutlinedButton(onClick = onDismiss) { Text("Close") }
+                if (!file.binary && !file.truncated) {
+                    Button(
+                        onClick = { onSave(content) },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag(HostControlTestTags.FILE_EDITOR_SAVE),
+                    ) { Text("Save") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitManagerSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    onLaunchExternalUrl: (String) -> Unit,
+) {
+    val status = uiState.gitStatus
+    var commitMessage by remember { mutableStateOf("") }
+    var showAddWorktreeSheet by remember { mutableStateOf(false) }
+
+    if (status == null) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Not a Git repository", style = MaterialTheme.typography.titleMediumEmphasized)
+                Text(
+                    text = "Current path '${uiState.currentPath}' is outside a Git repo. Navigate to a repository in Files to manage branches, diffs, commits, PRs, and worktrees.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Branch & Status summary card
+        item(key = "git_summary") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = status.branch ?: if (status.detached) "HEAD (detached)" else "unknown",
+                            style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                        Text(
+                            text = "↑${status.ahead} ↓${status.behind}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "${status.staged} staged · ${status.unstaged} modified · ${status.untracked} untracked · +${status.added}/-${status.removed}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { viewModel.stageGit(null) },
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.GIT_STAGE_ALL_BUTTON),
+                        ) { Text("Stage All") }
+
+                        OutlinedButton(
+                            onClick = { viewModel.unstageGit(null) },
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) { Text("Unstage All") }
+
+                        OutlinedButton(
+                            onClick = viewModel::pushGit,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.GIT_PUSH_BUTTON),
+                        ) { Text("Push") }
+
+                        if (uiState.gitShipInfo?.ghReady == true) {
+                            val activePr = uiState.gitShipInfo.pr
+                            if (activePr != null && activePr.url.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onLaunchExternalUrl(activePr.url) },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("PR #${activePr.number ?: ""}")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = viewModel::createGitPr,
+                                    enabled = !uiState.isBusy,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) { Text("Create PR") }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = commitMessage,
+                        onValueChange = { commitMessage = it },
+                        label = { Text("Commit message") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(HostControlTestTags.GIT_COMMIT_INPUT),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.commitGit(commitMessage, push = false)
+                                commitMessage = ""
+                            },
+                            enabled = !uiState.isBusy && commitMessage.isNotBlank(),
+                            modifier = Modifier.testTag(HostControlTestTags.GIT_COMMIT_BUTTON),
+                        ) { Text("Commit") }
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.commitGit(commitMessage, push = true)
+                                commitMessage = ""
+                            },
+                            enabled = !uiState.isBusy && commitMessage.isNotBlank(),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) { Text("Commit & Push") }
+                    }
+                }
+            }
+        }
+
+        // Changed files list
+        if (uiState.gitReviewFiles.isNotEmpty() || status.files.isNotEmpty()) {
+            item(key = "git_files_header") {
+                Text("Changed Files", style = MaterialTheme.typography.titleSmallEmphasized)
+            }
+            val displayFiles = if (uiState.gitReviewFiles.isNotEmpty()) {
+                uiState.gitReviewFiles
+            } else {
+                status.files.map {
+                    us.snakepit.hylo.core.protocol.GitReviewFileItem(
+                        path = it.path,
+                        status = if (it.untracked) "untracked" else "modified",
+                        staged = it.staged,
+                    )
+                }
+            }
+            items(displayFiles, key = { "${it.path}_${it.staged}" }) { file ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = file.path,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "+${file.added} -${file.removed}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { viewModel.openGitDiff(file.path, file.staged) },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Difference, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Diff")
+                            }
+                            if (file.staged) {
+                                OutlinedButton(
+                                    onClick = { viewModel.unstageGit(file.path) },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Unstage") }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { viewModel.stageGit(file.path) },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Stage") }
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.revertGitFile(file.path) },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Revert")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Branches
+        if (uiState.gitBranches.isNotEmpty()) {
+            item(key = "git_branches") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Branches", style = MaterialTheme.typography.titleSmallEmphasized)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        uiState.gitBranches.filterNot { it.isRemote }.take(12).forEach { branch ->
+                            FilterChip(
+                                selected = branch.checkedOut,
+                                onClick = { if (!branch.checkedOut) viewModel.switchBranch(branch.name) },
+                                label = {
+                                    Text(
+                                        text = branch.name,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Worktrees
+        item(key = "git_worktrees_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Worktrees (${uiState.gitWorktrees.size})", style = MaterialTheme.typography.titleSmallEmphasized)
+                OutlinedButton(
+                    onClick = { showAddWorktreeSheet = true },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add Worktree")
+                }
+            }
+        }
+
+        items(uiState.gitWorktrees, key = { it.path }) { wt ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = wt.branch ?: "(detached)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                        Text(
+                            text = wt.path,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!wt.isMain) {
+                        OutlinedButton(
+                            onClick = { viewModel.removeWorktree(wt.path) },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text("Remove") }
+                    } else {
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Text(
+                                text = "main",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.gitPrs.isNotEmpty()) {
+            item(key = "git_prs_header") {
+                Text("Pull Requests (${uiState.gitPrs.size})", style = MaterialTheme.typography.titleSmallEmphasized)
+            }
+            items(uiState.gitPrs, key = { it.number }) { pr ->
+                Surface(
+                    onClick = { if (pr.url.isNotBlank()) onLaunchExternalUrl(pr.url) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("#${pr.number} · ${pr.title}", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "${pr.branch} · ${pr.state}${if (pr.draft) " (draft)" else ""}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (uiState.activeDiffFile != null && uiState.activeDiffText != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = viewModel::closeGitDiff, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Diff · ${uiState.activeDiffFile}",
+                    style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFamily = HyloMonoFontFamily),
+                )
+                HorizontalDivider()
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = uiState.activeDiffText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showAddWorktreeSheet) {
+        AddWorktreeSheet(
+            isBusy = uiState.isBusy,
+            onDismiss = { showAddWorktreeSheet = false },
+            onAdd = { name, branch ->
+                viewModel.addWorktree(name, branch)
+                showAddWorktreeSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun SimpleNameInputSheet(
+    title: String,
+    label: String,
+    actionLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var value by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLargeEmphasized)
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+                Button(onClick = { onConfirm(value) }, enabled = value.isNotBlank()) { Text(actionLabel) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddWorktreeSheet(
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onAdd: (name: String, branch: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var branch by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Add Git Worktree", style = MaterialTheme.typography.titleLargeEmphasized)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Worktree Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = branch,
+                onValueChange = { branch = it },
+                label = { Text("Branch Name (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+                Button(
+                    onClick = { onAdd(name, branch) },
+                    enabled = !isBusy && (name.isNotBlank() || branch.isNotBlank()),
+                ) { Text("Create Worktree") }
+            }
+        }
+    }
+}

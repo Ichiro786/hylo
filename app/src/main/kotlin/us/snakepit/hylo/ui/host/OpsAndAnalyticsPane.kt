@@ -1,0 +1,570 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
+package us.snakepit.hylo.ui.host
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import java.util.Locale
+
+@Composable
+internal fun OpsAndAnalyticsPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    onOpenAppearanceSheet: () -> Unit,
+    onOpenMachineSheet: () -> Unit,
+    onRequestAddMachine: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OpsSubMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = uiState.opsSubMode == mode,
+                    onClick = { viewModel.selectOpsSubMode(mode) },
+                    label = { Text(mode.label) },
+                    modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
+                )
+            }
+        }
+
+        when (uiState.opsSubMode) {
+            OpsSubMode.ANALYTICS -> AnalyticsSubPane(uiState = uiState, viewModel = viewModel)
+            OpsSubMode.LOGS -> LiveLogsSubPane(uiState = uiState, viewModel = viewModel)
+            OpsSubMode.MAINTENANCE -> MaintenanceAndControlsSubPane(
+                uiState = uiState,
+                viewModel = viewModel,
+                onOpenAppearanceSheet = onOpenAppearanceSheet,
+                onOpenMachineSheet = onOpenMachineSheet,
+                onRequestAddMachine = onRequestAddMachine,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    val usage = uiState.usageAnalytics
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "analytics_window") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(7, 30, 90).forEach { days ->
+                    FilterChip(
+                        selected = uiState.analyticsDays == days,
+                        onClick = { viewModel.setAnalyticsDays(days) },
+                        label = { Text("${days}d") },
+                    )
+                }
+            }
+        }
+
+        if (usage != null) {
+            item(key = "analytics_kpis") {
+                val totals = usage.totals
+                val cost = if (totals.totalActualCost > 0.0) totals.totalActualCost else totals.totalEstimatedCost
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Usage Summary (${usage.periodDays} days)",
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AnalyticsMetricTile(
+                                label = "Tokens",
+                                value = formatCompactTokens(totals.totalInput + totals.totalOutput),
+                                modifier = Modifier.weight(1f),
+                            )
+                            AnalyticsMetricTile(
+                                label = "Est. Cost",
+                                value = String.format(Locale.US, "$%.2f", cost),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AnalyticsMetricTile(
+                                label = "Sessions",
+                                value = totals.totalSessions.toString(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            AnalyticsMetricTile(
+                                label = "API Calls",
+                                value = totals.totalApiCalls.toString(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (usage.byModel.isNotEmpty()) {
+                item(key = "analytics_models_header") {
+                    Text("By Model", style = MaterialTheme.typography.titleSmallEmphasized)
+                }
+                items(usage.byModel.take(10), key = { it.model.ifBlank { it.provider } }) { row ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.model.ifBlank { "unknown" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                                )
+                                Text(
+                                    text = "${row.sessions} sessions · ${row.apiCalls} calls",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = formatCompactTokens(row.inputTokens + row.outputTokens),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (usage.tools.isNotEmpty()) {
+                item(key = "analytics_tools") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Top Tools", style = MaterialTheme.typography.titleSmallEmphasized)
+                            usage.tools.take(8).forEach { tool ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = tool.tool,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                    )
+                                    Text(
+                                        text = "${tool.count} (${String.format(Locale.US, "%.0f", tool.percentage)}%)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFamily = HyloMonoFontFamily),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveLogsSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf("agent", "gateway", "errors", "mcp", "update").forEach { file ->
+                FilterChip(
+                    selected = uiState.selectedLogFile == file,
+                    onClick = { viewModel.setLogFilter(file = file) },
+                    label = { Text(file) },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf("ALL", "INFO", "WARNING", "ERROR").forEach { level ->
+                FilterChip(
+                    selected = uiState.selectedLogLevel == level,
+                    onClick = { viewModel.setLogFilter(level = level) },
+                    label = { Text(level) },
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = uiState.logSearchQuery,
+            onValueChange = { viewModel.setLogFilter(search = it) },
+            label = { Text("Filter log lines") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag(HostControlTestTags.LOG_LINES_BOX),
+        ) {
+            if (uiState.logLines.isEmpty()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = "No matching log lines in '${uiState.selectedLogFile}'.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(uiState.logLines.size) { index ->
+                        Text(
+                            text = uiState.logLines[index],
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaintenanceAndControlsSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    onOpenAppearanceSheet: () -> Unit,
+    onOpenMachineSheet: () -> Unit,
+    onRequestAddMachine: () -> Unit,
+) {
+    val update = uiState.updateCheck
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Diagnostics & Security Audit Card
+        item(key = "ops_diagnostics") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Diagnostics & Security", style = MaterialTheme.typography.titleMediumEmphasized)
+                    Text(
+                        text = "Run live host checks and security audits with streaming action output.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = viewModel::runDoctor,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.OPS_DOCTOR_BUTTON),
+                        ) {
+                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Run Doctor")
+                        }
+                        FilledTonalButton(
+                            onClick = viewModel::runSecurityAudit,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.OPS_AUDIT_BUTTON),
+                        ) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Security Audit")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hermes Update Card
+        item(key = "ops_update") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Hermes Update", style = MaterialTheme.typography.titleMediumEmphasized)
+                    }
+
+                    if (update != null) {
+                        Text(
+                            text = buildString {
+                                append("Version: ${update.currentVersion.ifBlank { "unknown" }}")
+                                if (!update.channel.isNullOrBlank()) append(" · channel: ${update.channel}")
+                                if (update.updateAvailable) append(" · update available")
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (update.channelSelectable) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("stable", "canary", "main").forEach { channel ->
+                                    FilterChip(
+                                        selected = update.channel == channel,
+                                        onClick = { viewModel.selectUpdateChannel(channel) },
+                                        label = { Text(channel) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = viewModel::forceCheckHermesUpdate,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.OPS_UPDATE_CHECK_BUTTON),
+                        ) { Text("Check for Updates") }
+
+                        if (update?.canApply == true && update.updateAvailable) {
+                            Button(
+                                onClick = viewModel::applyHermesUpdate,
+                                enabled = !uiState.isBusy,
+                                modifier = Modifier.testTag(HostControlTestTags.OPS_UPDATE_APPLY_BUTTON),
+                            ) { Text("Apply Update") }
+                        }
+
+                        if (uiState.activeOpsAction?.name == "hermes-update" && uiState.activeOpsAction.running) {
+                            OutlinedButton(
+                                onClick = viewModel::cancelHermesUpdate,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            ) { Text("Cancel Update") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live action output tail (Doctor / Audit / Update / Curator)
+        uiState.activeOpsAction?.let { action ->
+            item(key = "ops_action_output") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "${action.name} · ${if (action.running) "running" else "exit ${action.exitCode ?: 0}"}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        Text(
+                            text = action.lines.takeLast(40).joinToString("\n").ifBlank { "(Waiting for output…)" },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                    }
+                }
+            }
+        }
+
+        // App Appearance & Paired Hosts shortcuts (preserves Wave 1 Host controls)
+        item(key = "ops_host_shortcuts") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("App & Paired Hosts", style = MaterialTheme.typography.titleMediumEmphasized)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenAppearanceSheet,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Appearance")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenMachineSheet,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Host Diagnostics")
+                        }
+                        OutlinedButton(
+                            onClick = onRequestAddMachine,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add Host")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactTokens(tokens: Long): String = when {
+    tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000 -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
+}

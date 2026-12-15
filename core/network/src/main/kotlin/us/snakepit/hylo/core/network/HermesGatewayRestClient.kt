@@ -10,6 +10,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -596,6 +598,23 @@ class HermesGatewayRestClient(
     ): RequestBody = json.encodeToString(serializer, value).toRequestBody(JSON_MEDIA_TYPE)
 
     internal fun emptyRequestBody(): RequestBody = EMPTY_REQUEST_BODY
+
+    internal fun buildMultipartFileUploadBody(
+        remotePath: String,
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        overwrite: Boolean = true,
+    ): RequestBody = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("path", remotePath)
+        .addFormDataPart("overwrite", if (overwrite) "true" else "false")
+        .addFormDataPart(
+            name = "file",
+            filename = fileName.ifBlank { "upload.bin" },
+            body = bytes.toRequestBody(mimeType.toMediaTypeOrNull()),
+        )
+        .build()
 
     internal fun buildApiPath(
         pathSegments: List<String>,

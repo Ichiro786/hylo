@@ -107,6 +107,24 @@ object GatewayMethods {
     const val MCP_SERVERS_OAUTH_POLL: String = "mcp.servers.oauth.poll"
     const val MCP_SERVERS_OAUTH_CANCEL: String = "mcp.servers.oauth.cancel"
     const val RELOAD_MCP: String = "reload.mcp"
+
+    // Wave 4 Routines Inbox, Cron, Subagent & Background Process Verbs
+    const val INBOX_LIST: String = "inbox.list"
+    const val INBOX_READ: String = "inbox.read"
+    const val CRON_MANAGE: String = "cron.manage"
+
+    const val SUBAGENT_LIST: String = "subagent.list"
+    const val SUBAGENT_ROSTER: String = "subagent.roster"
+    const val SUBAGENT_TAIL: String = "subagent.tail"
+    const val SUBAGENT_STEER: String = "subagent.steer"
+    const val SUBAGENT_INTERRUPT: String = "subagent.interrupt"
+    const val DELEGATION_STATUS: String = "delegation.status"
+    const val DELEGATION_PAUSE: String = "delegation.pause"
+
+    const val PROCESS_LIST: String = "process.list"
+    const val PROCESS_KILL: String = "process.kill"
+    const val PROCESS_STOP: String = "process.stop"
+    const val AGENTS_LIST: String = "agents.list"
 }
 
 @Serializable

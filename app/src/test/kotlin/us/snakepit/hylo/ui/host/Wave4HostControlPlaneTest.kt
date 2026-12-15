@@ -1,0 +1,413 @@
+package us.snakepit.hylo.ui.host
+
+import android.content.Context
+import android.os.Looper
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import us.snakepit.hylo.core.database.HyloDatabase
+import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.TokenRefreshCoordinator
+import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.HyloJson
+import us.snakepit.hylo.core.security.EndpointSecurityValidator
+import us.snakepit.hylo.core.security.InMemoryCredentialVault
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h900dp")
+class Wave4HostControlPlaneTest {
+
+    @get:Rule
+    val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+
+    private lateinit var server: MockWebServer
+    private lateinit var database: HyloDatabase
+    private lateinit var vault: InMemoryCredentialVault
+    private lateinit var okHttpClient: OkHttpClient
+    private lateinit var restClient: HermesGatewayRestClient
+    private lateinit var sessionEngine: GatewaySessionEngine
+    private lateinit var engineScope: CoroutineScope
+
+    private val receivedRestRequests = CopyOnWriteArrayList<Pair<String, String>>()
+    private val receivedRpcMethods = CopyOnWriteArrayList<String>()
+    private val trackedSockets = CopyOnWriteArrayList<WebSocket>()
+    private val savedFileContent = AtomicReference("")
+    private val gitCommitMessage = AtomicReference("")
+    private val envSavedKey = AtomicReference("")
+    private val uploadedMultipartReceived = AtomicBoolean(false)
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = HyloDatabase.buildInMemory(context)
+        vault = InMemoryCredentialVault()
+        okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .build()
+        engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val validator = EndpointSecurityValidator()
+        val refreshCoordinator = TokenRefreshCoordinator(okHttpClient, vault, validator)
+        restClient = HermesGatewayRestClient(okHttpClient, vault, validator, refreshCoordinator)
+        sessionEngine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            scope = engineScope,
+        )
+
+        server = MockWebServer()
+        server.dispatcher = createHostDispatcher()
+        server.start()
+
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        runBlocking {
+            vault.saveSessionToken("m-host", "session-token-host")
+            database.machineDao().upsertAsPrimary(
+                MachineEntity(
+                    machineId = "m-host",
+                    displayName = "Hermes Workstation",
+                    baseUrl = baseUrl,
+                    authKind = AuthKind.SESSION_TOKEN,
+                    authProviderName = "",
+                    allowPrivateCleartext = true,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    lastConnectedAtEpochMs = 1_797_300_000_000L,
+                    createdAtEpochMs = 1_797_290_000_000L,
+                ),
+            )
+        }
+        sessionEngine.connect("m-host", force = true)
+        waitUntil { sessionEngine.connectionState.value is ConnectionStatus.Connected }
+    }
+
+    @After
+    fun tearDown() {
+        trackedSockets.forEach { runCatching { it.close(1000, "teardown") } }
+        sessionEngine.disconnect()
+        engineScope.cancel()
+        runCatching { server.shutdown() }
+        database.close()
+        okHttpClient.dispatcher.executorService.shutdown()
+        okHttpClient.connectionPool.evictAll()
+    }
+
+    @Test
+    fun workspaceFilesEditUploadAndGitStageCommitFlow() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        waitUntil { viewModel.uiState.value.directoryEntries.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        // Open and edit README.md
+        composeTestRule.onNodeWithTag("${HostControlTestTags.FILE_ROW_PREFIX}README.md").performClick()
+        waitUntil { viewModel.uiState.value.openFile != null }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.FILE_EDITOR_INPUT).performTextInput("\nWave 4 verified")
+        composeTestRule.onNodeWithTag(HostControlTestTags.FILE_EDITOR_SAVE).performClick()
+        waitUntil { savedFileContent.get().contains("Wave 4 verified") }
+        viewModel.closeTextFile()
+
+        // Multipart streaming upload
+        viewModel.uploadFileToWorkspace("hello.txt", "hi".toByteArray(), "text/plain")
+        waitUntil { uploadedMultipartReceived.get() }
+
+        // Switch to Git submode, stage all, and commit
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${WorkspaceSubMode.GIT.name}").performClick()
+        waitUntil { viewModel.uiState.value.gitStatus != null }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.GIT_STAGE_ALL_BUTTON).performClick()
+        waitUntil { receivedRestRequests.any { it.first == "POST" && it.second.startsWith("/api/git/review/stage") } }
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.GIT_COMMIT_INPUT).performTextInput("feat: ship wave 4")
+        composeTestRule.onNodeWithTag(HostControlTestTags.GIT_COMMIT_BUTTON).performClick()
+        waitUntil { gitCommitMessage.get() == "feat: ship wave 4" }
+    }
+
+    @Test
+    fun runtimeSubagentsProcessesAndMemoryGraphFlow() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        // Runtime -> Subagents
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.RUNTIME.name}").performClick()
+        waitUntil { viewModel.uiState.value.activeSubagentSnapshots.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBAGENT_CARD_PREFIX}sub-1").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tail").performClick()
+        waitUntil { receivedRpcMethods.contains(GatewayMethods.SUBAGENT_TAIL) }
+        viewModel.closeSubagentTail()
+
+        // Runtime -> Processes
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${RuntimeSubMode.PROCESSES.name}").performClick()
+        waitUntil { viewModel.uiState.value.backgroundProcesses.isNotEmpty() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.PROCESS_CARD_PREFIX}proc-1").assertIsDisplayed()
+
+        // Runtime -> Memory & Learning Graph
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${RuntimeSubMode.MEMORY.name}").performClick()
+        waitUntil { viewModel.uiState.value.learningGraph != null }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.MEMORY_NODE_PREFIX}mem-1").assertIsDisplayed()
+    }
+
+    @Test
+    fun configEnvEnforcesFlagSecureAndOpsRunsDoctorAndLogs() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        // Switch to Config -> .env Secrets and assert FLAG_SECURE is active on host window
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.CONFIG.name}").performClick()
+        waitUntil { viewModel.uiState.value.configSchemaFields.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${ConfigSubMode.ENV.name}").performClick()
+        waitUntil { viewModel.uiState.value.envVars.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        val flagsWhileInEnv = composeTestRule.activity.window.attributes.flags
+        assertTrue(
+            "Expected FLAG_SECURE to be set while viewing .env secrets",
+            (flagsWhileInEnv and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        // Add secret via sheet
+        composeTestRule.onNodeWithTag(HostControlTestTags.ENV_ADD_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.ENV_KEY_INPUT).performTextInput("CUSTOM_KEY")
+        composeTestRule.onNodeWithTag(HostControlTestTags.ENV_VALUE_INPUT).performTextInput("secret-val-123")
+        composeTestRule.onNodeWithTag(HostControlTestTags.ENV_SAVE_BUTTON).performClick()
+        waitUntil { envSavedKey.get() == "CUSTOM_KEY" }
+
+        // Navigate away to Ops -> FLAG_SECURE must be cleared
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.OPS.name}").performClick()
+        waitUntil { viewModel.uiState.value.usageAnalytics != null }
+        composeTestRule.waitForIdle()
+
+        val flagsAfterLeavingEnv = composeTestRule.activity.window.attributes.flags
+        assertFalse(
+            "Expected FLAG_SECURE to be cleared after leaving .env secrets",
+            (flagsAfterLeavingEnv and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        // Check Live Logs
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${OpsSubMode.LOGS.name}").performClick()
+        waitUntil { viewModel.uiState.value.logLines.isNotEmpty() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.LOG_LINES_BOX).assertIsDisplayed()
+
+        // Check Maintenance: Doctor + Security Audit
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${OpsSubMode.MAINTENANCE.name}").performClick()
+        waitUntil { viewModel.uiState.value.updateCheck != null }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.OPS_DOCTOR_BUTTON).performClick()
+        waitUntil { viewModel.uiState.value.activeOpsAction?.name == "doctor" }
+        assertEquals(0, viewModel.uiState.value.activeOpsAction?.exitCode)
+    }
+
+    private fun createHostDispatcher(): Dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val method = request.method.orEmpty()
+            val path = request.path.orEmpty()
+            val body = request.body.readUtf8()
+            receivedRestRequests.add(method to path)
+
+            return when {
+                path == "/api/auth/ws-ticket" -> jsonResponse("""{"ticket":"ws-ticket-host"}""")
+                path.startsWith("/api/ws") -> MockResponse().withWebSocketUpgrade(createWsListener())
+                path.startsWith("/api/fs/default-cwd") -> jsonResponse("""{"cwd":"/home/jason/projects/Hylo","branch":"main"}""")
+                path.startsWith("/api/fs/list") -> jsonResponse("""{"entries":[{"name":"docs","path":"/home/jason/projects/Hylo/docs","isDirectory":true},{"name":"README.md","path":"/home/jason/projects/Hylo/README.md","isDirectory":false}]}""")
+                path.startsWith("/api/fs/read-text") -> jsonResponse("""{"binary":false,"byteSize":12,"language":"markdown","mimeType":"text/markdown","path":"/home/jason/projects/Hylo/README.md","text":"# Hylo","truncated":false}""")
+                path.startsWith("/api/fs/write-text") -> {
+                    val content = HyloJson.parseToJsonElement(body).jsonObject["content"]?.jsonPrimitive?.content.orEmpty()
+                    savedFileContent.set(content)
+                    jsonResponse("""{"ok":true,"path":"/home/jason/projects/Hylo/README.md","byteSize":${content.length}}""")
+                }
+                path.startsWith("/api/files/upload-stream") -> {
+                    if (request.getHeader("Content-Type")?.startsWith("multipart/form-data") == true) {
+                        uploadedMultipartReceived.set(true)
+                    }
+                    jsonResponse("""{"ok":true,"path":"/home/jason/projects/Hylo/hello.txt"}""")
+                }
+                path.startsWith("/api/git/status") -> jsonResponse("""{"branch":"main","ahead":1,"behind":0,"staged":1,"unstaged":1,"untracked":0,"added":10,"removed":2,"files":[{"path":"README.md","staged":false,"unstaged":true,"untracked":false,"conflicted":false}]}""")
+                path.startsWith("/api/git/review/list") -> jsonResponse("""{"files":[{"path":"README.md","added":10,"removed":2,"status":"modified","staged":false}],"base":"main"}""")
+                path.startsWith("/api/git/branches") -> jsonResponse("""{"branches":[{"name":"main","checkedOut":true,"isDefault":true,"isRemote":false}]}""")
+                path.startsWith("/api/git/worktrees") -> jsonResponse("""{"worktrees":[{"path":"/home/jason/projects/Hylo","branch":"main","isMain":true,"detached":false,"locked":false}]}""")
+                path.startsWith("/api/git/review/ship-info") -> jsonResponse("""{"ghReady":true,"pr":null}""")
+                path.startsWith("/api/git/review/pr-list") -> jsonResponse("""{"ghReady":true,"prs":[]}""")
+                path.startsWith("/api/git/review/commit") -> {
+                    gitCommitMessage.set(HyloJson.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.content.orEmpty())
+                    jsonResponse("""{"ok":true}""")
+                }
+                path.startsWith("/api/memory") -> jsonResponse("""{"active":"built-in","providers":[],"builtin_files":{"memory":1200,"user":400}}""")
+                path.startsWith("/api/learning/graph") -> jsonResponse("""{"nodes":[{"id":"mem-1","label":"Use Compose ModalBottomSheet","kind":"memory","category":"android","useCount":4}],"edges":[],"clusters":[],"memory":[],"stats":{"nodes":1,"related_edges":0,"linked_nodes":0,"memory_nodes":1,"learned_skills":0,"categories":1}}""")
+                path.startsWith("/api/curator") -> jsonResponse("""{"enabled":true,"paused":false}""")
+                path.startsWith("/api/config/schema") -> jsonResponse("""{"fields":{"agent.max_turns":{"type":"int","description":"Max turns per session","category":"agent"}},"category_order":["agent"]}""")
+                path.startsWith("/api/config/issues") -> jsonResponse("""{"issues":[]}""")
+                path.startsWith("/api/config") && method == "GET" -> jsonResponse("""{"agent":{"max_turns":25}}""")
+                path.startsWith("/api/env") && method == "GET" -> jsonResponse("""{"OPENAI_API_KEY":{"is_set":true,"redacted_value":"sk-***99","description":"OpenAI key","category":"providers","is_password":true}}""")
+                path.startsWith("/api/env") && method == "PUT" -> {
+                    envSavedKey.set(HyloJson.parseToJsonElement(body).jsonObject["key"]?.jsonPrimitive?.content.orEmpty())
+                    jsonResponse("""{"ok":true,"key":"${envSavedKey.get()}","config_updates":[]}""")
+                }
+                path.startsWith("/api/analytics/usage") -> jsonResponse("""{"period_days":30,"daily":[],"by_model":[{"model":"gemini-4","provider":"google","input_tokens":5000,"output_tokens":2000,"estimated_cost":0.12,"sessions":4,"api_calls":12}],"totals":{"total_input":5000,"total_output":2000,"total_estimated_cost":0.12,"total_sessions":4,"total_api_calls":12},"tools":[{"tool":"terminal","count":9,"percentage":75.0}]}""")
+                path.startsWith("/api/logs") -> jsonResponse("""{"file":"agent","lines":["2026-12-15 INFO Gateway started","2026-12-15 INFO Ready"]}""")
+                path.startsWith("/api/hermes/update/check") -> jsonResponse("""{"install_method":"git","current_version":"0.9.0","update_available":false,"can_apply":true,"channel_selectable":true,"channel":"stable","update_command":"hermes update"}""")
+                path.startsWith("/api/ops/doctor") -> jsonResponse("""{"ok":true,"pid":4242,"name":"doctor"}""")
+                path.startsWith("/api/actions/doctor/status") -> jsonResponse("""{"name":"doctor","running":false,"exit_code":0,"pid":4242,"lines":["[ok] SQLite healthy","[ok] Gateway reachable"]}""")
+                else -> jsonResponse("""{"ok":true}""")
+            }
+        }
+    }
+
+    private fun createWsListener(): WebSocketListener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            trackedSockets.add(webSocket)
+            webSocket.send(
+                """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"change_events":true,"replay_epoch":"ep-host","session_authority":true}}}""",
+            )
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val frame = HyloJson.parseToJsonElement(text).jsonObject
+            val id = frame["id"]?.jsonPrimitive?.content ?: return
+            val method = frame["method"]?.jsonPrimitive?.content ?: return
+            receivedRpcMethods.add(method)
+            val resultJson = when (method) {
+                GatewayMethods.CLIENT_HELLO -> """{"protocol_version":"hermes-gateway-v1","server_version":"0.9.0","capabilities":{"session_authority":true}}"""
+                GatewayMethods.CLIENT_CAPABILITIES -> """{"applied":["session_authority"]}"""
+                GatewayMethods.RUNTIME_DESCRIBE -> """{"active_profile":"default"}"""
+                GatewayMethods.PROFILES_LIST -> """{"profiles":[{"name":"default","is_default":true,"active":true}]}"""
+                GatewayMethods.SUBAGENT_ROSTER -> """{"sessions":[{"session_id":"sess-root-1","subagents":1,"background":0,"tasks":[{"subagent_id":"sub-1","goal":"Run tests","status":"running","started_at":1797299000.0}]}]}"""
+                GatewayMethods.DELEGATION_STATUS -> """{"active":[{"subagent_id":"sub-1","goal":"Run tests","status":"running","model":"gpt-5","tool_count":3,"owner_agent_session_id":"sess-root-1"}],"paused":false,"max_spawn_depth":2,"max_concurrent_children":4}"""
+                GatewayMethods.SUBAGENT_LIST -> """{"subagents":[{"subagent_id":"sub-1","goal":"Run tests","status":"running","model":"gpt-5","tool_count":3}],"delegations":[]}"""
+                GatewayMethods.SUBAGENT_TAIL -> """{"subagent_id":"sub-1","available":true,"text":"Running pytest... OK","truncated":false}"""
+                GatewayMethods.AGENTS_LIST -> """{"processes":[{"session_id":"proc-1","command":"./gradlew test","status":"running","uptime":14}]}"""
+                GatewayMethods.PROCESS_LIST -> """{"processes":[]}"""
+                else -> """{"ok":true}"""
+            }
+            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":$resultJson}""")
+        }
+    }
+
+    private fun jsonResponse(body: String): MockResponse = MockResponse()
+        .setResponseCode(200)
+        .addHeader("Content-Type", "application/json")
+        .setBody(body)
+
+    private fun waitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (predicate()) return
+            Thread.sleep(25)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Condition timed out after ${timeoutMs}ms", predicate())
+    }
+}

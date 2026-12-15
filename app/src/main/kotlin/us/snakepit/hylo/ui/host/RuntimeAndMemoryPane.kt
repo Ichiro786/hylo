@@ -1,0 +1,709 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package us.snakepit.hylo.ui.host
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.LearningNodeReadResponse
+
+@Composable
+internal fun RuntimeAndMemoryPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RuntimeSubMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = uiState.runtimeSubMode == mode,
+                    onClick = { viewModel.selectRuntimeSubMode(mode) },
+                    label = { Text(mode.label) },
+                    modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
+                )
+            }
+        }
+
+        when (uiState.runtimeSubMode) {
+            RuntimeSubMode.SUBAGENTS -> SubagentsSubPane(uiState = uiState, viewModel = viewModel)
+            RuntimeSubMode.PROCESSES -> BackgroundProcessesSubPane(uiState = uiState, viewModel = viewModel)
+            RuntimeSubMode.MEMORY -> MemoryLearningGraphSubPane(uiState = uiState, viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun SubagentsSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    var steerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "delegation_controls") {
+            val status = uiState.delegationStatus
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Subagent Command Center", style = MaterialTheme.typography.titleSmallEmphasized)
+                        Text(
+                            text = if (status != null) {
+                                "Active: ${status.active.size} · Depth cap: ${status.maxSpawnDepth} · Concurrent: ${status.maxConcurrentChildren}"
+                            } else {
+                                "Inspect, tail, steer, or interrupt delegated subagents"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::toggleDelegationPaused,
+                        enabled = !uiState.isBusy,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        val paused = status?.paused == true
+                        Icon(
+                            if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (paused) "Resume" else "Pause Spawns")
+                    }
+                }
+            }
+        }
+
+        if (uiState.activeSubagentSnapshots.isEmpty() && uiState.subagentRoster.isEmpty()) {
+            item(key = "subagents_empty") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text("No active subagents", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Delegated workers running on your host will appear here in real time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(uiState.activeSubagentSnapshots, key = { it.subagentId }) { sub ->
+                val sessionId = sub.ownerAgentSessionId
+                    ?: uiState.subagentRoster.firstOrNull { sess ->
+                        sess.tasks.any { it.subagentId == sub.subagentId }
+                    }?.sessionId
+                    ?: ""
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${HostControlTestTags.SUBAGENT_CARD_PREFIX}${sub.subagentId}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = sub.subagentId,
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                Text(
+                                    text = sub.status ?: "running",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        val goalText = sub.goal
+                        if (!goalText.isNullOrBlank()) {
+                            Text(
+                                text = goalText,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                if (!sub.model.isNullOrBlank()) append(sub.model)
+                                if (sub.toolCount != null) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("${sub.toolCount} tools")
+                                }
+                                if (!sub.lastTool.isNullOrBlank()) {
+                                    if (isNotEmpty()) append(" · last: ")
+                                    append(sub.lastTool)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { viewModel.tailSubagent(sessionId, sub.subagentId) },
+                                enabled = sessionId.isNotBlank() && !uiState.isBusy,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Tail")
+                            }
+                            OutlinedButton(
+                                onClick = { steerTarget = sessionId to sub.subagentId },
+                                enabled = sessionId.isNotBlank() && !uiState.isBusy,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Steer")
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.interruptSubagent(sessionId, sub.subagentId) },
+                                enabled = sessionId.isNotBlank() && !uiState.isBusy,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Interrupt")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uiState.selectedSubagentTail?.let { tail ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = viewModel::closeSubagentTail, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Tail · ${tail.subagentId}",
+                    style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFamily = HyloMonoFontFamily),
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (tail.available && tail.text.isNotBlank()) tail.text else "(No output available)",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    steerTarget?.let { (sessionId, subagentId) ->
+        var steerMessage by remember { mutableStateOf("") }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { steerTarget = null }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Steer $subagentId", style = MaterialTheme.typography.titleLargeEmphasized)
+                OutlinedTextField(
+                    value = steerMessage,
+                    onValueChange = { steerMessage = it },
+                    label = { Text("Instruction to inject") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    OutlinedButton(onClick = { steerTarget = null }) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            viewModel.steerSubagent(sessionId, subagentId, steerMessage)
+                            steerTarget = null
+                        },
+                        enabled = steerMessage.isNotBlank(),
+                    ) { Text("Send Steer") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundProcessesSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (uiState.backgroundProcesses.isEmpty()) {
+            item(key = "processes_empty") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text("No background processes", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Long-running commands spawned by Hermes tools appear here with live output tailing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(uiState.backgroundProcesses, key = { "${it.sessionId}_${it.pid}_${it.command}" }) { proc ->
+                val liveChunk = uiState.liveProcessOutputs[proc.sessionId]
+                val outputText = liveChunk ?: proc.outputTail ?: proc.outputPreview
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${HostControlTestTags.PROCESS_CARD_PREFIX}${proc.sessionId}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = proc.command.ifBlank { proc.sessionId },
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                                Text(
+                                    text = proc.status.ifBlank { "running" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = buildString {
+                                append(proc.sessionId)
+                                proc.pid?.let { append(" · PID $it") }
+                                proc.effectiveUptimeSeconds?.let { append(" · ${it}s") }
+                                proc.exitCode?.let { append(" · exit $it") }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (outputText.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = outputText.takeLast(1200),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                    maxLines = 8,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            OutlinedButton(
+                                onClick = { viewModel.killBackgroundProcess(proc.sessionId, proc.sessionId) },
+                                enabled = !uiState.isBusy,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Kill")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryLearningGraphSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    val graph = uiState.learningGraph
+    val memStatus = uiState.memoryStatus
+    val curator = uiState.curatorStatus
+    val query = uiState.learningSearchQuery.trim()
+    val filteredNodes = remember(graph, query) {
+        val nodes = graph?.nodes.orEmpty()
+        if (query.isBlank()) {
+            nodes
+        } else {
+            nodes.filter {
+                it.label.contains(query, ignoreCase = true) ||
+                    it.category.contains(query, ignoreCase = true) ||
+                    it.kind.contains(query, ignoreCase = true)
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "memory_summary_card") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Memory & Learning Graph", style = MaterialTheme.typography.titleSmallEmphasized)
+                        }
+                        Text(
+                            text = memStatus?.active ?: "built-in",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (graph != null) {
+                        Text(
+                            text = "${graph.stats.nodes} nodes · ${graph.stats.memoryNodes} memory · ${graph.stats.learnedSkills} skills · ${graph.stats.relatedEdges} edges",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    if (memStatus != null) {
+                        Text(
+                            text = "MEMORY.md: ${memStatus.builtinFiles.memory} B · USER.md: ${memStatus.builtinFiles.user} B",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (memStatus.providers.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = memStatus.active == "built-in" || memStatus.active.isBlank(),
+                                    onClick = { viewModel.selectMemoryProvider("built-in") },
+                                    label = { Text("built-in") },
+                                )
+                                memStatus.providers.forEach { provider ->
+                                    FilterChip(
+                                        selected = memStatus.active == provider.name,
+                                        onClick = { viewModel.selectMemoryProvider(provider.name) },
+                                        label = { Text(provider.name) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = viewModel::toggleCuratorPaused,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (curator?.paused == true) "Resume Curator" else "Pause Curator")
+                        }
+                        FilledTonalButton(
+                            onClick = viewModel::runCuratorNow,
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text("Run Curator") }
+                        OutlinedButton(
+                            onClick = { viewModel.resetMemoryStore("memory") },
+                            enabled = !uiState.isBusy,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text("Reset Memory") }
+                    }
+                }
+            }
+        }
+
+        item(key = "learning_search") {
+            OutlinedTextField(
+                value = uiState.learningSearchQuery,
+                onValueChange = viewModel::setLearningSearchQuery,
+                label = { Text("Filter learning nodes & memory") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        items(filteredNodes, key = { it.id }) { node ->
+            Surface(
+                onClick = { viewModel.openLearningNode(node.id) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = node.label.ifBlank { node.id },
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${node.kind} · ${node.category.ifBlank { "general" }} · used ${node.useCount}x",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            text = node.kind,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    uiState.openedLearningNode?.let { node ->
+        LearningNodeEditorSheet(
+            node = node,
+            isBusy = uiState.isBusy,
+            onDismiss = viewModel::closeLearningNode,
+            onSave = { content -> viewModel.saveLearningNode(node.id, content) },
+            onDelete = { viewModel.deleteLearningNode(node.id) },
+        )
+    }
+}
+
+@Composable
+private fun LearningNodeEditorSheet(
+    node: LearningNodeReadResponse,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var content by remember(node.id, node.content) { mutableStateOf(node.content) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(node.label.ifBlank { node.id }, style = MaterialTheme.typography.titleLargeEmphasized)
+            Text(
+                text = "${node.kind} · ${node.id}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = content,
+                onValueChange = { content = it },
+                minLines = 6,
+                maxLines = 16,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                OutlinedButton(
+                    onClick = onDelete,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Delete")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onDismiss) { Text("Close") }
+                    Button(onClick = { onSave(content) }, enabled = !isBusy) { Text("Save") }
+                }
+            }
+        }
+    }
+}

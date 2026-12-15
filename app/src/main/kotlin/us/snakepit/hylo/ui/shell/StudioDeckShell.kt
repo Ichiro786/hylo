@@ -112,7 +112,13 @@ import us.snakepit.hylo.ui.chat.ChatsHubScreen
 import us.snakepit.hylo.ui.chat.ChatsHubUiState
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.chat.TwoPaneEmptyChatStage
+import us.snakepit.hylo.ui.host.HostControlScreen
+import us.snakepit.hylo.ui.host.HostControlUiState
+import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
+import us.snakepit.hylo.ui.routines.RoutinesHubScreen
+import us.snakepit.hylo.ui.routines.RoutinesUiState
+import us.snakepit.hylo.ui.routines.RoutinesViewModel
 
 /**
  * Adaptive four-hub Studio Deck shell (`D15`, `D16`, `docs/creative/DIRECTION-wave1-m3e.md` §5.B-§5.D).
@@ -146,6 +152,8 @@ fun StudioDeckShell(
     chatsHubViewModel: ChatsHubViewModel? = null,
     chatThreadViewModel: ChatThreadViewModel? = null,
     agentsStudioViewModel: AgentsStudioViewModel? = null,
+    routinesViewModel: RoutinesViewModel? = null,
+    hostControlViewModel: HostControlViewModel? = null,
     onLaunchExternalUrl: ((String) -> Unit)? = null,
 ) {
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
@@ -190,6 +198,20 @@ fun StudioDeckShell(
         observed
     } else {
         AgentsStudioUiState()
+    }
+
+    val routinesState = if (routinesViewModel != null) {
+        val observed by routinesViewModel.uiState.collectAsStateWithLifecycle()
+        observed
+    } else {
+        RoutinesUiState()
+    }
+
+    val hostControlState = if (hostControlViewModel != null) {
+        val observed by hostControlViewModel.uiState.collectAsStateWithLifecycle()
+        observed
+    } else {
+        HostControlUiState()
     }
 
     val context = LocalContext.current
@@ -338,9 +360,13 @@ fun StudioDeckShell(
                     chatsHubState = chatsHubState,
                     chatThreadState = chatThreadState,
                     agentsStudioState = agentsStudioState,
+                    routinesState = routinesState,
+                    hostControlState = hostControlState,
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
                     agentsStudioViewModel = agentsStudioViewModel,
+                    routinesViewModel = routinesViewModel,
+                    hostControlViewModel = hostControlViewModel,
                     onOpenBotChat = onOpenBotChatFromStudio,
                     onLaunchExternalUrl = effectiveLaunchUrl,
                     outerHorizontalPadding = 24.dp,
@@ -500,9 +526,13 @@ fun StudioDeckShell(
                 chatsHubState = chatsHubState,
                 chatThreadState = chatThreadState,
                 agentsStudioState = agentsStudioState,
+                routinesState = routinesState,
+                hostControlState = hostControlState,
                 chatsHubViewModel = chatsHubViewModel,
                 chatThreadViewModel = chatThreadViewModel,
                 agentsStudioViewModel = agentsStudioViewModel,
+                routinesViewModel = routinesViewModel,
+                hostControlViewModel = hostControlViewModel,
                 onOpenBotChat = onOpenBotChatFromStudio,
                 onLaunchExternalUrl = effectiveLaunchUrl,
                 outerHorizontalPadding = 16.dp,
@@ -568,9 +598,13 @@ private fun StudioMainWorkspace(
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
     agentsStudioState: AgentsStudioUiState,
+    routinesState: RoutinesUiState,
+    hostControlState: HostControlUiState,
     chatsHubViewModel: ChatsHubViewModel?,
     chatThreadViewModel: ChatThreadViewModel?,
     agentsStudioViewModel: AgentsStudioViewModel?,
+    routinesViewModel: RoutinesViewModel?,
+    hostControlViewModel: HostControlViewModel?,
     onOpenBotChat: (String, String, String, String, String) -> Unit,
     onLaunchExternalUrl: (String) -> Unit,
     outerHorizontalPadding: Dp,
@@ -640,6 +674,27 @@ private fun StudioMainWorkspace(
                 uiState = agentsStudioState,
                 viewModel = agentsStudioViewModel,
                 onOpenBotChat = onOpenBotChat,
+                onLaunchExternalUrl = onLaunchExternalUrl,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        } else if (uiState.currentDestination == TopLevelDestination.ROUTINES && routinesViewModel != null) {
+            RoutinesHubScreen(
+                uiState = routinesState,
+                viewModel = routinesViewModel,
+                onOpenSession = onOpenBotChat,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        } else if (uiState.currentDestination == TopLevelDestination.HOST && hostControlViewModel != null) {
+            HostControlScreen(
+                uiState = hostControlState,
+                viewModel = hostControlViewModel,
+                onOpenAppearanceSheet = onOpenAppearanceSheet,
+                onOpenMachineSheet = onOpenMachineSheet,
+                onRequestAddMachine = onRequestAddMachine,
                 onLaunchExternalUrl = onLaunchExternalUrl,
                 modifier = Modifier
                     .weight(1f)

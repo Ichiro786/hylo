@@ -304,6 +304,41 @@ data class GroupsChangedPayload(
 )
 
 @Serializable
+data class CronChangedPayload(
+    val profiles: List<String>? = null,
+    @SerialName("broadcast_id") val broadcastId: String? = null,
+)
+
+@Serializable
+data class SubagentEventPayload(
+    val goal: String = "",
+    @SerialName("task_count") val taskCount: Int = 0,
+    @SerialName("task_index") val taskIndex: Int = 0,
+    @SerialName("subagent_id") val subagentId: String? = null,
+    @SerialName("parent_id") val parentId: String? = null,
+    @SerialName("child_session_id") val childSessionId: String? = null,
+    @SerialName("delegation_id") val delegationId: String? = null,
+    val depth: Int? = null,
+    val model: String? = null,
+    @SerialName("tool_count") val toolCount: Int? = null,
+    @SerialName("tool_name") val toolName: String? = null,
+    val text: String? = null,
+    val status: String? = null,
+    val summary: String? = null,
+)
+
+@Serializable
+data class AgentTerminalOutputPayload(
+    @SerialName("process_id") val processId: String = "",
+    val chunk: String = "",
+)
+
+@Serializable
+data class TerminalClosePayload(
+    @SerialName("process_id") val processId: String = "",
+)
+
+@Serializable
 data class ErrorPayload(
     val message: String = "",
     val code: String? = null,
@@ -452,6 +487,32 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_GROUPS_CHANGED
     }
 
+    data class CronChanged(
+        val payload: CronChangedPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_CRON_CHANGED
+    }
+
+    data class SubagentActivity(
+        val kind: String,
+        val payload: SubagentEventPayload,
+    ) : GatewayEvent {
+        override val eventName: String
+            get() = kind
+    }
+
+    data class AgentTerminalOutput(
+        val payload: AgentTerminalOutputPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_AGENT_TERMINAL_OUTPUT
+    }
+
+    data class TerminalClose(
+        val payload: TerminalClosePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TERMINAL_CLOSE
+    }
+
     data class Error(
         val payload: ErrorPayload,
     ) : GatewayEvent {
@@ -493,6 +554,15 @@ sealed interface GatewayEvent {
         const val EVENT_REQUEST_CANCEL: String = "request.cancel"
         const val EVENT_SESSIONS_CHANGED: String = "sessions.changed"
         const val EVENT_GROUPS_CHANGED: String = "groups.changed"
+        const val EVENT_CRON_CHANGED: String = "cron.changed"
+        const val EVENT_SUBAGENT_SPAWN_REQUESTED: String = "subagent.spawn_requested"
+        const val EVENT_SUBAGENT_START: String = "subagent.start"
+        const val EVENT_SUBAGENT_PROGRESS: String = "subagent.progress"
+        const val EVENT_SUBAGENT_THINKING: String = "subagent.thinking"
+        const val EVENT_SUBAGENT_TOOL: String = "subagent.tool"
+        const val EVENT_SUBAGENT_COMPLETE: String = "subagent.complete"
+        const val EVENT_AGENT_TERMINAL_OUTPUT: String = "agent.terminal.output"
+        const val EVENT_TERMINAL_CLOSE: String = "terminal.close"
         const val EVENT_ERROR: String = "error"
         const val EVENT_NOTICE: String = "notice"
     }
@@ -563,6 +633,24 @@ fun decodeGatewayEvent(
         )
         GatewayEvent.EVENT_GROUPS_CHANGED -> GatewayEvent.GroupsChanged(
             payload = json.decodeFromJsonElement(GroupsChangedPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_CRON_CHANGED -> GatewayEvent.CronChanged(
+            payload = json.decodeFromJsonElement(CronChangedPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_SUBAGENT_SPAWN_REQUESTED,
+        GatewayEvent.EVENT_SUBAGENT_START,
+        GatewayEvent.EVENT_SUBAGENT_PROGRESS,
+        GatewayEvent.EVENT_SUBAGENT_THINKING,
+        GatewayEvent.EVENT_SUBAGENT_TOOL,
+        GatewayEvent.EVENT_SUBAGENT_COMPLETE -> GatewayEvent.SubagentActivity(
+            kind = eventName,
+            payload = json.decodeFromJsonElement(SubagentEventPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_AGENT_TERMINAL_OUTPUT -> GatewayEvent.AgentTerminalOutput(
+            payload = json.decodeFromJsonElement(AgentTerminalOutputPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TERMINAL_CLOSE -> GatewayEvent.TerminalClose(
+            payload = json.decodeFromJsonElement(TerminalClosePayload.serializer(), payloadElement),
         )
         GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
             payload = json.decodeFromJsonElement(ErrorPayload.serializer(), payloadElement),

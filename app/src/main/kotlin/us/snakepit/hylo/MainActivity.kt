@@ -30,8 +30,10 @@ import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
+import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.onboarding.OnboardingScreen
 import us.snakepit.hylo.ui.onboarding.OnboardingViewModel
+import us.snakepit.hylo.ui.routines.RoutinesViewModel
 import us.snakepit.hylo.ui.shell.OnboardingOverlayRequest
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
@@ -169,6 +171,8 @@ fun HyloAppRoot(
                 val chatsHubViewModel: ChatsHubViewModel = hiltViewModel()
                 val chatThreadViewModel: ChatThreadViewModel = hiltViewModel()
                 val agentsStudioViewModel: AgentsStudioViewModel = hiltViewModel()
+                val routinesViewModel: RoutinesViewModel = hiltViewModel()
+                val hostControlViewModel: HostControlViewModel = hiltViewModel()
                 StudioDeckShell(
                     uiState = deckState,
                     onSelectDestination = studioDeckViewModel::selectDestination,
@@ -190,6 +194,8 @@ fun HyloAppRoot(
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
                     agentsStudioViewModel = agentsStudioViewModel,
+                    routinesViewModel = routinesViewModel,
+                    hostControlViewModel = hostControlViewModel,
                 )
             }
         }
