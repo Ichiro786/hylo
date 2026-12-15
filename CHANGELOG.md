@@ -2,6 +2,21 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.2.1] - 2026-12-15
+
+### Fixed
+- **Dark-Mode & AMOLED Text/Icon Contrast**:
+  - Provided `LocalContentColor` from `colorScheme.onSurface` at the root of `HyloExpressiveTheme` and replaced the compact shell's bare root `Box` in `StudioDeckShell` with a themed `Surface`, eliminating black text and icons on dark surfaces across compact layouts.
+  - Added explicit `contentColor`, icon `tint`, and `ToggleButtonDefaults.colors(...)` across `HyloExpressiveContainers`, `AppearanceSheet`, **Host** menus and submenus (`HostControlScreen`, `ConfigAndEnvPane`, `WorkspaceFilesGitPane`, `RuntimeAndMemoryPane`, `OpsAndAnalyticsPane`), **Agents** menus (`AgentsStudioScreen`, `GroupRoomsStage`, `ModelRoutingStudioPane`, `CapabilitiesStudioPane`), and **Routines** (`RoutinesHubScreen`, `CronRoutinesPane`).
+
+### Changed
+- **Routines Menu Cleanup**: Removed the redundant top-bar refresh button from the Routines screen so the segmented view selector spans the full width.
+
+### Added
+- **Battery Optimization Exemption Guidance**:
+  - Added a strong recommendation card during onboarding (`BatteryOptimizationRecommendationCard`) and a live status/action entry in **Host > Config > Settings > APP SETTINGS** (searchable) and **Android 16 System > BACKGROUND RELIABILITY** encouraging users to disable Android battery optimization so WebSocket connections, approval alerts, and background/cron notifications stay reliable.
+  - Declared `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and added `HyloLiveUpdateManager` helpers (`isIgnoringBatteryOptimizations`, `buildBatteryOptimizationSettingsIntent`, `openBatteryOptimizationSettings`) with `ON_RESUME` status refresh and safe fallback to Android battery optimization / app details settings.
+
 ## [1.2.0] - 2026-12-15
 
 ### Added
