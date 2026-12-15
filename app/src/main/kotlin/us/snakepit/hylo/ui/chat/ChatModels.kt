@@ -30,6 +30,7 @@ object ChatTestTags {
     const val CHATS_PINNED_STRIP = "chats_pinned_strip"
     const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
     const val CHATS_SESSION_ROW_PREFIX = "chats_session_row_"
+    const val CHATS_SESSION_CONTEXT_MENU = "chats_session_context_menu"
     const val CHATS_LOAD_OLDER_BUTTON = "chats_load_older_button"
     const val CHATS_FAB_TOGGLE = "chats_fab_toggle"
     const val CHATS_FAB_NEW_CHAT = "chats_fab_new_chat"

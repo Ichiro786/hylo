@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,9 +77,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.materialkolor.ktx.toColor
 import com.materialkolor.ktx.toHct
@@ -475,6 +478,97 @@ fun HyloSegmentedDropdownMenu(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 content = content,
             )
+        }
+    }
+}
+
+/**
+ * Centered Material 3 Expressive segmented action menu displayed inside a [Dialog] for comfortable
+ * one-handed reach (used for long-press session menus and similar list item context actions).
+ */
+@Composable
+fun HyloCenteredSegmentedMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    subtitle: String? = null,
+    spotlightKey: Any? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (spotlightKey != null) {
+        val spotlightState = LocalHyloSpotlightMenuState.current
+        DisposableEffect(expanded, spotlightKey) {
+            if (expanded) {
+                spotlightState.activeKey = spotlightKey
+            } else if (spotlightState.activeKey == spotlightKey) {
+                spotlightState.activeKey = null
+            }
+            onDispose {
+                if (spotlightState.activeKey == spotlightKey) {
+                    spotlightState.activeKey = null
+                }
+            }
+        }
+    }
+
+    if (!expanded) return
+
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    Dialog(onDismissRequest = onDismissRequest) {
+        Surface(
+            shape = HyloShapeTokens.ExtraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = if (isDarkSurface) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+            shadowElevation = 6.dp,
+            modifier = modifier
+                .fillMaxWidth()
+                .widthIn(min = 240.dp, max = 320.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!title.isNullOrBlank() || !subtitle.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (!title.isNullOrBlank()) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp)),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    content = content,
+                )
+            }
         }
     }
 }

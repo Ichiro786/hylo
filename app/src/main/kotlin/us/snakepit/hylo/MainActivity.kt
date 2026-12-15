@@ -8,17 +8,24 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,6 +44,7 @@ import us.snakepit.hylo.ui.chat.ChatLinkPreviewRepository
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.chat.LocalChatLinkPreviewFetcher
+import us.snakepit.hylo.ui.chat.LocalLinkPreviewImageLoader
 import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.onboarding.OnboardingScreen
@@ -67,6 +75,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(
                 LocalChatLinkPreviewFetcher provides chatLinkPreviewRepository,
+                LocalLinkPreviewImageLoader provides chatLinkPreviewRepository.previewImageLoader,
             ) {
                 HyloAppRoot(studioDeckViewModel = studioDeckViewModel)
             }
@@ -81,7 +90,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(candidate: Intent?) {
         handleAuthBounceIntent(candidate)
-        val systemAction = HyloSystemIntents.parseSystemAction(candidate)
+        val systemAction = HyloSystemIntents.parseSystemAction(this, candidate)
         if (systemAction != null) {
             studioDeckViewModel.submitSystemAction(systemAction)
             // Clear consumed action/extras so configuration changes never replay it.
@@ -235,6 +244,9 @@ fun HyloAppRoot(
                         }
 
                         is HyloSystemAction.StartNewChat -> {
+                            if (action.requiresConfirmation) {
+                                return@LaunchedEffect
+                            }
                             if (deckState.primaryMachine == null ||
                                 deckState.connectionStatus !is ConnectionStatus.Connected
                             ) {
@@ -257,6 +269,79 @@ fun HyloAppRoot(
                             studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
                     }
+                }
+
+                val shareConfirmationEvent = pendingSystemAction?.takeIf { event ->
+                    val startAction = event.action as? HyloSystemAction.StartNewChat
+                    startAction?.requiresConfirmation == true &&
+                        deckState.primaryMachine != null &&
+                        deckState.connectionStatus is ConnectionStatus.Connected
+                }
+                if (shareConfirmationEvent != null) {
+                    val shareAction = shareConfirmationEvent.action as HyloSystemAction.StartNewChat
+                    val targetProfile = shareAction.profileOverride?.takeIf { it.isNotBlank() }
+                        ?: deckState.activeProfileName
+                    AlertDialog(
+                        onDismissRequest = {
+                            studioDeckViewModel.consumeSystemAction(shareConfirmationEvent.eventId)
+                        },
+                        title = {
+                            Text("Share to a new chat with @$targetProfile?")
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!shareAction.initialText.isNullOrBlank()) {
+                                    Text(
+                                        text = shareAction.initialText,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (shareAction.sharedImageUris.isNotEmpty()) {
+                                    val count = shareAction.sharedImageUris.size
+                                    Text(
+                                        text = if (count == 1) {
+                                            "1 shared image attached"
+                                        } else {
+                                            "$count shared images attached"
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    studioDeckViewModel.consumeSystemAction(shareConfirmationEvent.eventId)
+                                    studioDeckViewModel.selectDestination(TopLevelDestination.CHATS)
+                                    chatsHubViewModel.createNewChat(profileOverride = shareAction.profileOverride) { machineId, profileName, snapshot ->
+                                        chatThreadViewModel.openCreatedSession(
+                                            machineId = machineId,
+                                            profileName = profileName,
+                                            snapshot = snapshot,
+                                        )
+                                        if (!shareAction.initialText.isNullOrBlank()) {
+                                            chatThreadViewModel.onDraftChanged(shareAction.initialText)
+                                        }
+                                        if (shareAction.sharedImageUris.isNotEmpty()) {
+                                            chatThreadViewModel.attachPhotos(shareAction.sharedImageUris)
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text("Start chat")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    studioDeckViewModel.consumeSystemAction(shareConfirmationEvent.eventId)
+                                },
+                            ) {
+                                Text("Cancel")
+                            }
+                        },
+                    )
                 }
 
                 StudioDeckShell(

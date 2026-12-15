@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -104,6 +105,7 @@ import us.snakepit.hylo.core.protocol.StoredTranscriptRow
 import us.snakepit.hylo.core.protocol.TranscriptMessage
 import us.snakepit.hylo.core.protocol.Usage
 import us.snakepit.hylo.core.protocol.ValueResult
+import java.io.IOException
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -215,9 +217,11 @@ class ChatThreadViewModel internal constructor(
     private val inFlightDispatchedPrompts = ConcurrentHashMap<String, InFlightPromptRecord>()
     private val syntheticIdCounter = AtomicLong(0L)
     private var attachJob: Job? = null
+    private var olderTranscriptJob: Job? = null
     private var autoTitleJob: Job? = null
     private var slashCompleteJob: Job? = null
     private val attachmentUploadJobs = ConcurrentHashMap<String, Job>()
+    private val outboxRetryCounts = ConcurrentHashMap<String, Int>()
     private val autoTitleAttemptedSessionIds: MutableSet<String> =
         Collections.synchronizedSet(LinkedHashSet())
     private val manuallyRenamedSessionIds: MutableSet<String> =
@@ -477,7 +481,7 @@ class ChatThreadViewModel internal constructor(
                         // Re-bind socket subscription seamlessly on reconnect and re-hydrate missed turns
                         // if client.hello replay was skipped or the local timeline is empty.
                         launch {
-                            runCatching {
+                            try {
                                 val resumed = gatewaySessionEngine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
                                     machineId = status.machineId,
                                     method = GatewayMethods.SESSION_RESUME,
@@ -488,6 +492,10 @@ class ChatThreadViewModel internal constructor(
                                     ),
                                 )
                                 applySnapshotMetadata(resumed)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                // Fallback transcript reload below handles re-hydration.
                             }
                             if (!status.usedClientHello || workingState.value.timeline.isEmpty()) {
                                 reloadSessionSnapshotAndTranscript(
@@ -537,7 +545,9 @@ class ChatThreadViewModel internal constructor(
         snapshot: CanonicalSnapshot,
     ) {
         attachJob?.cancel()
+        olderTranscriptJob?.cancel()
         autoTitleJob?.cancel()
+        slashCompleteJob?.cancel()
         persistCurrentDraft()
 
         val sid = snapshot.sessionId
@@ -597,7 +607,9 @@ class ChatThreadViewModel internal constructor(
         }
 
         attachJob?.cancel()
+        olderTranscriptJob?.cancel()
         autoTitleJob?.cancel()
+        slashCompleteJob?.cancel()
         persistCurrentDraft()
 
         val key = SessionDraftKey(machineId, profileName, sessionId)
@@ -628,6 +640,7 @@ class ChatThreadViewModel internal constructor(
 
     fun closeActiveSession() {
         attachJob?.cancel()
+        olderTranscriptJob?.cancel()
         autoTitleJob?.cancel()
         slashCompleteJob?.cancel()
         attachmentUploadJobs.values.forEach { it.cancel() }
@@ -664,8 +677,8 @@ class ChatThreadViewModel internal constructor(
             val profileName = currentState.profileName
             slashCompleteJob = viewModelScope.launch {
                 delay(140L)
-                runCatching {
-                    gatewaySessionEngine.sendRpc<CompleteSlashParams, CompleteSlashResult>(
+                try {
+                    val result = gatewaySessionEngine.sendRpc<CompleteSlashParams, CompleteSlashResult>(
                         machineId = machineId,
                         method = GatewayMethods.COMPLETE_SLASH,
                         params = CompleteSlashParams(
@@ -674,9 +687,8 @@ class ChatThreadViewModel internal constructor(
                             profile = profileName,
                         ),
                     )
-                }.onSuccess { result ->
                     workingState.update { cur ->
-                        if (cur.activeSessionId == activeSid && cur.draftText == nextDraft) {
+                        if (cur.machineId == machineId && cur.activeSessionId == activeSid && cur.draftText == nextDraft) {
                             cur.copy(
                                 slashSuggestions = result.items.take(8),
                                 slashReplaceFrom = result.replaceFrom,
@@ -685,9 +697,15 @@ class ChatThreadViewModel internal constructor(
                             cur
                         }
                     }
-                }.onFailure {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
                     workingState.update { cur ->
-                        cur.copy(slashSuggestions = emptyList(), slashReplaceFrom = null)
+                        if (cur.machineId == machineId && cur.activeSessionId == activeSid && cur.draftText == nextDraft) {
+                            cur.copy(slashSuggestions = emptyList(), slashReplaceFrom = null)
+                        } else {
+                            cur
+                        }
                     }
                 }
             }
@@ -727,19 +745,26 @@ class ChatThreadViewModel internal constructor(
      */
     fun loadOlderTranscript() {
         val cur = workingState.value
-        val sid = cur.storedSessionId ?: cur.activeSessionId ?: return
+        val machineId = cur.machineId
+        val activeSid = cur.activeSessionId
+        val sid = cur.storedSessionId ?: activeSid ?: return
+        val profileName = cur.profileName
         val cursor = cur.nextTranscriptCursor?.takeIf { it.isNotBlank() } ?: return
-        if (cur.machineId.isBlank() || cur.isLoadingOlderTranscript) return
+        if (machineId.isBlank() || cur.isLoadingOlderTranscript) return
 
-        viewModelScope.launch {
-            workingState.update { it.copy(isLoadingOlderTranscript = true) }
+        olderTranscriptJob?.cancel()
+        olderTranscriptJob = viewModelScope.launch {
+            workingState.update { state ->
+                if (!state.matchesSession(machineId, activeSid, sid)) return@update state
+                state.copy(isLoadingOlderTranscript = true)
+            }
             try {
                 val result = gatewaySessionEngine.sendRpc<StoredTranscriptParams, StoredTranscriptResult>(
-                    machineId = cur.machineId,
+                    machineId = machineId,
                     method = GatewayMethods.SESSION_TRANSCRIPT,
                     params = StoredTranscriptParams(
                         sessionId = sid,
-                        profile = cur.profileName,
+                        profile = profileName,
                         cursor = cursor,
                         limit = DEFAULT_TRANSCRIPT_LIMIT,
                         order = "latest",
@@ -749,6 +774,7 @@ class ChatThreadViewModel internal constructor(
                 val mappedPage = mapStoredRowsToTimeline(normalizedRows, keyPrefix = "hist_${cursor.hashCode()}")
 
                 workingState.update { state ->
+                    if (!state.matchesSession(machineId, activeSid, sid)) return@update state
                     val updatedTimeline = if (result.reset) {
                         val activeStreamingTail = state.timeline.lastOrNull()
                             ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
@@ -783,8 +809,9 @@ class ChatThreadViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(
+                workingState.update { state ->
+                    if (!state.matchesSession(machineId, activeSid, sid)) return@update state
+                    state.copy(
                         isLoadingOlderTranscript = false,
                         statusNotice = err.message ?: "Failed to load older history",
                     )
@@ -886,8 +913,9 @@ class ChatThreadViewModel internal constructor(
      */
     fun stopTurn() {
         val cur = workingState.value
+        val machineId = cur.machineId
         val sid = cur.activeSessionId ?: return
-        if (cur.machineId.isBlank()) return
+        if (machineId.isBlank()) return
 
         viewModelScope.launch {
             try {
@@ -899,14 +927,14 @@ class ChatThreadViewModel internal constructor(
                 )
                 try {
                     gatewaySessionEngine.sendRpc<SessionInterruptParams, JsonElement>(
-                        machineId = cur.machineId,
+                        machineId = machineId,
                         method = GatewayMethods.SESSION_INTERRUPT,
                         params = params,
                     )
                 } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
                     if (rpcEx.rpcError.code == JsonRpcErrorCodes.INVALID_PARAMS) {
                         gatewaySessionEngine.sendRpc<SessionInterruptParams, JsonElement>(
-                            machineId = cur.machineId,
+                            machineId = machineId,
                             method = GatewayMethods.SESSION_INTERRUPT,
                             params = params.copy(holdQueue = null),
                         )
@@ -914,14 +942,20 @@ class ChatThreadViewModel internal constructor(
                         throw rpcEx
                     }
                 }
-                if (cur.pendingAdmissions.isNotEmpty()) {
-                    workingState.update { it.copy(queueHeld = true) }
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    if (state.pendingAdmissions.isNotEmpty()) {
+                        state.copy(queueHeld = true)
+                    } else {
+                        state
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(statusNotice = err.message ?: "Failed to interrupt turn")
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(statusNotice = err.message ?: "Failed to interrupt turn")
                 }
             }
         }
@@ -932,30 +966,36 @@ class ChatThreadViewModel internal constructor(
      */
     fun steerTurn(textOverride: String? = null) {
         val cur = workingState.value
+        val machineId = cur.machineId
+        val profileName = cur.profileName
         val sid = cur.activeSessionId ?: return
-        if (cur.machineId.isBlank()) return
+        if (machineId.isBlank()) return
         val fromComposer = textOverride == null
         val steerText = (textOverride ?: cur.draftText).trim()
         if (steerText.isEmpty()) return
 
         if (fromComposer) {
-            draftsBySession.remove(SessionDraftKey(cur.machineId, cur.profileName, sid))
-            workingState.update { it.copy(draftText = "") }
+            draftsBySession.remove(SessionDraftKey(machineId, profileName, sid))
+            workingState.update { state ->
+                if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                state.copy(draftText = "")
+            }
         }
 
         viewModelScope.launch {
             try {
                 val result = gatewaySessionEngine.sendRpc<SessionSteerParams, SessionSteerResult>(
-                    machineId = cur.machineId,
+                    machineId = machineId,
                     method = GatewayMethods.SESSION_STEER,
                     params = SessionSteerParams(
                         sessionId = sid,
                         executionGeneration = cur.executionGeneration,
                         text = steerText,
-                        profile = cur.profileName,
+                        profile = profileName,
                     ),
                 )
                 workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
                     state.copy(
                         authorityEpoch = result.authorityEpoch ?: state.authorityEpoch,
                         executionGeneration = result.executionGeneration ?: state.executionGeneration,
@@ -970,8 +1010,16 @@ class ChatThreadViewModel internal constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 if (fromComposer) {
+                    val draftKey = SessionDraftKey(machineId, profileName, sid)
                     workingState.update { state ->
+                        if (state.machineId != machineId || state.activeSessionId != sid) {
+                            if (draftsBySession[draftKey].isNullOrBlank()) {
+                                draftsBySession[draftKey] = steerText
+                            }
+                            return@update state
+                        }
                         if (state.draftText.isBlank()) {
+                            draftsBySession[draftKey] = steerText
                             state.copy(
                                 draftText = steerText,
                                 statusNotice = err.message ?: "Failed to steer turn",
@@ -1081,32 +1129,36 @@ class ChatThreadViewModel internal constructor(
                 throw cancelled
             } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
                 if (allowLegacyUndoFallback && rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
-                    runCatching {
-                        gatewaySessionEngine.sendRpc<SessionUndoParams, SessionUndoResult>(
+                    try {
+                        val result = gatewaySessionEngine.sendRpc<SessionUndoParams, SessionUndoResult>(
                             machineId = machineId,
                             method = GatewayMethods.SESSION_UNDO,
                             params = SessionUndoParams(sessionId = sid, profile = cur.profileName),
                         )
-                    }.onSuccess { result ->
                         if (result.removed > 0) {
                             reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
                         }
-                    }.onFailure { err ->
-                        workingState.update {
-                            it.copy(statusNotice = err.message ?: "Failed to undo turn", statusNoticeIsError = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        workingState.update { state ->
+                            if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                            state.copy(statusNotice = err.message ?: "Failed to undo turn", statusNoticeIsError = true)
                         }
                     }
                 } else {
-                    workingState.update {
-                        it.copy(
+                    workingState.update { state ->
+                        if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                        state.copy(
                             statusNotice = rpcEx.rpcError.message.ifBlank { "Unable to rewind turn" },
                             statusNoticeIsError = true,
                         )
                     }
                 }
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(
                         statusNotice = err.message ?: "Unable to rewind turn",
                         statusNoticeIsError = true,
                     )
@@ -1161,21 +1213,24 @@ class ChatThreadViewModel internal constructor(
 
     fun steerQueuedAdmission(admissionId: String) {
         val cur = workingState.value
+        val machineId = cur.machineId
+        val profileName = cur.profileName
         val sid = cur.activeSessionId ?: return
-        if (cur.machineId.isBlank() || admissionId.isBlank()) return
+        if (machineId.isBlank() || admissionId.isBlank()) return
 
         viewModelScope.launch {
             try {
                 gatewaySessionEngine.sendRpc<PromptSteerQueuedParams, JsonElement>(
-                    machineId = cur.machineId,
+                    machineId = machineId,
                     method = GatewayMethods.PROMPT_STEER_QUEUED,
                     params = PromptSteerQueuedParams(
                         sessionId = sid,
                         admissionId = admissionId,
-                        profile = cur.profileName,
+                        profile = profileName,
                     ),
                 )
                 workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
                     val promoted = state.pendingAdmissions.firstOrNull { it.admissionId == admissionId }
                     val remaining = state.pendingAdmissions.filterNot { it.admissionId == admissionId }
                     val updatedTimeline = if (promoted != null && promoted.text.isNotBlank()) {
@@ -1195,8 +1250,9 @@ class ChatThreadViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(statusNotice = err.message ?: "Failed to steer queued prompt")
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(statusNotice = err.message ?: "Failed to steer queued prompt")
                 }
             }
         }
@@ -1207,25 +1263,28 @@ class ChatThreadViewModel internal constructor(
         updatedText: String,
     ) {
         val cur = workingState.value
+        val machineId = cur.machineId
+        val profileName = cur.profileName
         val sid = cur.activeSessionId ?: return
         val trimmed = updatedText.trim()
-        if (cur.machineId.isBlank() || admissionId.isBlank() || trimmed.isEmpty()) return
+        if (machineId.isBlank() || admissionId.isBlank() || trimmed.isEmpty()) return
 
         val replacementSubmissionId = submissionIdProvider()
         viewModelScope.launch {
             try {
                 gatewaySessionEngine.sendRpc<PromptReplaceQueuedParams, JsonElement>(
-                    machineId = cur.machineId,
+                    machineId = machineId,
                     method = GatewayMethods.PROMPT_REPLACE_QUEUED,
                     params = PromptReplaceQueuedParams(
                         sessionId = sid,
                         admissionId = admissionId,
                         submissionId = replacementSubmissionId,
                         text = trimmed,
-                        profile = cur.profileName,
+                        profile = profileName,
                     ),
                 )
                 workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
                     state.copy(
                         pendingAdmissions = state.pendingAdmissions.map { adm ->
                             if (adm.admissionId == admissionId) adm.copy(text = trimmed) else adm
@@ -1235,8 +1294,9 @@ class ChatThreadViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(statusNotice = err.message ?: "Failed to update queued prompt")
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(statusNotice = err.message ?: "Failed to update queued prompt")
                 }
             }
         }
@@ -1244,25 +1304,31 @@ class ChatThreadViewModel internal constructor(
 
     fun resumeHeldQueue() {
         val cur = workingState.value
+        val machineId = cur.machineId
+        val profileName = cur.profileName
         val sid = cur.activeSessionId ?: return
-        if (cur.machineId.isBlank()) return
+        if (machineId.isBlank()) return
 
         viewModelScope.launch {
             try {
                 gatewaySessionEngine.sendRpc<PromptResumeQueueParams, JsonElement>(
-                    machineId = cur.machineId,
+                    machineId = machineId,
                     method = GatewayMethods.PROMPT_RESUME_QUEUE,
                     params = PromptResumeQueueParams(
                         sessionId = sid,
-                        profile = cur.profileName,
+                        profile = profileName,
                     ),
                 )
-                workingState.update { it.copy(queueHeld = false) }
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(queueHeld = false)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                workingState.update {
-                    it.copy(statusNotice = err.message ?: "Failed to resume queue")
+                workingState.update { state ->
+                    if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    state.copy(statusNotice = err.message ?: "Failed to resume queue")
                 }
             }
         }
@@ -1361,18 +1427,24 @@ class ChatThreadViewModel internal constructor(
             list.filterNot { it.localId == localId }
         }
         val remotePath = target.remoteAttachment?.path
-        if (!remotePath.isNullOrBlank() && cur.machineId.isNotBlank()) {
+        val machineId = cur.machineId
+        val profileName = cur.profileName
+        if (!remotePath.isNullOrBlank() && machineId.isNotBlank()) {
             viewModelScope.launch {
-                runCatching {
+                try {
                     gatewaySessionEngine.sendRpc<ImageDetachParams, ImageDetachResult>(
-                        machineId = cur.machineId,
+                        machineId = machineId,
                         method = GatewayMethods.IMAGE_DETACH,
                         params = ImageDetachParams(
                             sessionId = sid,
                             path = remotePath,
-                            profile = cur.profileName,
+                            profile = profileName,
                         ),
                     )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Best-effort remote detach after local removal.
                 }
             }
         }
@@ -1499,6 +1571,7 @@ class ChatThreadViewModel internal constructor(
                 admissionId = result.admissionId,
             )
             pendingSubmissionDao.deleteById(entity.submissionId)
+            outboxRetryCounts.remove(entity.submissionId)
 
             workingState.update { state ->
                 val resultSessionId = result.ref?.sessionId?.takeIf { it.isNotBlank() }
@@ -1564,48 +1637,91 @@ class ChatThreadViewModel internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
-            // Definitive non-admission from server (`W2-D5`): clear outbox row and restore draft!
-            // The flush runs for every pending row on the machine, whichever session is open, so the
-            // text and attachments go back to the failed row's own session draft whether or not that
-            // session is the open one. A row deleted without this would silently lose the prompt.
-            pendingSubmissionDao.markFailedNonAdmitted(entity.submissionId)
-            pendingSubmissionDao.deleteById(entity.submissionId)
-            val draftKey = SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)
-            val isOpenSession = workingState.value.let {
-                it.machineId == entity.machineId && (it.activeSessionId == entity.sessionId || it.storedSessionId == entity.sessionId)
+            failOutboxSubmission(
+                entity = entity,
+                decodedAttachments = decodedAttachments,
+                errorMessage = rpcEx.rpcError.message.ifBlank { "Prompt could not be sent." },
+            )
+        } catch (_: SerializationException) {
+            failOutboxSubmission(
+                entity = entity,
+                decodedAttachments = decodedAttachments,
+                errorMessage = "Gateway returned a malformed response. Prompt returned to draft.",
+            )
+        } catch (_: IOException) {
+            // Transient IOException / disconnected socket (`W2-D5`): retry up to MAX_OUTBOX_RETRIES
+            // with the exact `submissionId`, then fail cleanly and restore draft.
+            val attempts = outboxRetryCounts.merge(entity.submissionId, 1, Int::plus) ?: 1
+            if (attempts >= MAX_OUTBOX_RETRIES) {
+                failOutboxSubmission(
+                    entity = entity,
+                    decodedAttachments = decodedAttachments,
+                    errorMessage = "Could not send prompt after $MAX_OUTBOX_RETRIES attempts. Returned to draft.",
+                )
             }
-            workingState.update { state ->
-                val baseDraft = if (isOpenSession) state.draftText else draftsBySession[draftKey].orEmpty()
-                val restoredDraft = if (baseDraft.isBlank()) {
-                    entity.text
-                } else {
-                    "${entity.text}\n${baseDraft}"
-                }
-                draftsBySession[draftKey] = restoredDraft
-                val restoredAttachments = (attachmentsBySession[draftKey].orEmpty() + restoredDraftAttachments(decodedAttachments))
-                    .take(MAX_DRAFT_ATTACHMENTS)
-                if (restoredAttachments.isNotEmpty()) {
-                    attachmentsBySession[draftKey] = restoredAttachments
-                }
-                if (!isOpenSession) {
-                    state.copy(
-                        statusNotice = "A queued prompt for another chat could not be sent and was returned to that chat's draft.",
-                    )
-                } else {
-                    state.copy(
-                        draftText = restoredDraft,
-                        draftAttachments = restoredAttachments,
-                        statusNotice = rpcEx.rpcError.message,
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-            // Transient IOException / disconnected socket (`W2-D5`): keep PendingSubmissionEntity
-            // in Room with its EXACT `submissionId` so reconnect retries idempotently!
+        } catch (err: Throwable) {
+            failOutboxSubmission(
+                entity = entity,
+                decodedAttachments = decodedAttachments,
+                errorMessage = err.message ?: "Prompt could not be sent. Returned to draft.",
+            )
         } finally {
             inFlightDispatchedPrompts.remove(entity.submissionId)
             inFlightSubmissionIds.remove(entity.submissionId)
         }
+    }
+
+    private suspend fun failOutboxSubmission(
+        entity: PendingSubmissionEntity,
+        decodedAttachments: List<CanonicalAttachment>,
+        errorMessage: String,
+    ) {
+        outboxRetryCounts.remove(entity.submissionId)
+        pendingSubmissionDao.markFailedNonAdmitted(entity.submissionId)
+        pendingSubmissionDao.deleteById(entity.submissionId)
+        val draftKey = SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)
+        workingState.update { state ->
+            val isOpenSession = state.matchesSession(
+                machineId = entity.machineId,
+                activeSessionId = entity.sessionId,
+                storedSessionId = entity.sessionId,
+            )
+            val baseDraft = if (isOpenSession) state.draftText else draftsBySession[draftKey].orEmpty()
+            val restoredDraft = if (baseDraft.isBlank()) {
+                entity.text
+            } else {
+                "${entity.text}\n$baseDraft"
+            }
+            draftsBySession[draftKey] = restoredDraft
+            val restoredAttachments = (attachmentsBySession[draftKey].orEmpty() + restoredDraftAttachments(decodedAttachments))
+                .take(MAX_DRAFT_ATTACHMENTS)
+            if (restoredAttachments.isNotEmpty()) {
+                attachmentsBySession[draftKey] = restoredAttachments
+            }
+            if (!isOpenSession) {
+                state.copy(
+                    statusNotice = "A queued prompt for another chat could not be sent and was returned to that chat's draft.",
+                )
+            } else {
+                state.copy(
+                    draftText = restoredDraft,
+                    draftAttachments = restoredAttachments,
+                    statusNotice = errorMessage,
+                )
+            }
+        }
+    }
+
+    private fun ActiveThreadWorkingState.matchesSession(
+        machineId: String,
+        activeSessionId: String?,
+        storedSessionId: String? = null,
+    ): Boolean {
+        if (this.machineId != machineId) return false
+        val matchesActive = !activeSessionId.isNullOrBlank() && this.activeSessionId == activeSessionId
+        val matchesStored = !storedSessionId.isNullOrBlank() &&
+            (this.storedSessionId == storedSessionId || this.activeSessionId == storedSessionId)
+        return matchesActive || matchesStored
     }
 
     private suspend fun reloadSessionSnapshotAndTranscript(
@@ -3381,6 +3497,7 @@ class ChatThreadViewModel internal constructor(
     companion object {
         const val DEFAULT_TRANSCRIPT_LIMIT: Int = 100
         const val MAX_DRAFT_ATTACHMENTS: Int = 4
+        const val MAX_OUTBOX_RETRIES: Int = 5
         const val DEFAULT_AUTO_TITLE_INITIAL_GRACE_MS: Long = 450L
         const val DEFAULT_AUTO_TITLE_PENDING_TIMEOUT_MS: Long = 8_000L
 

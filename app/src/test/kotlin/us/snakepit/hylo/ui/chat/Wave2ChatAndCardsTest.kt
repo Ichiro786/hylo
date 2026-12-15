@@ -13,7 +13,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -92,6 +95,7 @@ import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckTestTags
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -1340,9 +1344,15 @@ class Wave2ChatAndCardsTest {
         }
         sourceBitmap.recycle()
 
+        val oversizedContentUri = Uri.parse("content://com.example.gallery/photos/9001")
+        Shadows.shadowOf(context.contentResolver).registerInputStream(
+            oversizedContentUri,
+            ByteArrayInputStream(oversizedFile.readBytes()),
+        )
+
         val encoder = AndroidPhotoAttachmentEncoder(context = context)
         val encoded = runBlocking {
-            encoder.encode(Uri.fromFile(oversizedFile))
+            encoder.encode(oversizedContentUri)
         }
 
         assertEquals(2048, encoded.width)
@@ -1364,8 +1374,13 @@ class Wave2ChatAndCardsTest {
         val oversizeBytesFile = File(tempFolder.newFolder("oversize_bytes"), "too_big.jpg").apply {
             writeBytes(ByteArray(2_048) { 0x5A })
         }
+        val oversizeContentUri = Uri.parse("content://com.example.gallery/photos/9002")
+        Shadows.shadowOf(context.contentResolver).registerInputStream(
+            oversizeContentUri,
+            ByteArrayInputStream(oversizeBytesFile.readBytes()),
+        )
         try {
-            runBlocking { cappedEncoder.encode(Uri.fromFile(oversizeBytesFile)) }
+            runBlocking { cappedEncoder.encode(oversizeContentUri) }
             fail("Expected AndroidPhotoAttachmentEncoder to reject input exceeding maxInputBytes")
         } catch (expected: IOException) {
             assertTrue(expected.message.orEmpty().contains("larger than"))
@@ -1387,6 +1402,7 @@ class Wave2ChatAndCardsTest {
             chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
         }
 
+        val resolverShadow = Shadows.shadowOf(ApplicationProvider.getApplicationContext<Context>().contentResolver)
         val dir = tempFolder.newFolder("cap_photos")
         val uris = (1..6).map { index ->
             val file = File(dir, "pic_$index.jpg")
@@ -1397,7 +1413,9 @@ class Wave2ChatAndCardsTest {
                 assertTrue(bmp.compress(Bitmap.CompressFormat.JPEG, 80, out))
             }
             bmp.recycle()
-            Uri.fromFile(file)
+            val contentUri = Uri.parse("content://com.example.gallery/photos/910$index")
+            resolverShadow.registerInputStream(contentUri, ByteArrayInputStream(file.readBytes()))
+            contentUri
         }
 
         // First pick adds 3 images, second pick tries 3 more -> total caps strictly at 4
@@ -2083,7 +2101,7 @@ class Wave2ChatAndCardsTest {
             receivedRpcFrames.any {
                 it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
                     it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-1"
-            }
+            } && chatThreadVm.uiState.value.timeline.any { it is TimelineItem.UserMessage }
         }
         serverWs.send(
             """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-1","seq":2,"replay_epoch":"ep-w2","payload":{"text":"Here is an overview.","status":"complete"}}}""",
@@ -2109,7 +2127,7 @@ class Wave2ChatAndCardsTest {
             receivedRpcFrames.any {
                 it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
                     it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-2"
-            }
+            } && chatThreadVm.uiState.value.timeline.any { it is TimelineItem.UserMessage }
         }
         serverWs.send(
             """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-2","seq":3,"replay_epoch":"ep-w2","payload":{"text":"Comparison complete.","status":"complete"}}}""",
@@ -2145,7 +2163,7 @@ class Wave2ChatAndCardsTest {
             receivedRpcFrames.any {
                 it["method"]?.jsonPrimitive?.content == GatewayMethods.PROMPT_SUBMIT &&
                     it["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content == "sess-auto-3"
-            }
+            } && chatThreadVm.uiState.value.timeline.any { it is TimelineItem.UserMessage }
         }
         serverWs.send(
             """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-auto-3","seq":5,"replay_epoch":"ep-w2","payload":{"text":"Here is the architecture.","status":"complete"}}}""",
@@ -2573,5 +2591,35 @@ class Wave2ChatAndCardsTest {
         awaitCondition("model picker opened from subtitle pill") {
             composeTestRule.onAllNodesWithText("Model for this chat").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun chatsHub_longPressSessionOpensCenteredDialogMenu() {
+        runBlocking { seedPairedMachine() }
+        val (_, chatsHubVm, _) = mountStudioDeckWithWave2Chat()
+
+        awaitCondition("sessions loaded in chats hub") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-pinned-1" }
+        }
+
+        composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}sess-pinned-1")
+            .performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNode(isDialog()).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_SESSION_CONTEXT_MENU).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unpin").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Rename").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Archive").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Delete").assertIsDisplayed()
+
+        // Invoke Unpin from centered menu and verify menu dismisses and session unpins
+        composeTestRule.onNodeWithText("Unpin").performClick()
+        awaitCondition("session unpinned from centered context menu") {
+            chatsHubVm.uiState.value.sessions.firstOrNull { it.sessionId == "sess-pinned-1" }?.isPinned == false
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_SESSION_CONTEXT_MENU).assertDoesNotExist()
     }
 }

@@ -9,11 +9,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import us.snakepit.hylo.core.protocol.HyloJson
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -25,6 +29,8 @@ import javax.inject.Singleton
 
 fun interface VaultSecretKeyProvider {
     fun getOrCreateSecretKey(): SecretKey
+
+    fun deleteSecretKey() = Unit
 }
 
 /**
@@ -61,6 +67,16 @@ class AndroidKeyStoreSecretKeyProvider(
         return keyGenerator.generateKey()
     }
 
+    @Synchronized
+    override fun deleteSecretKey() {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER).apply {
+            load(null)
+        }
+        if (keyStore.containsAlias(keyAlias)) {
+            keyStore.deleteEntry(keyAlias)
+        }
+    }
+
     companion object {
         private const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val DEFAULT_KEY_ALIAS = "hylo_credential_vault_master_v1"
@@ -95,6 +111,7 @@ class KeystoreCredentialVault(
     )
 
     private val mutex = Mutex()
+    private var cachedMachines: Map<String, MachineCredentials>? = null
 
     override suspend fun getCredentials(machineId: String): MachineCredentials? =
         mutex.withLock {
@@ -189,36 +206,55 @@ class KeystoreCredentialVault(
     }
 
     private fun readAllLocked(): Map<String, MachineCredentials> {
-        if (!storageFile.exists()) return emptyMap()
+        cachedMachines?.let { return it }
+        if (!storageFile.exists()) {
+            return emptyMap<String, MachineCredentials>().also { cachedMachines = it }
+        }
         val envelope = storageFile.readBytes()
-        if (envelope.isEmpty()) return emptyMap()
-        if (envelope.size < MIN_ENVELOPE_BYTES) {
-            throw GeneralSecurityException("Truncated credential vault envelope (${envelope.size} bytes)")
+        if (envelope.isEmpty()) {
+            return emptyMap<String, MachineCredentials>().also { cachedMachines = it }
         }
+        return try {
+            if (envelope.size < MIN_ENVELOPE_BYTES) {
+                throw GeneralSecurityException("Truncated credential vault envelope (${envelope.size} bytes)")
+            }
 
-        val version = envelope[0].toInt() and 0xFF
-        if (version != ENVELOPE_VERSION) {
-            throw GeneralSecurityException("Unsupported credential vault version: $version")
+            val version = envelope[0].toInt() and 0xFF
+            if (version != ENVELOPE_VERSION) {
+                throw GeneralSecurityException("Unsupported credential vault version: $version")
+            }
+
+            val ivLength = envelope[1].toInt() and 0xFF
+            if (ivLength !in 12..16 || envelope.size <= 2 + ivLength + GCM_TAG_BYTES) {
+                throw GeneralSecurityException("Malformed credential vault IV length: $ivLength")
+            }
+
+            val iv = envelope.copyOfRange(2, 2 + ivLength)
+            val cipherBytes = envelope.copyOfRange(2 + ivLength, envelope.size)
+
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                secretKeyProvider.getOrCreateSecretKey(),
+                GCMParameterSpec(GCM_TAG_BITS, iv),
+            )
+            cipher.updateAAD(VAULT_AAD)
+            val plaintext = cipher.doFinal(cipherBytes)
+            val decoded = HyloJson.decodeFromString<EncryptedVaultPayload>(plaintext.toString(Charsets.UTF_8))
+            decoded.machines.toMap().also { cachedMachines = it }
+        } catch (_: GeneralSecurityException) {
+            recoverCorruptVaultLocked()
+        } catch (_: SerializationException) {
+            recoverCorruptVaultLocked()
+        } catch (_: IllegalArgumentException) {
+            recoverCorruptVaultLocked()
         }
+    }
 
-        val ivLength = envelope[1].toInt() and 0xFF
-        if (ivLength !in 12..16 || envelope.size <= 2 + ivLength + GCM_TAG_BYTES) {
-            throw GeneralSecurityException("Malformed credential vault IV length: $ivLength")
-        }
-
-        val iv = envelope.copyOfRange(2, 2 + ivLength)
-        val cipherBytes = envelope.copyOfRange(2 + ivLength, envelope.size)
-
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            secretKeyProvider.getOrCreateSecretKey(),
-            GCMParameterSpec(GCM_TAG_BITS, iv),
-        )
-        cipher.updateAAD(VAULT_AAD)
-        val plaintext = cipher.doFinal(cipherBytes)
-        val decoded = HyloJson.decodeFromString<EncryptedVaultPayload>(plaintext.toString(Charsets.UTF_8))
-        return decoded.machines
+    private fun recoverCorruptVaultLocked(): Map<String, MachineCredentials> {
+        runCatching { storageFile.delete() }
+        runCatching { secretKeyProvider.deleteSecretKey() }
+        return emptyMap<String, MachineCredentials>().also { cachedMachines = it }
     }
 
     private fun writeAllLocked(machines: Map<String, MachineCredentials>) {
@@ -231,6 +267,7 @@ class KeystoreCredentialVault(
             if (storageFile.exists()) {
                 storageFile.delete()
             }
+            cachedMachines = emptyMap()
             return
         }
 
@@ -256,10 +293,26 @@ class KeystoreCredentialVault(
             fos.write(envelope)
             fos.fd.sync()
         }
-        if (!tempFile.renameTo(storageFile)) {
-            tempFile.copyTo(storageFile, overwrite = true)
-            tempFile.delete()
+        try {
+            try {
+                Files.move(
+                    tempFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tempFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } catch (moveEx: Throwable) {
+            runCatching { tempFile.delete() }
+            throw moveEx
         }
+        cachedMachines = machines.toMap()
     }
 
     companion object {

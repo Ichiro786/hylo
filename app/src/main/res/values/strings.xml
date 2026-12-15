@@ -6,4 +6,12 @@
     <string name="widget_quick_launcher_desc">Start a new Hermes chat or jump straight to Agents, Routines, or Host.</string>
     <string name="widget_recent_chats_name">Hylo Recent Chats</string>
     <string name="widget_recent_chats_desc">Resume recent Hermes conversations or start a new chat from your home screen.</string>
+    <string name="widget_default_profile">\@default</string>
+    <string name="widget_action_new_chat">+ New Chat</string>
+    <string name="widget_action_agents">Agents</string>
+    <string name="widget_action_routines">Routines</string>
+    <string name="widget_action_host">Host</string>
+    <string name="widget_recent_chats_subtitle">\@default · Recent chats</string>
+    <string name="widget_action_new_short">+ New</string>
+    <string name="widget_recent_chats_empty">No recent chats yet. Tap + New to start.</string>
 </resources>

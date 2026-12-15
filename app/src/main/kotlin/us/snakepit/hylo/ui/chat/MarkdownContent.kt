@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -125,14 +125,18 @@ fun MarkdownContent(
 
     val context = LocalContext.current
     val resolvedUrlOpener = remember(onOpenUrl, context) {
-        onOpenUrl ?: { rawUrl ->
+        { rawUrl: String ->
             val safeUrl = GenUiSafetyFilter.sanitizeHttpUrl(rawUrl)
             if (safeUrl != null) {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (onOpenUrl != null) {
+                    onOpenUrl(safeUrl)
+                } else {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
-                    context.startActivity(intent)
                 }
             }
         }

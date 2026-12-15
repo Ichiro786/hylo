@@ -3,9 +3,13 @@ package us.snakepit.hylo.core.network
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.cash.turbine.test
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -45,9 +49,12 @@ import us.snakepit.hylo.core.protocol.HERMES_GATEWAY_SUBPROTOCOL
 import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.ProfileDescriptor
+import us.snakepit.hylo.core.security.DnsResolver
+import us.snakepit.hylo.core.security.EndpointRejectionReason
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -1338,5 +1345,260 @@ class GatewaySessionEngineTest {
         }
 
         engine.disconnect()
+    }
+
+    @Test
+    fun reconnectLoop_retriesTransientDnsFailuresInPreFlightAndMintTicketAndStopsOnPublicCleartext() = runTest {
+        val dnsLookups = AtomicInteger(0)
+        val returnPublicIp = AtomicBoolean(false)
+        val flakyValidator = EndpointSecurityValidator(
+            dnsResolver = DnsResolver {
+                val count = dnsLookups.incrementAndGet()
+                if (returnPublicIp.get()) {
+                    listOf(InetAddress.getByName("93.184.216.34"))
+                } else if (count == 1 || count == 3) {
+                    // Attempt 1 fails pre-flight validation; attempt 2 passes pre-flight (#2)
+                    // and fails mintWsTicket's validatePreFlight (#3) before recovering (#4+).
+                    throw UnknownHostException("temporary dns outage #$count")
+                } else {
+                    listOf(InetAddress.getByName("127.0.0.1"))
+                }
+            },
+        )
+        val flakyHttpClient = OkHttpClient.Builder()
+            .enforceCleartextEndpointSecurity(flakyValidator)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val flakyRefresh = TokenRefreshCoordinator(
+            okHttpClient = flakyHttpClient,
+            credentialVault = credentialVault,
+            endpointSecurityValidator = flakyValidator,
+        )
+        val flakyRest = HermesGatewayRestClient(
+            okHttpClient = flakyHttpClient,
+            credentialVault = credentialVault,
+            endpointSecurityValidator = flakyValidator,
+            tokenRefreshCoordinator = flakyRefresh,
+        )
+
+        val entity = MachineEntity(
+            machineId = "machine-dns",
+            displayName = "DNS Test",
+            baseUrl = "http://gateway.lan:${server.port}",
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = true,
+            activeProfileName = "default",
+            isPrimary = true,
+            createdAtEpochMs = 1_000L,
+        )
+        machineDao.upsert(entity)
+        credentialVault.saveNativeTokens(
+            machineId = entity.machineId,
+            accessToken = "at_dns",
+            refreshToken = "rt_dns",
+        )
+
+        val wsListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":false}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_CAPABILITIES -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-dns","profile_id":"default","authority_epoch":1,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                    )
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_dns","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(wsListener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engine = GatewaySessionEngine(
+            okHttpClient = flakyHttpClient,
+            restClient = flakyRest,
+            tokenRefreshCoordinator = flakyRefresh,
+            endpointSecurityValidator = flakyValidator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = backgroundScope,
+            initialBackoffMs = 50L,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        engine.connectionState.test {
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+            engine.connect(entity.machineId)
+            assertTrue(awaitItem() is ConnectionStatus.Connecting)
+
+            // Retry #1: pre-flight DNS failure
+            val retry1 = awaitItem()
+            assertTrue("Expected Reconnecting on pre-flight DNS failure, got $retry1", retry1 is ConnectionStatus.Reconnecting)
+            advanceTimeBy(50L)
+            runCurrent()
+
+            // Retry #2: mintWsTicket validatePreFlight DNS failure
+            val retry2 = awaitItem()
+            assertTrue("Expected Reconnecting on ticket DNS failure, got $retry2", retry2 is ConnectionStatus.Reconnecting)
+            advanceTimeBy(100L)
+            runCurrent()
+
+            // Lookup #4+ succeeds -> Connected
+            assertTrue(awaitItem() is ConnectionStatus.Connected)
+            assertTrue(dnsLookups.get() >= 4)
+
+            // Non-transient policy rejection (PUBLIC_CLEARTEXT_FORBIDDEN) must stop in Disconnected
+            returnPublicIp.set(true)
+            trackedServerSockets.first().close(1012, "restart")
+            assertTrue(awaitItem() is ConnectionStatus.Reconnecting)
+            advanceTimeBy(50L)
+            runCurrent()
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        engine.disconnect()
+        flakyHttpClient.connectionPool.evictAll()
+    }
+
+    @Test
+    fun rootExceptionHandler_transitionsToReconnectingAndSchedulesActualReconnect() = runTest {
+        val machine = seedMachine(accessToken = "at_recover")
+        val daoCalls = AtomicInteger(0)
+        val flakyMachineDao = object : MachineDao by machineDao {
+            override suspend fun getMachineById(machineId: String): MachineEntity? {
+                if (daoCalls.incrementAndGet() == 1) {
+                    throw IllegalStateException("Transient storage error")
+                }
+                return machineDao.getMachineById(machineId)
+            }
+        }
+
+        val wsListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":false}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_CAPABILITIES -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-rec","profile_id":"default","authority_epoch":1,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                    )
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_rec","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(wsListener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val supervisorEngineScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = flakyMachineDao,
+            agentProfileDao = agentProfileDao,
+            scope = supervisorEngineScope,
+            initialBackoffMs = 50L,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        try {
+            engine.connectionState.test {
+                assertEquals(ConnectionStatus.Disconnected, awaitItem())
+                engine.connect(machine.machineId)
+                assertTrue(awaitItem() is ConnectionStatus.Connecting)
+
+                val reconnecting = awaitItem()
+                assertTrue("Expected Reconnecting after uncaught error, got $reconnecting", reconnecting is ConnectionStatus.Reconnecting)
+
+                advanceTimeBy(50L)
+                runCurrent()
+
+                var recovered = awaitItem()
+                if (recovered is ConnectionStatus.Connecting) {
+                    recovered = awaitItem()
+                }
+                assertTrue("Expected Connected after recovery, got $recovered", recovered is ConnectionStatus.Connected)
+                cancelAndIgnoreRemainingEvents()
+            }
+        } finally {
+            engine.disconnect()
+            supervisorEngineScope.cancel()
+        }
+    }
+
+    @Test
+    fun tokenRefreshCoordinator_boundsOversizedResponseBody() = runTest {
+        val machine = seedMachine(accessToken = "at_old", refreshToken = "rt_old")
+        val oversizedBody = """{"access_token":"${"x".repeat(128 * 1024)}","refresh_token":"rt_new"}"""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/auth/native/refresh" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(oversizedBody)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val outcome = refreshCoordinator.refresh(
+            machineId = machine.machineId,
+            baseUrl = baseUrl(),
+            allowPrivateCleartext = true,
+            failedAccessToken = "at_old",
+        )
+        assertTrue("Expected TransientFailure on truncated oversized payload, got $outcome", outcome is AuthRefreshOutcome.TransientFailure)
+        val transient = outcome as AuthRefreshOutcome.TransientFailure
+        assertTrue(transient.error is GatewayNetworkError.MalformedResponse)
     }
 }

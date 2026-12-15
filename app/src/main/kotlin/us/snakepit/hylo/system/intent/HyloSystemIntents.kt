@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.edit
 import us.snakepit.hylo.MainActivity
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 sealed interface HyloSystemAction {
     data class OpenSession(
@@ -21,6 +24,7 @@ sealed interface HyloSystemAction {
         val initialText: String? = null,
         val sharedImageUris: List<Uri> = emptyList(),
         val profileOverride: String? = null,
+        val requiresConfirmation: Boolean = false,
     ) : HyloSystemAction
 
     data class SelectDestination(
@@ -42,6 +46,33 @@ object HyloSystemIntents {
     const val EXTRA_SESSION_MODEL: String = "us.snakepit.hylo.extra.SESSION_MODEL"
     const val EXTRA_DESTINATION: String = "us.snakepit.hylo.extra.DESTINATION"
     const val EXTRA_INITIAL_TEXT: String = "us.snakepit.hylo.extra.INITIAL_TEXT"
+    const val EXTRA_INTERNAL_TOKEN: String = "us.snakepit.hylo.extra.INTERNAL_TOKEN"
+
+    private const val INTERNAL_PREFS_NAME: String = "hylo_internal_intent_auth"
+    private const val PREF_INTERNAL_TOKEN: String = "internal_token"
+    private const val TOKEN_BYTES: Int = 32
+
+    @Synchronized
+    internal fun getOrCreateInternalToken(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(INTERNAL_PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(PREF_INTERNAL_TOKEN, null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+
+        val bytes = ByteArray(TOKEN_BYTES)
+        SecureRandom().nextBytes(bytes)
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit { putString(PREF_INTERNAL_TOKEN, generated) }
+        return generated
+    }
+
+    private fun hasValidInternalToken(context: Context, intent: Intent): Boolean {
+        val provided = intent.getStringExtra(EXTRA_INTERNAL_TOKEN) ?: return false
+        val expected = getOrCreateInternalToken(context)
+        return MessageDigest.isEqual(
+            provided.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
+    }
 
     fun newChatIntent(
         context: Context,
@@ -50,6 +81,7 @@ object HyloSystemIntents {
     ): Intent = Intent(context, MainActivity::class.java).apply {
         action = ACTION_NEW_CHAT
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
         if (!profileOverride.isNullOrBlank()) putExtra(EXTRA_PROFILE_NAME, profileOverride)
         if (!initialText.isNullOrBlank()) putExtra(EXTRA_INITIAL_TEXT, initialText)
     }
@@ -64,6 +96,7 @@ object HyloSystemIntents {
     ): Intent = Intent(context, MainActivity::class.java).apply {
         action = ACTION_OPEN_SESSION
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
         putExtra(EXTRA_MACHINE_ID, machineId)
         putExtra(EXTRA_PROFILE_NAME, profileName)
         putExtra(EXTRA_SESSION_ID, sessionId)
@@ -77,6 +110,7 @@ object HyloSystemIntents {
     ): Intent = Intent(context, MainActivity::class.java).apply {
         action = ACTION_OPEN_DESTINATION
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
         putExtra(EXTRA_DESTINATION, destination.name)
     }
 
@@ -91,15 +125,20 @@ object HyloSystemIntents {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    fun parseSystemAction(intent: Intent?): HyloSystemAction? {
+    fun parseSystemAction(context: Context, intent: Intent?): HyloSystemAction? {
         if (intent == null) return null
         return when (intent.action) {
-            ACTION_NEW_CHAT -> HyloSystemAction.StartNewChat(
-                initialText = sanitizeSharedText(intent.getStringExtra(EXTRA_INITIAL_TEXT)),
-                profileOverride = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim()?.takeIf { it.isNotBlank() },
-            )
+            ACTION_NEW_CHAT -> {
+                if (!hasValidInternalToken(context, intent)) return null
+                HyloSystemAction.StartNewChat(
+                    initialText = sanitizeSharedText(intent.getStringExtra(EXTRA_INITIAL_TEXT)),
+                    profileOverride = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim()?.takeIf { it.isNotBlank() },
+                    requiresConfirmation = false,
+                )
+            }
 
             ACTION_OPEN_SESSION -> {
+                if (!hasValidInternalToken(context, intent)) return null
                 val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
                 if (sessionId.isBlank()) {
                     null
@@ -115,14 +154,15 @@ object HyloSystemIntents {
             }
 
             ACTION_OPEN_DESTINATION -> {
+                if (!hasValidInternalToken(context, intent)) return null
                 val rawDest = intent.getStringExtra(EXTRA_DESTINATION).orEmpty()
                 val destination = TopLevelDestination.entries.firstOrNull { it.name == rawDest }
                     ?: return null
                 HyloSystemAction.SelectDestination(destination)
             }
 
-            Intent.ACTION_SEND -> parseShareSendIntent(intent)
-            Intent.ACTION_SEND_MULTIPLE -> parseShareMultipleIntent(intent)
+            Intent.ACTION_SEND -> parseShareSendIntent(context, intent)
+            Intent.ACTION_SEND_MULTIPLE -> parseShareMultipleIntent(context, intent)
             else -> null
         }
     }
@@ -137,6 +177,7 @@ object HyloSystemIntents {
             Intent.ACTION_SEND_MULTIPLE,
             -> {
                 intent.action = null
+                intent.removeExtra(EXTRA_INTERNAL_TOKEN)
                 intent.removeExtra(EXTRA_MACHINE_ID)
                 intent.removeExtra(EXTRA_PROFILE_NAME)
                 intent.removeExtra(EXTRA_SESSION_ID)
@@ -152,7 +193,7 @@ object HyloSystemIntents {
     }
 
     @Suppress("DEPRECATION")
-    private fun parseShareSendIntent(intent: Intent): HyloSystemAction? {
+    private fun parseShareSendIntent(context: Context, intent: Intent): HyloSystemAction? {
         val combinedText = combineSubjectAndBody(
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             body = intent.getStringExtra(Intent.EXTRA_TEXT),
@@ -162,7 +203,11 @@ object HyloSystemIntents {
         } else {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
-        val imageUris = if (streamUri != null && (intent.type?.startsWith("image/") == true || combinedText == null)) {
+        val imageUris = if (
+            streamUri != null &&
+            isSafeExternalImageUri(context, streamUri) &&
+            (intent.type?.startsWith("image/") == true || combinedText == null)
+        ) {
             listOf(streamUri)
         } else {
             emptyList()
@@ -171,24 +216,26 @@ object HyloSystemIntents {
         return HyloSystemAction.StartNewChat(
             initialText = combinedText,
             sharedImageUris = imageUris,
+            requiresConfirmation = true,
         )
     }
 
     @Suppress("DEPRECATION")
-    private fun parseShareMultipleIntent(intent: Intent): HyloSystemAction? {
+    private fun parseShareMultipleIntent(context: Context, intent: Intent): HyloSystemAction? {
         val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        }
+        }.filter { isSafeExternalImageUri(context, it) }
         val combinedText = combineSubjectAndBody(
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             body = intent.getStringExtra(Intent.EXTRA_TEXT),
         )
-        if (uris.isEmpty() && combinedText == null) return null
+        if (uris.isEmpty() && combinedText.isNullOrBlank()) return null
         return HyloSystemAction.StartNewChat(
             initialText = combinedText,
             sharedImageUris = uris,
+            requiresConfirmation = true,
         )
     }
 
@@ -209,4 +256,19 @@ object HyloSystemIntents {
         ?.trim()
         ?.takeIf { it.isNotBlank() }
         ?.take(MAX_SHARED_TEXT_CHARS)
+}
+
+internal fun isSafeExternalImageUri(context: Context, uri: Uri): Boolean {
+    if (!uri.scheme.equals("content", ignoreCase = true)) return false
+    val rawAuthority = uri.authority?.trim().orEmpty()
+    if (rawAuthority.isEmpty()) return false
+    val authority = rawAuthority.substringAfterLast('@')
+    if (authority.isEmpty()) return false
+    val pkg = context.packageName
+    if (authority.equals(pkg, ignoreCase = true) ||
+        authority.startsWith("$pkg.", ignoreCase = true)
+    ) {
+        return false
+    }
+    return true
 }

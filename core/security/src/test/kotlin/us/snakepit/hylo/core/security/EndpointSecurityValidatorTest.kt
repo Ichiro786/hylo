@@ -317,7 +317,7 @@ class EndpointSecurityValidatorTest {
         assertEquals(rawCfSecret, alphaReloaded?.customHeaders?.get("CF-Access-Client-Secret"))
         assertEquals(rawSession, vaultReader.getCredentials("machine-beta")?.bearerToken)
 
-        // Flip last byte (inside AES-GCM auth tag) -> must fail closed with GeneralSecurityException
+        // Flip last byte (inside AES-GCM auth tag) -> must reject tampered data, wipe corrupt vault, and return null
         val tampered = vaultFile.readBytes()
         tampered[tampered.lastIndex] = (tampered.last().toInt() xor 0xFF).toByte()
         vaultFile.writeBytes(tampered)
@@ -326,11 +326,7 @@ class EndpointSecurityValidatorTest {
             storageFile = vaultFile,
             secretKeyProvider = { secretKey },
         )
-        try {
-            tamperedReader.getCredentials("machine-alpha")
-            fail("Expected tampered AES-GCM vault file to throw GeneralSecurityException")
-        } catch (expected: GeneralSecurityException) {
-            // Expected AEADBadTagException (subclass of GeneralSecurityException)
-        }
+        assertNull(tamperedReader.getCredentials("machine-alpha"))
+        assertFalse("Corrupted vault file should be removed during recovery", vaultFile.exists())
     }
 }

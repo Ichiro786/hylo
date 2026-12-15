@@ -229,31 +229,34 @@ class Wave5SystemIntegrationTest {
             putExtra(Intent.EXTRA_SUBJECT, "Android 16 Docs")
             putExtra(Intent.EXTRA_TEXT, "https://developer.android.com/live-updates")
         }
-        val parsedText = HyloSystemIntents.parseSystemAction(textShare) as HyloSystemAction.StartNewChat
+        val parsedText = HyloSystemIntents.parseSystemAction(context, textShare) as HyloSystemAction.StartNewChat
         assertEquals(
             "Android 16 Docs\nhttps://developer.android.com/live-updates",
             parsedText.initialText,
         )
         assertTrue(parsedText.sharedImageUris.isEmpty())
+        assertTrue(parsedText.requiresConfirmation)
         HyloSystemIntents.clearConsumedSystemAction(textShare)
-        assertNull(HyloSystemIntents.parseSystemAction(textShare))
+        assertNull(HyloSystemIntents.parseSystemAction(context, textShare))
 
         val imageUri = Uri.parse("content://media/external/images/media/77")
         val imageShare = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, imageUri)
         }
-        val parsedImage = HyloSystemIntents.parseSystemAction(imageShare) as HyloSystemAction.StartNewChat
+        val parsedImage = HyloSystemIntents.parseSystemAction(context, imageShare) as HyloSystemAction.StartNewChat
         assertEquals(listOf(imageUri), parsedImage.sharedImageUris)
+        assertTrue(parsedImage.requiresConfirmation)
 
         val multiShare = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = "image/*"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(imageUri))
             putExtra(Intent.EXTRA_TEXT, "Inspect these screenshots")
         }
-        val parsedMulti = HyloSystemIntents.parseSystemAction(multiShare) as HyloSystemAction.StartNewChat
+        val parsedMulti = HyloSystemIntents.parseSystemAction(context, multiShare) as HyloSystemAction.StartNewChat
         assertEquals("Inspect these screenshots", parsedMulti.initialText)
         assertEquals(listOf(imageUri), parsedMulti.sharedImageUris)
+        assertTrue(parsedMulti.requiresConfirmation)
 
         val openSession = HyloSystemIntents.openSessionIntent(
             context = context,
@@ -262,13 +265,13 @@ class Wave5SystemIntegrationTest {
             sessionId = "sess-99",
             title = "Refactor",
         )
-        val parsedSession = HyloSystemIntents.parseSystemAction(openSession) as HyloSystemAction.OpenSession
+        val parsedSession = HyloSystemIntents.parseSystemAction(context, openSession) as HyloSystemAction.OpenSession
         assertEquals("m-1", parsedSession.machineId)
         assertEquals("coder", parsedSession.profileName)
         assertEquals("sess-99", parsedSession.sessionId)
 
         val openRoutines = HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
-        val parsedDest = HyloSystemIntents.parseSystemAction(openRoutines) as HyloSystemAction.SelectDestination
+        val parsedDest = HyloSystemIntents.parseSystemAction(context, openRoutines) as HyloSystemAction.SelectDestination
         assertEquals(TopLevelDestination.ROUTINES, parsedDest.destination)
     }
 
@@ -421,7 +424,7 @@ class Wave5SystemIntegrationTest {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, hugeText)
         }
-        val parsedSingle = HyloSystemIntents.parseSystemAction(shareSingle) as HyloSystemAction.StartNewChat
+        val parsedSingle = HyloSystemIntents.parseSystemAction(context, shareSingle) as HyloSystemAction.StartNewChat
         assertEquals(HyloSystemIntents.MAX_SHARED_TEXT_CHARS, parsedSingle.initialText?.length)
 
         val shareMulti = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -429,13 +432,16 @@ class Wave5SystemIntegrationTest {
             putExtra(Intent.EXTRA_SUBJECT, "Crash log")
             putExtra(Intent.EXTRA_TEXT, hugeText)
         }
-        val parsedMulti = HyloSystemIntents.parseSystemAction(shareMulti) as HyloSystemAction.StartNewChat
+        val parsedMulti = HyloSystemIntents.parseSystemAction(context, shareMulti) as HyloSystemAction.StartNewChat
         assertTrue(parsedMulti.initialText?.startsWith("Crash log\n") == true)
         assertEquals(HyloSystemIntents.MAX_SHARED_TEXT_CHARS, parsedMulti.initialText?.length)
 
-        val blankSession = Intent(HyloSystemIntents.ACTION_OPEN_SESSION).apply {
-            putExtra(HyloSystemIntents.EXTRA_SESSION_ID, "   ")
-        }
-        assertNull(HyloSystemIntents.parseSystemAction(blankSession))
+        val blankSession = HyloSystemIntents.openSessionIntent(
+            context = context,
+            machineId = "m-1",
+            profileName = "default",
+            sessionId = "   ",
+        )
+        assertNull(HyloSystemIntents.parseSystemAction(context, blankSession))
     }
 }

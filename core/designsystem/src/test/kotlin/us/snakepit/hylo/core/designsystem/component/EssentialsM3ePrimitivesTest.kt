@@ -34,6 +34,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -343,5 +344,48 @@ class EssentialsM3ePrimitivesTest {
         composeTestRule.onNodeWithTag("frosted_nav_HOST").performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, selectedIndex)
+    }
+
+    @Test
+    fun centeredSegmentedMenu_rendersInDialogWithHeaderSpotlightAndActions() {
+        var expanded by mutableStateOf(true)
+        var actionClicks by mutableIntStateOf(0)
+        var spotlightDuringOpen: Any? = null
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                spotlightDuringOpen = LocalHyloSpotlightMenuState.current.activeKey
+                HyloCenteredSegmentedMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    title = "Gateway Throughput",
+                    subtitle = "@default · 4 msgs",
+                    spotlightKey = "sess_1",
+                    modifier = Modifier.testTag("centered_menu"),
+                ) {
+                    HyloSegmentedMenuItem(
+                        text = "Rename",
+                        icon = Icons.Rounded.Edit,
+                        onClick = {
+                            expanded = false
+                            actionClicks += 1
+                        },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(isDialog()).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("centered_menu").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Gateway Throughput").assertIsDisplayed()
+        composeTestRule.onNodeWithText("@default · 4 msgs").assertIsDisplayed()
+        assertEquals("sess_1", spotlightDuringOpen)
+
+        composeTestRule.onNodeWithText("Rename").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, actionClicks)
+        composeTestRule.onNodeWithTag("centered_menu").assertDoesNotExist()
+        assertEquals(null, spotlightDuringOpen)
     }
 }

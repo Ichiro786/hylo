@@ -351,7 +351,7 @@ class LoopbackPkceSession internal constructor(
         const val HYLO_AUTH_COMPLETE_INTENT_URI =
             "intent://auth-complete#Intent;scheme=hylo;package=us.snakepit.hylo;end"
 
-        const val DEFAULT_CLIENT_READ_TIMEOUT_MS = 5_000
+        const val DEFAULT_CLIENT_READ_TIMEOUT_MS = 2_000
         const val MAX_LINE_BYTES = 8_192
         private const val MAX_HEADER_LINES = 64
         private val MAX_SO_TIMEOUT_MS = Int.MAX_VALUE.toLong()

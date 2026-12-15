@@ -2,6 +2,19 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.1.0] - 2026-12-15
+
+### Added
+- **Centered Session Context Menu (`HyloCenteredSegmentedMenu`)**: Long-pressing a session in the Chats Hub now opens a centered Material 3 Expressive dialog menu with the session title and profile metadata for easier one-handed reach, while keeping background spotlight dimming.
+- **Share Sheet Confirmation**: External Android Share Sheet intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) now confirm before creating a new chat session and attaching shared text or images.
+- **Android 12+ Data Extraction Rules**: Added explicit `data_extraction_rules.xml` backup/transfer exclusions alongside `allowBackup="false"`.
+
+### Security & Reliability
+- **Link Preview SSRF Hardening**: Added `PublicOnlyDns` and a dedicated hardened Coil `ImageLoader` for chat link previews to block loopback, RFC1918, CGNAT, link-local, ULA, and IPv4-mapped IPv6 targets across HTML and image fetches.
+- **Internal Intent Authentication**: Signed internal deep links from notifications, Quick Settings tiles, and home widgets with an app-private random token (`EXTRA_INTERNAL_TOKEN`).
+- **Vault, WebSocket & Chat Thread Hardening**: Hardened `KeystoreCredentialVault`, `LoopbackPkceServer`, `GatewaySessionEngine`, `TokenRefreshCoordinator`, `ChatThreadViewModel`, and `MarkdownContent`, and migrated image orientation parsing to `androidx.exifinterface:1.4.1`.
+- **Release Optimization**: Enabled R8 minification and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) for release builds.
+
 ## [1.0.0] - 2026-12-15
 
 Initial public release targeting Android 10+ (API 29, target SDK 36 / Android 16) and built with Jetpack Compose Material 3 Expressive (`1.5.0`) for the canonical **Hermes Gateway Webapp**.

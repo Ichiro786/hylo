@@ -3,7 +3,7 @@
 package us.snakepit.hylo.ui.shell
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -122,6 +122,7 @@ import us.snakepit.hylo.core.designsystem.motion.LocalHyloCalmerMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.genui.safety.GenUiSafetyFilter
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.ui.agents.AgentsStudioScreen
 import us.snakepit.hylo.ui.agents.AgentsStudioUiState
@@ -238,12 +239,19 @@ fun StudioDeckShell(
     }
 
     val context = LocalContext.current
-    val effectiveLaunchUrl: (String) -> Unit = onLaunchExternalUrl ?: { rawUrl ->
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val effectiveLaunchUrl: (String) -> Unit = { rawUrl ->
+        val safeUrl = GenUiSafetyFilter.sanitizeHttpUrl(rawUrl)
+        if (safeUrl != null) {
+            if (onLaunchExternalUrl != null) {
+                onLaunchExternalUrl(safeUrl)
+            } else {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
             }
-            context.startActivity(intent)
         }
     }
 
@@ -677,7 +685,6 @@ private fun StudioMainWorkspace(
     uiState: StudioDeckUiState,
     useWideRail: Boolean,
     isExpandedWindow: Boolean,
-    hideCompactChromeForRoom: Boolean = false,
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
     agentsStudioState: AgentsStudioUiState,
@@ -698,8 +705,9 @@ private fun StudioMainWorkspace(
     onReconnect: () -> Unit,
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
-    onLinkPreviewsChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    hideCompactChromeForRoom: Boolean = false,
+    onLinkPreviewsChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -837,13 +845,13 @@ private fun StudioMainWorkspace(
 private fun StudioChatsHubWorkspace(
     useWideRail: Boolean,
     isExpandedWindow: Boolean,
-    linkPreviewsEnabled: Boolean = true,
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
     chatsHubViewModel: ChatsHubViewModel?,
     chatThreadViewModel: ChatThreadViewModel?,
     onOpenAgentSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
+    linkPreviewsEnabled: Boolean = true,
 ) {
     val onOpenSession: (us.snakepit.hylo.core.database.entity.SessionSummaryEntity) -> Unit = { session ->
         chatThreadViewModel?.openExistingSession(

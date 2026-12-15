@@ -37,9 +37,7 @@ class HyloQuickSettingsTileService : TileService() {
         val tile = qsTile ?: return
         tile.state = Tile.STATE_ACTIVE
         tile.label = "Hylo Chat"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = "New chat"
-        }
+        tile.subtitle = "New chat"
         tile.updateTile()
 
         tileScope?.cancel()
@@ -53,7 +51,7 @@ class HyloQuickSettingsTileService : TileService() {
                 }.getOrNull()
 
                 val profile = primary?.activeProfileName?.takeIf { it.isNotBlank() }
-                if (profile != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (profile != null) {
                     withContext(Dispatchers.Main) {
                         qsTile?.let { activeTile ->
                             activeTile.subtitle = "@$profile"

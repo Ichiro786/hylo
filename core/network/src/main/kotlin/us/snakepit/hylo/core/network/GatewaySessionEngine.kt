@@ -70,6 +70,7 @@ import us.snakepit.hylo.core.protocol.decodeGatewayEvent
 import us.snakepit.hylo.core.protocol.decodeServerRequestPayload
 import us.snakepit.hylo.core.protocol.parseIncomingRpcFrame
 import us.snakepit.hylo.core.security.CredentialVault
+import us.snakepit.hylo.core.security.EndpointRejectionReason
 import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import java.io.IOException
@@ -163,6 +164,7 @@ class GatewaySessionEngine(
     private val connectedSessionRef = AtomicReference<ConnectedSocketSession?>(null)
     private val stateLock = Any()
     private var connectionJob: Job? = null
+    private var recoveryJob: Job? = null
 
     private val perMachineWatermarks = ConcurrentHashMap<String, ConcurrentHashMap<String, ReplayWatermark>>()
 
@@ -173,15 +175,27 @@ class GatewaySessionEngine(
         if (_connectionState.value is ConnectionStatus.ReauthRequired) {
             return@CoroutineExceptionHandler
         }
-        _connectionState.value = if (machineId.isNotEmpty()) {
-            ConnectionStatus.Reconnecting(
+        if (machineId.isNotEmpty()) {
+            _connectionState.value = ConnectionStatus.Reconnecting(
                 machineId = machineId,
                 attempt = 1,
                 nextDelayMs = initialBackoffMs,
                 lastError = throwable.message ?: throwable::class.java.simpleName,
             )
+            synchronized(stateLock) {
+                recoveryJob?.cancel()
+                recoveryJob = scope.launch {
+                    delay(initialBackoffMs)
+                    if (_activeMachineId.value == machineId &&
+                        _connectionState.value !is ConnectionStatus.ReauthRequired &&
+                        _connectionState.value !is ConnectionStatus.Disconnected
+                    ) {
+                        connect(machineId = machineId, force = true)
+                    }
+                }
+            }
         } else {
-            ConnectionStatus.Disconnected
+            _connectionState.value = ConnectionStatus.Disconnected
         }
     }
 
@@ -386,6 +400,8 @@ class GatewaySessionEngine(
             }
 
             connectionJob?.cancel()
+            recoveryJob?.cancel()
+            recoveryJob = null
             connectedSessionRef.set(null)
             closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "switching session")
             _activeMachineId.value = machineId
@@ -415,6 +431,8 @@ class GatewaySessionEngine(
         synchronized(stateLock) {
             connectionJob?.cancel()
             connectionJob = null
+            recoveryJob?.cancel()
+            recoveryJob = null
             _activeMachineId.value = null
             connectedSessionRef.set(null)
             _pendingServerRequests.value = emptyList()
@@ -462,7 +480,14 @@ class GatewaySessionEngine(
                         allowPrivateCleartext = machine.allowPrivateCleartext,
                     )
                 }
-            } catch (_: EndpointSecurityException) {
+            } catch (securityEx: EndpointSecurityException) {
+                if (securityEx.reason == EndpointRejectionReason.DNS_RESOLUTION_FAILED) {
+                    if (_connectionState.value is ConnectionStatus.ReauthRequired) return
+                    val backoffMs = scheduleBackoff(machineId, reconnectAttempt, securityEx.message)
+                    reconnectAttempt++
+                    delay(backoffMs)
+                    continue
+                }
                 _connectionState.value = ConnectionStatus.Disconnected
                 return
             }
@@ -485,6 +510,13 @@ class GatewaySessionEngine(
                         return
                     }
                     is GatewayNetworkError.EndpointRejected -> {
+                        if (err.reason == EndpointRejectionReason.DNS_RESOLUTION_FAILED) {
+                            if (_connectionState.value is ConnectionStatus.ReauthRequired) return
+                            val backoffMs = scheduleBackoff(machineId, reconnectAttempt, err.message)
+                            reconnectAttempt++
+                            delay(backoffMs)
+                            continue
+                        }
                         _connectionState.value = ConnectionStatus.Disconnected
                         return
                     }

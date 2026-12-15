@@ -1,5 +1,6 @@
 package us.snakepit.hylo.core.network.di
 
+import android.util.Log
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -49,8 +50,9 @@ object NetworkModule {
     fun provideGatewayEngineScope(): CoroutineScope = CoroutineScope(
         SupervisorJob() +
             Dispatchers.IO +
-            CoroutineExceptionHandler { _, _ ->
+            CoroutineExceptionHandler { _, throwable ->
                 // Root application-scope uncaught exception guard for background gateway jobs.
+                Log.w("NetworkModule", "Uncaught gateway scope error: ${throwable::class.java.simpleName}")
             },
     )
 

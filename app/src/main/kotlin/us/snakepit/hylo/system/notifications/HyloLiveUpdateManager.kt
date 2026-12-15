@@ -6,13 +6,13 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -610,9 +610,9 @@ class HyloLiveUpdateManager @Inject constructor(
         private const val APPROVAL_NOTIFICATION_BASE_ID: Int = 5200
         private const val EXTRA_REQUEST_PROMOTED_ONGOING: String = "android.requestPromotedOngoing"
 
-        private val COLOR_SEGMENT_THINKING: Int = Color.parseColor("#6246EA")
-        private val COLOR_SEGMENT_TOOLS: Int = Color.parseColor("#007A87")
-        private val COLOR_SEGMENT_STREAMING: Int = Color.parseColor("#1F7A5A")
+        private val COLOR_SEGMENT_THINKING: Int = "#6246EA".toColorInt()
+        private val COLOR_SEGMENT_TOOLS: Int = "#007A87".toColorInt()
+        private val COLOR_SEGMENT_STREAMING: Int = "#1F7A5A".toColorInt()
 
         fun approvalNotificationId(requestId: String): Int =
             APPROVAL_NOTIFICATION_BASE_ID + (requestId.hashCode() and 0x0FFF)

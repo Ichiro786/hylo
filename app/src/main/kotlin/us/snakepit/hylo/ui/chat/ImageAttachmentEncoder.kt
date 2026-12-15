@@ -4,13 +4,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import us.snakepit.hylo.system.intent.isSafeExternalImageUri
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -51,6 +53,9 @@ class AndroidPhotoAttachmentEncoder(
 ) : PhotoAttachmentEncoder {
 
     override suspend fun encode(uri: Uri): EncodedPhotoAttachment = withContext(ioDispatcher) {
+        if (!isSafeExternalImageUri(context, uri)) {
+            throw IOException("Unsupported or disallowed image URI")
+        }
         val resolver = context.contentResolver
         val detectedMime = resolver.getType(uri)?.lowercase().orEmpty()
         val displayName = resolveDisplayName(uri) ?: "photo.jpg"
@@ -131,7 +136,7 @@ class AndroidPhotoAttachmentEncoder(
                 val ratio = maxDimensionPx.toFloat() / longest.toFloat()
                 val targetW = (baseBitmap.width * ratio).roundToInt().coerceAtLeast(1)
                 val targetH = (baseBitmap.height * ratio).roundToInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(baseBitmap, targetW, targetH, true)
+                baseBitmap.scale(targetW, targetH)
             } else {
                 baseBitmap
             }

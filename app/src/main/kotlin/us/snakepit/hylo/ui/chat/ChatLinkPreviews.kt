@@ -1,7 +1,8 @@
 package us.snakepit.hylo.ui.chat
 
+import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,19 +40,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.serviceLoaderEnabled
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.genui.safety.GenUiSafetyFilter
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -78,6 +88,9 @@ private object NoOpChatLinkPreviewFetcher : ChatLinkPreviewFetcher {
 
 val LocalChatLinkPreviewFetcher: ProvidableCompositionLocal<ChatLinkPreviewFetcher> =
     staticCompositionLocalOf { NoOpChatLinkPreviewFetcher }
+
+val LocalLinkPreviewImageLoader: ProvidableCompositionLocal<ImageLoader?> =
+    staticCompositionLocalOf { null }
 
 private val FENCED_CODE_BACKTICK_REGEX = Regex("""```[\s\S]*?```|~~~[\s\S]*?~~~""")
 private val INLINE_CODE_SPAN_REGEX = Regex("""`+[^`\n]*?`+""")
@@ -124,6 +137,60 @@ fun extractPreviewableUrls(
     return seen.toList()
 }
 
+internal fun isPublicPreviewAddress(
+    addr: InetAddress,
+    allowLoopbackForTests: Boolean = false,
+): Boolean {
+    if (allowLoopbackForTests && addr.isLoopbackAddress) {
+        return true
+    }
+    if (addr.isAnyLocalAddress ||
+        addr.isLoopbackAddress ||
+        addr.isLinkLocalAddress ||
+        addr.isSiteLocalAddress ||
+        addr.isMulticastAddress
+    ) {
+        return false
+    }
+    val bytes = addr.address
+    if (bytes.size == 4) {
+        return isPublicIpv4(bytes[0].toInt() and 0xFF, bytes[1].toInt() and 0xFF)
+    } else if (bytes.size == 16) {
+        // IPv4-mapped IPv6 ::ffff:0:0/96 or IPv4-compatible IPv6 ::w.x.y.z
+        val isIpv4Mapped = (0..9).all { bytes[it] == 0.toByte() } &&
+            bytes[10] == 0xFF.toByte() &&
+            bytes[11] == 0xFF.toByte()
+        val isIpv4Compatible = (0..11).all { bytes[it] == 0.toByte() }
+        if (isIpv4Mapped || isIpv4Compatible) {
+            val b0 = bytes[12].toInt() and 0xFF
+            val b1 = bytes[13].toInt() and 0xFF
+            if (allowLoopbackForTests && b0 == 127) {
+                return true
+            }
+            return isPublicIpv4(b0, b1)
+        }
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        // Unique Local IPv6 fc00::/7
+        if ((b0 and 0xFE) == 0xFC) return false
+        // Link-local IPv6 fe80::/10
+        if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
+    }
+    return true
+}
+
+private fun isPublicIpv4(b0: Int, b1: Int): Boolean {
+    if (b0 == 0) return false
+    if (b0 == 10) return false
+    if (b0 == 100 && b1 in 64..127) return false
+    if (b0 == 127) return false
+    if (b0 == 169 && b1 == 254) return false
+    if (b0 == 172 && b1 in 16..31) return false
+    if (b0 == 192 && b1 == 168) return false
+    if (b0 >= 224) return false
+    return true
+}
+
 internal fun isPublicPreviewHost(
     host: String,
     allowLoopbackForTests: Boolean = false,
@@ -144,28 +211,43 @@ internal fun isPublicPreviewHost(
     val looksLikeIp = normalized.all { it in '0'..'9' || it == '.' } || ':' in normalized
     if (looksLikeIp) {
         val addr = runCatching { InetAddress.getByName(normalized) }.getOrNull() ?: return false
-        if (addr.isAnyLocalAddress ||
-            addr.isLoopbackAddress ||
-            addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress ||
-            addr.isMulticastAddress
-        ) {
-            return false
-        }
-        val bytes = addr.address
-        if (bytes.size == 4) {
-            val b0 = bytes[0].toInt() and 0xFF
-            val b1 = bytes[1].toInt() and 0xFF
-            // CGNAT 100.64.0.0/10 & RFC1918
-            if (b0 == 100 && b1 in 64..127) return false
-            if (b0 == 10 || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168)) return false
-        } else if (bytes.size == 16) {
-            val b0 = bytes[0].toInt() and 0xFF
-            // Unique Local IPv6 fc00::/7
-            if ((b0 and 0xFE) == 0xFC) return false
-        }
+        return isPublicPreviewAddress(addr, allowLoopbackForTests = allowLoopbackForTests)
     }
     return true
+}
+
+internal class PublicOnlyDns(
+    private val baseDns: Dns = Dns.SYSTEM,
+    private val allowLoopbackForTests: Boolean = false,
+) : Dns {
+    @Throws(UnknownHostException::class)
+    override fun lookup(hostname: String): List<InetAddress> {
+        if (!isPublicPreviewHost(hostname, allowLoopbackForTests = allowLoopbackForTests)) {
+            throw UnknownHostException("Blocked non-public preview host: $hostname")
+        }
+        val resolved = baseDns.lookup(hostname)
+        if (resolved.isEmpty() || resolved.any { !isPublicPreviewAddress(it, allowLoopbackForTests = allowLoopbackForTests) }) {
+            throw UnknownHostException("Blocked non-public resolved address for preview host: $hostname")
+        }
+        return resolved
+    }
+}
+
+internal class PublicOnlyPreviewNetworkInterceptor(
+    private val allowLoopbackForTests: Boolean = false,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (!allowLoopbackForTests && !request.isHttps) {
+            throw IOException("Link preview requests require HTTPS")
+        }
+        val peerAddress = chain.connection()?.socket()?.inetAddress
+            ?: chain.connection()?.route()?.socketAddress?.address
+        if (peerAddress == null || !isPublicPreviewAddress(peerAddress, allowLoopbackForTests = allowLoopbackForTests)) {
+            throw IOException("Link preview peer address is not public")
+        }
+        return chain.proceed(request)
+    }
 }
 
 /**
@@ -263,22 +345,47 @@ fun parseLinkPreviewHtml(
 @Singleton
 class ChatLinkPreviewRepository internal constructor(
     okHttpClient: OkHttpClient,
-    private val allowLoopbackForTests: Boolean,
+    private val allowLoopbackForTests: Boolean = false,
+    private val appContext: Context? = null,
+    baseDns: Dns = Dns.SYSTEM,
 ) : ChatLinkPreviewFetcher {
 
     @Inject
-    constructor(okHttpClient: OkHttpClient) : this(
+    constructor(
+        @ApplicationContext context: Context,
+        okHttpClient: OkHttpClient,
+    ) : this(
         okHttpClient = okHttpClient,
         allowLoopbackForTests = false,
+        appContext = context,
+        baseDns = Dns.SYSTEM,
     )
 
     // Derived directly from Hylo's hardened shared OkHttpClient (`D11`) — never instantiated bare.
-    private val previewClient: OkHttpClient = okHttpClient.newBuilder()
+    internal val previewClient: OkHttpClient = okHttpClient.newBuilder()
         .callTimeout(5, TimeUnit.SECONDS)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
+        .dns(PublicOnlyDns(baseDns = baseDns, allowLoopbackForTests = allowLoopbackForTests))
+        .addNetworkInterceptor(PublicOnlyPreviewNetworkInterceptor(allowLoopbackForTests = allowLoopbackForTests))
         .build()
+
+    val previewImageLoader: ImageLoader? by lazy {
+        appContext?.let { ctx ->
+            ImageLoader.Builder(ctx)
+                .components {
+                    add(
+                        OkHttpNetworkFetcherFactory(
+                            callFactory = { previewClient },
+                        ),
+                    )
+                }
+                .serviceLoaderEnabled(enable = false)
+                .build()
+        }
+    }
 
     private val cacheLock = Any()
     private val cache = object : LinkedHashMap<String, LinkPreviewMetadata>(64, 0.75f, true) {
@@ -313,7 +420,7 @@ class ChatLinkPreviewRepository internal constructor(
             fresh.complete(fetched)
             fetched
         } catch (cancelled: CancellationException) {
-            fresh.cancel(cancelled)
+            fresh.complete(null)
             throw cancelled
         } catch (_: Throwable) {
             val fallback = buildFallbackMetadata(canonicalUrl)
@@ -378,13 +485,17 @@ fun ChatLinkPreviewStrip(
     val context = LocalContext.current
     val fetcher = LocalChatLinkPreviewFetcher.current
     val resolvedOpener = remember(onOpenUrl, context) {
-        onOpenUrl ?: { rawUrl ->
+        { rawUrl: String ->
             GenUiSafetyFilter.sanitizeHttpUrl(rawUrl)?.let { safeUrl ->
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (onOpenUrl != null) {
+                    onOpenUrl(safeUrl)
+                } else {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
-                    context.startActivity(intent)
                 }
             }
         }
@@ -437,7 +548,9 @@ private fun LinkPreviewCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!metadata.imageUrl.isNullOrBlank()) {
+            val previewImageLoader = LocalLinkPreviewImageLoader.current
+                ?: (LocalChatLinkPreviewFetcher.current as? ChatLinkPreviewRepository)?.previewImageLoader
+            if (!metadata.imageUrl.isNullOrBlank() && previewImageLoader != null) {
                 Box(
                     modifier = Modifier
                         .size(56.dp)
@@ -447,6 +560,7 @@ private fun LinkPreviewCard(
                     AsyncImage(
                         model = metadata.imageUrl,
                         contentDescription = metadata.title,
+                        imageLoader = previewImageLoader,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )

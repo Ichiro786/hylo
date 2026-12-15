@@ -117,8 +117,8 @@ import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
+import us.snakepit.hylo.core.designsystem.component.HyloCenteredSegmentedMenu
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
-import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.hyloSpotlightDim
@@ -147,22 +147,22 @@ fun ChatsHubScreen(
     isTwoPaneBench: Boolean,
     onSearchQueryChanged: (String) -> Unit,
     onClearSearchQuery: () -> Unit,
-    onToggleShowCronSessions: () -> Unit = {},
-    onToggleShowBotSessions: () -> Unit = {},
-    onToggleShowOtherProfiles: () -> Unit = {},
-    onToggleShowArchivedSessions: () -> Unit = {},
     onOpenSession: (SessionSummaryEntity) -> Unit,
     onTogglePin: (SessionSummaryEntity) -> Unit,
     onArchiveSession: (SessionSummaryEntity) -> Unit,
-    onUnarchiveSession: (SessionSummaryEntity) -> Unit = {},
     onRenameSession: (sessionId: String, profileName: String, newTitle: String) -> Unit,
     onDeleteSession: (sessionId: String, profileName: String) -> Unit,
     onLoadOlderSessions: () -> Unit,
     onCreateNewChat: (profileOverride: String?) -> Unit,
     onOpenAgentSwitcher: () -> Unit,
+    modifier: Modifier = Modifier,
+    onToggleShowCronSessions: () -> Unit = {},
+    onToggleShowBotSessions: () -> Unit = {},
+    onToggleShowOtherProfiles: () -> Unit = {},
+    onToggleShowArchivedSessions: () -> Unit = {},
+    onUnarchiveSession: (SessionSummaryEntity) -> Unit = {},
     onRefresh: () -> Unit = {},
     onDismissStatusNotice: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val containerColor = if (isTwoPaneBench) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -884,10 +884,20 @@ private fun SwipeableUnsegmentedSessionRow(
             )
         }
 
-        HyloSegmentedDropdownMenu(
+        val menuTitle = session.title.ifBlank { "New chat" }
+        val menuSubtitle = buildString {
+            append("@${session.profileName}")
+            if (session.messageCount > 0) {
+                append(" · ${session.messageCount} ${if (session.messageCount == 1) "msg" else "msgs"}")
+            }
+        }
+        HyloCenteredSegmentedMenu(
             expanded = contextMenuOpen,
             onDismissRequest = { contextMenuOpen = false },
+            title = menuTitle,
+            subtitle = menuSubtitle,
             spotlightKey = spotlightKey,
+            modifier = Modifier.testTag(ChatTestTags.CHATS_SESSION_CONTEXT_MENU),
         ) {
             HyloSegmentedMenuItem(
                 text = if (session.isPinned) "Unpin" else "Pin",

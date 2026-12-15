@@ -26,7 +26,9 @@ import us.snakepit.hylo.core.protocol.NativeTokenResponse
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -184,7 +186,9 @@ class TokenRefreshCoordinator(
             }
 
             response.use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
+                val rawBody = resp.body?.let { body ->
+                    readBoundedUtf8(body.byteStream(), MAX_REFRESH_RESPONSE_BYTES)
+                }.orEmpty()
                 when {
                     resp.code in 200..299 -> {
                         val parsed = try {
@@ -322,6 +326,21 @@ class TokenRefreshCoordinator(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val TERMINAL_REFRESH_400_ERRORS = setOf("invalid_grant", "session_expired")
+        private const val MAX_REFRESH_RESPONSE_BYTES = 65_536
+
+        private fun readBoundedUtf8(input: InputStream, maxBytes: Int): String {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (total < maxBytes) {
+                val toRead = minOf(buf.size, maxBytes - total)
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            return out.toByteArray().toString(Charsets.UTF_8)
+        }
     }
 }
 
