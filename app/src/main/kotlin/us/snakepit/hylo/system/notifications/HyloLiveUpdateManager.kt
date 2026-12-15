@@ -24,12 +24,14 @@ import kotlinx.coroutines.launch
 import us.snakepit.hylo.R
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.di.GatewayEngineScope
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.system.intent.HyloSystemIntents
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -74,10 +76,23 @@ class HyloLiveUpdateManager @Inject constructor(
     private val notificationManager: NotificationManager =
         context.getSystemService(NotificationManager::class.java)
 
+    private data class LiveRunEntry(
+        val notificationId: Int,
+        val snapshot: LiveTurnSnapshot,
+        val activeSubagentIds: MutableSet<String> = LinkedHashSet(),
+    )
+
     private val _activeTurn = MutableStateFlow<LiveTurnSnapshot?>(null)
     val activeTurn: StateFlow<LiveTurnSnapshot?> = _activeTurn.asStateFlow()
 
+    private val runLock = Any()
+    private val activeRuns = LinkedHashMap<String, LiveRunEntry>()
+
+    private val approvalLock = Any()
+    private val appInForeground = AtomicBoolean(false)
+    private var latestPendingRequests: List<PendingServerRequest> = emptyList()
     private val notifiedRequestIds = LinkedHashSet<String>()
+
     private var primaryMachine: MachineEntity? = null
     private var observerJob: Job? = null
 
@@ -119,7 +134,18 @@ class HyloLiveUpdateManager @Inject constructor(
             }
             launch {
                 gatewaySessionEngine.events.collect { envelope ->
-                    handleGatewayEvent(envelope.sessionId.orEmpty(), envelope.event)
+                    handleGatewayEvent(
+                        sessionId = envelope.sessionId.orEmpty(),
+                        event = envelope.event,
+                        isReplay = envelope.isReplay,
+                    )
+                }
+            }
+            launch {
+                gatewaySessionEngine.connectionState.collect { status ->
+                    if (status is ConnectionStatus.Disconnected || status is ConnectionStatus.ReauthRequired) {
+                        clearLiveUpdate()
+                    }
                 }
             }
             launch {
@@ -130,7 +156,32 @@ class HyloLiveUpdateManager @Inject constructor(
         }
     }
 
-    internal fun handleGatewayEvent(sessionId: String, event: GatewayEvent) {
+    fun setAppInForeground(inForeground: Boolean) {
+        val changed = appInForeground.getAndSet(inForeground) != inForeground
+        if (!changed) return
+        synchronized(approvalLock) {
+            if (inForeground) {
+                notifiedRequestIds.toList().forEach { requestId ->
+                    notificationManager.cancel(approvalNotificationId(requestId))
+                }
+                notifiedRequestIds.clear()
+            } else {
+                latestPendingRequests.forEach { req ->
+                    if (req.id !in notifiedRequestIds) {
+                        postApprovalAlert(req)
+                        notifiedRequestIds.add(req.id)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun handleGatewayEvent(
+        sessionId: String,
+        event: GatewayEvent,
+        isReplay: Boolean = false,
+    ) {
+        if (isReplay) return
         val machine = primaryMachine
         val machineId = machine?.machineId.orEmpty()
         val profile = machine?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
@@ -139,6 +190,7 @@ class HyloLiveUpdateManager @Inject constructor(
         when (event) {
             is GatewayEvent.MessageStart -> {
                 if (sessionId.isBlank()) return
+                val existingSubagents = synchronized(runLock) { activeRuns[sessionId]?.activeSubagentIds?.size ?: 0 }
                 val snapshot = LiveTurnSnapshot(
                     machineId = machineId,
                     profileName = profile,
@@ -147,41 +199,48 @@ class HyloLiveUpdateManager @Inject constructor(
                     stage = LiveTurnStage.THINKING,
                     detail = event.payload.displayText?.takeIf { it.isNotBlank() } ?: "Thinking…",
                     progress = LiveTurnStage.THINKING.defaultProgress,
-                    activeSubagents = _activeTurn.value?.activeSubagents ?: 0,
+                    activeSubagents = existingSubagents,
                 )
-                publishLiveUpdate(snapshot)
+                publishLiveUpdateForSession(sessionId, snapshot)
             }
 
             is GatewayEvent.ToolStart -> {
-                val current = _activeTurn.value ?: LiveTurnSnapshot(
+                val targetKey = sessionId.ifBlank { primaryActiveSessionKey() ?: return }
+                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: LiveTurnSnapshot(
                     machineId = machineId,
                     profileName = profile,
-                    sessionId = sessionId,
+                    sessionId = targetKey,
                     title = "@$profile · Working",
                 )
                 val nextCount = current.toolCount + 1
                 val updated = current.copy(
-                    sessionId = sessionId.ifBlank { current.sessionId },
+                    sessionId = targetKey,
                     stage = LiveTurnStage.TOOL_RUNNING,
                     detail = "Running ${event.payload.name.ifBlank { "tool" }}",
                     toolCount = nextCount,
                     progress = (40 + (nextCount * 6)).coerceAtMost(75),
                 )
-                publishLiveUpdate(updated)
+                publishLiveUpdateForSession(targetKey, updated)
             }
 
             is GatewayEvent.ToolProgress -> {
-                val current = _activeTurn.value ?: return
+                val targetKey = sessionId.ifBlank { primaryActiveSessionKey() } ?: return
+                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: return
                 val pct = event.payload.percent?.coerceIn(30, 80) ?: current.progress
                 val msg = event.payload.message?.takeIf { it.isNotBlank() }
                     ?: "Running ${event.payload.name.ifBlank { "tool" }}"
-                publishLiveUpdate(current.copy(stage = LiveTurnStage.TOOL_RUNNING, detail = msg, progress = pct))
+                publishLiveUpdateForSession(
+                    targetKey,
+                    current.copy(stage = LiveTurnStage.TOOL_RUNNING, detail = msg, progress = pct),
+                )
             }
 
             is GatewayEvent.MessageDelta -> {
-                val current = _activeTurn.value ?: return
+                val targetKey = sessionId.ifBlank { primaryActiveSessionKey() } ?: return
+                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: return
                 if (current.stage != LiveTurnStage.STREAMING) {
-                    publishLiveUpdate(
+                    publishLiveUpdateForSession(
+                        targetKey,
                         current.copy(
                             stage = LiveTurnStage.STREAMING,
                             detail = "Streaming response…",
@@ -192,59 +251,105 @@ class HyloLiveUpdateManager @Inject constructor(
             }
 
             is GatewayEvent.SessionTitle -> {
-                val current = _activeTurn.value ?: return
-                if (event.payload.title.isNotBlank() &&
-                    (event.payload.sessionId.isBlank() || event.payload.sessionId == current.sessionId)
-                ) {
-                    publishLiveUpdate(current.copy(title = event.payload.title))
+                val targetKey = event.payload.sessionId.ifBlank { sessionId }.ifBlank { primaryActiveSessionKey() }
+                    ?: return
+                val current = synchronized(runLock) { activeRuns[targetKey]?.snapshot } ?: return
+                if (event.payload.title.isNotBlank()) {
+                    publishLiveUpdateForSession(targetKey, current.copy(title = event.payload.title))
                 }
             }
 
             is GatewayEvent.SubagentActivity -> {
                 val payload = event.payload
-                val current = _activeTurn.value ?: LiveTurnSnapshot(
-                    machineId = machineId,
-                    profileName = profile,
-                    sessionId = sessionId,
-                    title = "@$profile · Subagent",
-                )
+                val targetKey = sessionId.ifBlank { primaryActiveSessionKey() ?: "_subagent" }
+                val subKey = payload.subagentId?.takeIf { it.isNotBlank() }
+                    ?: payload.delegationId?.takeIf { it.isNotBlank() }
+                    ?: payload.childSessionId?.takeIf { it.isNotBlank() }
+                    ?: payload.goal.takeIf { it.isNotBlank() }?.let { "goal:$it" }
+                    ?: "idx:${payload.taskIndex}"
                 val isCompleted = event.kind == GatewayEvent.EVENT_SUBAGENT_COMPLETE ||
                     payload.status in setOf("completed", "failed", "error", "interrupted", "timeout")
-                val nextSubagents = if (isCompleted) {
-                    (current.activeSubagents - 1).coerceAtLeast(0)
-                } else {
-                    (current.activeSubagents.coerceAtLeast(0) + if (event.kind == GatewayEvent.EVENT_SUBAGENT_START) 1 else 0)
-                        .coerceAtLeast(1)
-                }
-                if (isCompleted && nextSubagents == 0 && current.stage == LiveTurnStage.SUBAGENT) {
-                    clearLiveUpdate()
-                } else {
-                    val goalSnippet = payload.goal.takeIf { it.isNotBlank() }?.take(64)
-                        ?: payload.toolName?.let { "Tool: $it" }
-                        ?: "Subagent active"
-                    publishLiveUpdate(
-                        current.copy(
+
+                var shouldClear = false
+                var snapshotToPublish: LiveTurnSnapshot? = null
+                var notificationIdToPublish = LIVE_UPDATE_NOTIFICATION_ID
+
+                synchronized(runLock) {
+                    val existing = activeRuns[targetKey]
+                    val subIds = existing?.activeSubagentIds ?: LinkedHashSet()
+                    if (isCompleted) {
+                        if (!subIds.remove(subKey) && subIds.isNotEmpty() &&
+                            payload.subagentId.isNullOrBlank() && payload.delegationId.isNullOrBlank() && payload.childSessionId.isNullOrBlank()
+                        ) {
+                            subIds.iterator().let {
+                                if (it.hasNext()) {
+                                    it.next()
+                                    it.remove()
+                                }
+                            }
+                        }
+                    } else if (event.kind == GatewayEvent.EVENT_SUBAGENT_START || subIds.isEmpty()) {
+                        subIds.add(subKey)
+                    } else {
+                        subIds.add(subKey)
+                    }
+
+                    val base = existing?.snapshot ?: LiveTurnSnapshot(
+                        machineId = machineId,
+                        profileName = profile,
+                        sessionId = targetKey.takeUnless { it == "_subagent" }.orEmpty(),
+                        title = "@$profile · Subagent",
+                    )
+
+                    if (isCompleted && subIds.isEmpty() && base.stage == LiveTurnStage.SUBAGENT) {
+                        shouldClear = true
+                    } else {
+                        val goalSnippet = payload.goal.takeIf { it.isNotBlank() }?.take(64)
+                            ?: payload.toolName?.let { "Tool: $it" }
+                            ?: "Subagent active"
+                        val updated = base.copy(
                             stage = LiveTurnStage.SUBAGENT,
                             detail = goalSnippet,
-                            activeSubagents = nextSubagents,
+                            activeSubagents = subIds.size,
+                            progress = LiveTurnStage.SUBAGENT.defaultProgress,
+                        )
+                        val nid = existing?.notificationId ?: allocateNotificationIdLocked(targetKey)
+                        activeRuns[targetKey] = LiveRunEntry(nid, updated, subIds)
+                        notificationIdToPublish = nid
+                        snapshotToPublish = updated
+                        refreshPrimaryActiveTurnLocked()
+                    }
+                }
+
+                if (shouldClear) {
+                    clearSessionLiveUpdate(targetKey)
+                } else if (snapshotToPublish != null) {
+                    notifyLiveUpdate(notificationIdToPublish, snapshotToPublish!!)
+                }
+            }
+
+            is GatewayEvent.MessageComplete -> {
+                val targetKey = sessionId.ifBlank { primaryActiveSessionKey() } ?: return
+                val current = synchronized(runLock) { activeRuns[targetKey] } ?: return
+                if (current.activeSubagentIds.isEmpty()) {
+                    clearSessionLiveUpdate(targetKey)
+                } else {
+                    publishLiveUpdateForSession(
+                        targetKey,
+                        current.snapshot.copy(
+                            stage = LiveTurnStage.SUBAGENT,
+                            detail = "${current.activeSubagentIds.size} subagent(s) still running",
                             progress = LiveTurnStage.SUBAGENT.defaultProgress,
                         ),
                     )
                 }
             }
 
-            is GatewayEvent.MessageComplete -> {
-                val current = _activeTurn.value
-                if (current != null && current.activeSubagents <= 0) {
+            is GatewayEvent.Error -> {
+                if (sessionId.isNotBlank()) {
+                    clearSessionLiveUpdate(sessionId)
+                } else {
                     clearLiveUpdate()
-                } else if (current != null) {
-                    publishLiveUpdate(
-                        current.copy(
-                            stage = LiveTurnStage.SUBAGENT,
-                            detail = "${current.activeSubagents} subagent(s) still running",
-                            progress = LiveTurnStage.SUBAGENT.defaultProgress,
-                        ),
-                    )
                 }
             }
 
@@ -253,45 +358,120 @@ class HyloLiveUpdateManager @Inject constructor(
     }
 
     internal fun syncApprovalAlerts(pendingRequests: List<PendingServerRequest>) {
-        val currentIds = pendingRequests.mapTo(HashSet()) { it.id }
+        synchronized(approvalLock) {
+            latestPendingRequests = pendingRequests
+            val currentIds = pendingRequests.mapTo(HashSet()) { it.id }
 
-        // Cancel notifications for answered/dismissed requests.
-        val removed = notifiedRequestIds.filterNot { it in currentIds }
-        removed.forEach { requestId ->
-            notificationManager.cancel(approvalNotificationId(requestId))
-            notifiedRequestIds.remove(requestId)
-        }
+            // Cancel notifications for answered/dismissed requests.
+            val removed = notifiedRequestIds.filterNot { it in currentIds }
+            removed.forEach { requestId ->
+                notificationManager.cancel(approvalNotificationId(requestId))
+                notifiedRequestIds.remove(requestId)
+            }
 
-        // Notify any newly arrived interactive requests.
-        pendingRequests.forEach { req ->
-            if (req.id !in notifiedRequestIds) {
-                postApprovalAlert(req)
-                notifiedRequestIds.add(req.id)
+            if (appInForeground.get()) return
+
+            // Notify any newly arrived interactive requests while backgrounded.
+            pendingRequests.forEach { req ->
+                if (req.id !in notifiedRequestIds) {
+                    postApprovalAlert(req)
+                    notifiedRequestIds.add(req.id)
+                }
             }
         }
     }
 
     fun publishLiveUpdate(snapshot: LiveTurnSnapshot) {
-        _activeTurn.value = snapshot
+        val key = snapshot.sessionId.ifBlank { "_default" }
+        publishLiveUpdateForSession(key, snapshot)
+    }
+
+    private fun publishLiveUpdateForSession(sessionKey: String, snapshot: LiveTurnSnapshot) {
+        val notificationId: Int
+        synchronized(runLock) {
+            val existing = activeRuns[sessionKey]
+            notificationId = existing?.notificationId ?: allocateNotificationIdLocked(sessionKey)
+            val subIds = existing?.activeSubagentIds ?: LinkedHashSet()
+            activeRuns[sessionKey] = LiveRunEntry(
+                notificationId = notificationId,
+                snapshot = snapshot,
+                activeSubagentIds = subIds,
+            )
+            refreshPrimaryActiveTurnLocked()
+        }
+        notifyLiveUpdate(notificationId, snapshot)
+    }
+
+    private fun notifyLiveUpdate(notificationId: Int, snapshot: LiveTurnSnapshot) {
         if (!canPostNotifications(context)) return
         ensureChannelsCreated()
-        val notification = buildLiveUpdateNotification(snapshot)
-        notificationManager.notify(LIVE_UPDATE_NOTIFICATION_ID, notification)
+        val notification = buildLiveUpdateNotification(snapshot, notificationId)
+        notificationManager.notify(notificationId, notification)
+    }
+
+    private fun clearSessionLiveUpdate(sessionKey: String) {
+        val removedId: Int? = synchronized(runLock) {
+            val entry = activeRuns.remove(sessionKey)
+            refreshPrimaryActiveTurnLocked()
+            entry?.notificationId
+        }
+        if (removedId != null) {
+            notificationManager.cancel(removedId)
+        }
     }
 
     fun clearLiveUpdate() {
-        _activeTurn.value = null
-        notificationManager.cancel(LIVE_UPDATE_NOTIFICATION_ID)
+        val idsToCancel: List<Int> = synchronized(runLock) {
+            val ids = activeRuns.values.map { it.notificationId }
+            activeRuns.clear()
+            _activeTurn.value = null
+            ids
+        }
+        if (idsToCancel.isEmpty()) {
+            notificationManager.cancel(LIVE_UPDATE_NOTIFICATION_ID)
+        } else {
+            idsToCancel.forEach { notificationManager.cancel(it) }
+        }
+    }
+
+    private fun primaryActiveSessionKey(): String? = synchronized(runLock) {
+        activeRuns.entries.firstOrNull { it.value.notificationId == LIVE_UPDATE_NOTIFICATION_ID }?.key
+            ?: activeRuns.keys.lastOrNull()
+    }
+
+    private fun refreshPrimaryActiveTurnLocked() {
+        val primary = activeRuns.values.firstOrNull { it.notificationId == LIVE_UPDATE_NOTIFICATION_ID }
+            ?: activeRuns.values.lastOrNull()
+        _activeTurn.value = primary?.snapshot
+    }
+
+    private fun allocateNotificationIdLocked(sessionKey: String): Int {
+        val used = activeRuns.values.mapTo(HashSet()) { it.notificationId }
+        if (LIVE_UPDATE_NOTIFICATION_ID !in used) {
+            return LIVE_UPDATE_NOTIFICATION_ID
+        }
+        var candidate = LIVE_UPDATE_NOTIFICATION_ID + 1 + ((sessionKey.hashCode() and 0x7FFF) % 90)
+        while (candidate in used) {
+            candidate = if (candidate >= APPROVAL_NOTIFICATION_BASE_ID - 1) {
+                LIVE_UPDATE_NOTIFICATION_ID + 1
+            } else {
+                candidate + 1
+            }
+        }
+        return candidate
     }
 
     fun postApprovalAlert(request: PendingServerRequest) {
-        if (!canPostNotifications(context)) return
+        if (appInForeground.get() || !canPostNotifications(context)) return
         ensureChannelsCreated()
         val notification = buildApprovalNotification(request)
         notificationManager.notify(approvalNotificationId(request.id), notification)
     }
 
-    internal fun buildLiveUpdateNotification(snapshot: LiveTurnSnapshot): Notification {
+    internal fun buildLiveUpdateNotification(
+        snapshot: LiveTurnSnapshot,
+        notificationId: Int = LIVE_UPDATE_NOTIFICATION_ID,
+    ): Notification {
         val tapIntent = if (snapshot.sessionId.isNotBlank()) {
             HyloSystemIntents.openSessionIntent(
                 context = context,
@@ -305,7 +485,7 @@ class HyloLiveUpdateManager @Inject constructor(
         }
         val contentIntent = HyloSystemIntents.activityPendingIntent(
             context = context,
-            requestCode = LIVE_UPDATE_NOTIFICATION_ID,
+            requestCode = notificationId,
             intent = tapIntent,
         )
 
@@ -313,7 +493,7 @@ class HyloLiveUpdateManager @Inject constructor(
             buildAndroid16LiveUpdateNotification(snapshot, contentIntent)
         } else {
             NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
-                .setSmallIcon(R.drawable.ic_hylo_qs_tile)
+                .setSmallIcon(R.drawable.ic_hylo_notification)
                 .setContentTitle(snapshot.title.ifBlank { "Hermes is working" })
                 .setContentText(snapshot.detail.ifBlank { snapshot.stage.label })
                 .setSubText(snapshot.shortChipText)
@@ -345,7 +525,7 @@ class HyloLiveUpdateManager @Inject constructor(
             )
 
         return Notification.Builder(context, CHANNEL_LIVE_UPDATES)
-            .setSmallIcon(R.drawable.ic_hylo_qs_tile)
+            .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(snapshot.title.ifBlank { "Hermes is working" })
             .setContentText(snapshot.detail.ifBlank { snapshot.stage.label })
             .setOngoing(true)
@@ -400,7 +580,7 @@ class HyloLiveUpdateManager @Inject constructor(
         )
 
         return NotificationCompat.Builder(context, CHANNEL_APPROVALS)
-            .setSmallIcon(R.drawable.ic_hylo_qs_tile)
+            .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

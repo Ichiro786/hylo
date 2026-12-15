@@ -161,7 +161,10 @@ fun RoutinesHubScreen(
                     )
                     IconButton(
                         onClick = viewModel::clearBanner,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

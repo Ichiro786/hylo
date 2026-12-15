@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -26,12 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,12 +43,15 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -56,12 +62,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.ConfigSchemaField
 
@@ -267,6 +276,7 @@ private fun RawYamlConfigSubPane(
     viewModel: HostControlViewModel,
 ) {
     var yamlDraft by remember(uiState.rawConfigYaml) { mutableStateOf(uiState.rawConfigYaml) }
+    var showSaveRawConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -286,9 +296,11 @@ private fun RawYamlConfigSubPane(
                 modifier = Modifier.weight(1f),
             )
             Button(
-                onClick = { viewModel.saveRawConfigYaml(yamlDraft) },
+                onClick = { showSaveRawConfirm = true },
                 enabled = !uiState.isBusy && yamlDraft.isNotBlank(),
-                modifier = Modifier.testTag(HostControlTestTags.CONFIG_RAW_SAVE),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .testTag(HostControlTestTags.CONFIG_RAW_SAVE),
             ) { Text("Save YAML") }
         }
 
@@ -300,6 +312,34 @@ private fun RawYamlConfigSubPane(
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag(HostControlTestTags.CONFIG_RAW_INPUT),
+        )
+    }
+
+    if (showSaveRawConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSaveRawConfirm = false },
+            title = { Text("Overwrite config.yaml?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Writing raw YAML replaces the host configuration file on disk.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSaveRawConfirm = false
+                        viewModel.saveRawConfigYaml(yamlDraft)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Save YAML") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSaveRawConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
         )
     }
 }
@@ -328,6 +368,7 @@ private fun EnvSecretsSubPane(
 
     var editingKey by remember { mutableStateOf<String?>(null) }
     var showAddEnvSheet by remember { mutableStateOf(false) }
+    var pendingDeleteEnvKey by remember { mutableStateOf<String?>(null) }
 
     val query = uiState.envSearchQuery.trim()
     val sortedEntries = remember(uiState.envVars, query) {
@@ -478,11 +519,12 @@ private fun EnvSecretsSubPane(
                             }
 
                             OutlinedButton(
-                                onClick = { viewModel.deleteEnvSecret(key) },
+                                onClick = { pendingDeleteEnvKey = key },
                                 enabled = !uiState.isBusy,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -493,6 +535,39 @@ private fun EnvSecretsSubPane(
                 }
             }
         }
+    }
+
+    val envToDelete = pendingDeleteEnvKey
+    if (envToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEnvKey = null },
+            title = { Text("Remove .env secret?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Remove '$envToDelete' from host environment secrets?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteEnvKey = null
+                        viewModel.deleteEnvSecret(envToDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteEnvKey = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 
     if (showAddEnvSheet || editingKey != null) {
@@ -525,9 +600,16 @@ private fun EnvSecretEditorSheet(
     var keyDraft by remember(initialKey) { mutableStateOf(initialKey) }
     var valueDraft by remember { mutableStateOf("") }
     var showValue by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -555,6 +637,10 @@ private fun EnvSecretEditorSheet(
                 label = { Text("Secret Value") },
                 singleLine = true,
                 visualTransformation = if (showValue) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(HostControlTestTags.ENV_VALUE_INPUT),

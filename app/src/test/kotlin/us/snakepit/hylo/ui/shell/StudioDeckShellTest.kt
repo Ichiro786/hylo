@@ -62,6 +62,7 @@ import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import us.snakepit.hylo.core.security.LoopbackPkceServer
+import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.onboarding.OnboardingViewModel
 import okhttp3.OkHttpClient
@@ -707,5 +708,92 @@ class StudioDeckShellTest {
         awaitMainLooper { deckViewModel.uiState.value.onboardingOverlay == null }
         collectJob.cancel()
         sessionEngine.disconnect()
+    }
+
+    @Test
+    fun removeMachine_disconnectsClearsVaultDeletesMachineAndPromotesNextPrimary() {
+        val m1 = MachineEntity(
+            machineId = "m-rm-1",
+            displayName = "Host One",
+            baseUrl = "https://one.snakepit.us",
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = false,
+            activeProfileName = "default",
+            isPrimary = true,
+            lastConnectedAtEpochMs = 1_700_000_000_000L,
+            createdAtEpochMs = 1_700_000_000_000L,
+        )
+        val m2 = MachineEntity(
+            machineId = "m-rm-2",
+            displayName = "Host Two",
+            baseUrl = "https://two.snakepit.us",
+            authKind = AuthKind.NATIVE_PKCE,
+            authProviderName = "nous",
+            allowPrivateCleartext = false,
+            activeProfileName = "default",
+            isPrimary = false,
+            lastConnectedAtEpochMs = 1_700_000_001_000L,
+            createdAtEpochMs = 1_700_000_001_000L,
+        )
+        runBlocking {
+            database.machineDao().upsertAsPrimary(m1)
+            database.machineDao().upsert(m2)
+        }
+        val connectionFlow = MutableStateFlow<ConnectionStatus>(
+            ConnectionStatus.Connected(machineId = m1.machineId),
+        )
+        var disconnectCalls = 0
+        val clearedIds = mutableListOf<String>()
+        val switchedIds = mutableListOf<String>()
+        val deckViewModel = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            connectionStateFlow = connectionFlow,
+            connectAction = { switchedIds.add(it) },
+            reconnectAction = {},
+            disconnectAction = { disconnectCalls++ },
+            onClearMachineCredentials = { clearedIds.add(it) },
+        )
+
+        deckViewModel.removeMachine(m1.machineId)
+        awaitMainLooper {
+            switchedIds.contains("m-rm-2") &&
+                runBlocking { database.machineDao().getMachineById(m1.machineId) == null }
+        }
+
+        assertEquals(1, disconnectCalls)
+        assertEquals(listOf("m-rm-1"), clearedIds)
+        val promoted = runBlocking { database.machineDao().getMachineById(m2.machineId) }
+        assertTrue("Remaining machine should be promoted to primary", promoted?.isPrimary == true)
+        assertEquals("m-rm-2", switchedIds.last())
+        assertEquals(1, switchedIds.count { it == "m-rm-2" })
+    }
+
+    @Test
+    fun pendingSystemAction_queuesAndConsumesIdempotently() {
+        runBlocking { seedPrimaryMachineAndAgents() }
+        val connectionFlow = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
+        val deckViewModel = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            connectionStateFlow = connectionFlow,
+            connectAction = {},
+            reconnectAction = {},
+        )
+
+        deckViewModel.submitSystemAction(HyloSystemAction.SelectDestination(TopLevelDestination.HOST))
+        val queued = deckViewModel.pendingSystemAction.value
+        assertEquals(HyloSystemAction.SelectDestination(TopLevelDestination.HOST), queued?.action)
+
+        // Mismatched eventId does not clear the queued action
+        deckViewModel.consumeSystemAction(-999L)
+        assertEquals(queued, deckViewModel.pendingSystemAction.value)
+
+        // Matching eventId consumes cleanly
+        deckViewModel.consumeSystemAction(queued!!.eventId)
+        assertEquals(null, deckViewModel.pendingSystemAction.value)
     }
 }

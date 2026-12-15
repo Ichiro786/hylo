@@ -33,6 +33,8 @@ object HyloSystemIntents {
     const val ACTION_OPEN_SESSION: String = "us.snakepit.hylo.action.OPEN_SESSION"
     const val ACTION_OPEN_DESTINATION: String = "us.snakepit.hylo.action.OPEN_DESTINATION"
 
+    const val MAX_SHARED_TEXT_CHARS: Int = 16_000
+
     const val EXTRA_MACHINE_ID: String = "us.snakepit.hylo.extra.MACHINE_ID"
     const val EXTRA_PROFILE_NAME: String = "us.snakepit.hylo.extra.PROFILE_NAME"
     const val EXTRA_SESSION_ID: String = "us.snakepit.hylo.extra.SESSION_ID"
@@ -93,18 +95,18 @@ object HyloSystemIntents {
         if (intent == null) return null
         return when (intent.action) {
             ACTION_NEW_CHAT -> HyloSystemAction.StartNewChat(
-                initialText = intent.getStringExtra(EXTRA_INITIAL_TEXT)?.takeIf { it.isNotBlank() },
-                profileOverride = intent.getStringExtra(EXTRA_PROFILE_NAME)?.takeIf { it.isNotBlank() },
+                initialText = sanitizeSharedText(intent.getStringExtra(EXTRA_INITIAL_TEXT)),
+                profileOverride = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim()?.takeIf { it.isNotBlank() },
             )
 
             ACTION_OPEN_SESSION -> {
-                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
                 if (sessionId.isBlank()) {
                     null
                 } else {
                     HyloSystemAction.OpenSession(
-                        machineId = intent.getStringExtra(EXTRA_MACHINE_ID).orEmpty(),
-                        profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty().ifBlank { "default" },
+                        machineId = intent.getStringExtra(EXTRA_MACHINE_ID)?.trim().orEmpty(),
+                        profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim().orEmpty().ifBlank { "default" },
                         sessionId = sessionId,
                         title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty(),
                         model = intent.getStringExtra(EXTRA_SESSION_MODEL).orEmpty(),
@@ -151,14 +153,10 @@ object HyloSystemIntents {
 
     @Suppress("DEPRECATION")
     private fun parseShareSendIntent(intent: Intent): HyloSystemAction? {
-        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
-        val bodyText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-        val combinedText = when {
-            subject.isNotBlank() && bodyText.isNotBlank() && !bodyText.contains(subject) -> "$subject\n$bodyText"
-            bodyText.isNotBlank() -> bodyText
-            subject.isNotBlank() -> subject
-            else -> null
-        }
+        val combinedText = combineSubjectAndBody(
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            body = intent.getStringExtra(Intent.EXTRA_TEXT),
+        )
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
@@ -183,11 +181,32 @@ object HyloSystemIntents {
         } else {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
-        val bodyText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
-        if (uris.isEmpty() && bodyText == null) return null
+        val combinedText = combineSubjectAndBody(
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            body = intent.getStringExtra(Intent.EXTRA_TEXT),
+        )
+        if (uris.isEmpty() && combinedText == null) return null
         return HyloSystemAction.StartNewChat(
-            initialText = bodyText,
+            initialText = combinedText,
             sharedImageUris = uris,
         )
     }
+
+    private fun combineSubjectAndBody(subject: String?, body: String?): String? {
+        val cleanSubject = subject?.trim().orEmpty()
+        val cleanBody = body?.trim().orEmpty()
+        val combined = when {
+            cleanSubject.isNotBlank() && cleanBody.isNotBlank() && !cleanBody.contains(cleanSubject) ->
+                "$cleanSubject\n$cleanBody"
+            cleanBody.isNotBlank() -> cleanBody
+            cleanSubject.isNotBlank() -> cleanSubject
+            else -> null
+        }
+        return sanitizeSharedText(combined)
+    }
+
+    private fun sanitizeSharedText(raw: String?): String? = raw
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?.take(MAX_SHARED_TEXT_CHARS)
 }

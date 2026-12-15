@@ -38,13 +38,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
@@ -62,6 +64,7 @@ import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
@@ -155,6 +158,7 @@ fun StudioDeckShell(
     routinesViewModel: RoutinesViewModel? = null,
     hostControlViewModel: HostControlViewModel? = null,
     onLaunchExternalUrl: ((String) -> Unit)? = null,
+    onRemoveMachine: ((String) -> Unit)? = null,
 ) {
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val useWideRail = adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
@@ -448,8 +452,23 @@ fun StudioDeckShell(
                     compactThreadVm.closeActiveSession()
                 },
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
-                onLoadModelOptions = compactThreadVm::loadAvailableModels,
+                onLoadModelOptions = { compactThreadVm.loadAvailableModels(refresh = false) },
+                onRefreshModelOptions = { compactThreadVm.loadAvailableModels(refresh = true) },
                 onSelectSessionModel = compactThreadVm::selectSessionModel,
+                onSelectReasoningEffort = compactThreadVm::selectReasoningEffort,
+                onApplySlashSuggestion = compactThreadVm::applySlashSuggestion,
+                onRewindToUserMessage = { rowId, prefill ->
+                    compactThreadVm.rewindToUserMessage(rowId = rowId, prefillText = prefill)
+                },
+                onRegenerateLastTurn = compactThreadVm::regenerateLastTurn,
+                onLoadContextBreakdown = compactThreadVm::loadContextBreakdown,
+                onCompactContext = compactThreadVm::compressSession,
+                onBranchSession = { compactThreadVm.branchSession() },
+                onLoadCheckpoints = compactThreadVm::loadCheckpoints,
+                onRestoreCheckpoint = compactThreadVm::restoreCheckpoint,
+                onExportMarkdown = compactThreadVm::exportSessionMarkdown,
+                onConsumeExportedMarkdown = compactThreadVm::consumeExportedMarkdown,
+                onDismissStatusNotice = compactThreadVm::dismissStatusNotice,
                 onConfirmExpensiveModelSwitch = compactThreadVm::confirmPendingExpensiveModelSwitch,
                 onDismissExpensiveModelSwitch = compactThreadVm::dismissPendingExpensiveModelSwitch,
                 onRespondApproval = compactThreadVm::respondApproval,
@@ -478,43 +497,47 @@ fun StudioDeckShell(
             )
         }
     } else {
+        val compactInActiveRoom = uiState.currentDestination == TopLevelDestination.AGENTS &&
+            agentsStudioState.activeRoom != null
         Scaffold(
             modifier = modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.surface,
             bottomBar = {
-                ShortNavigationBar(
-                    modifier = Modifier.testTag(StudioDeckTestTags.SHORT_NAV),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    TopLevelDestination.entries.forEach { destination ->
-                        val selected = uiState.currentDestination == destination
-                        ShortNavigationBarItem(
-                            selected = selected,
-                            onClick = { onSelectDestination(destination) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) {
-                                        destination.selectedIcon
-                                    } else {
-                                        destination.unselectedIcon
-                                    },
-                                    contentDescription = destination.label,
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = destination.label,
-                                    style = if (selected) {
-                                        MaterialTheme.typography.labelMediumEmphasized
-                                    } else {
-                                        MaterialTheme.typography.labelMedium
-                                    },
-                                )
-                            },
-                            modifier = Modifier.testTag(
-                                "${StudioDeckTestTags.NAV_ITEM_PREFIX}${destination.name}",
-                            ),
-                        )
+                if (!compactInActiveRoom) {
+                    ShortNavigationBar(
+                        modifier = Modifier.testTag(StudioDeckTestTags.SHORT_NAV),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        TopLevelDestination.entries.forEach { destination ->
+                            val selected = uiState.currentDestination == destination
+                            ShortNavigationBarItem(
+                                selected = selected,
+                                onClick = { onSelectDestination(destination) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) {
+                                            destination.selectedIcon
+                                        } else {
+                                            destination.unselectedIcon
+                                        },
+                                        contentDescription = destination.label,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = destination.label,
+                                        style = if (selected) {
+                                            MaterialTheme.typography.labelMediumEmphasized
+                                        } else {
+                                            MaterialTheme.typography.labelMedium
+                                        },
+                                    )
+                                },
+                                modifier = Modifier.testTag(
+                                    "${StudioDeckTestTags.NAV_ITEM_PREFIX}${destination.name}",
+                                ),
+                            )
+                        }
                     }
                 }
             },
@@ -523,6 +546,7 @@ fun StudioDeckShell(
                 uiState = uiState,
                 useWideRail = false,
                 isExpandedWindow = false,
+                hideCompactChromeForRoom = compactInActiveRoom,
                 chatsHubState = chatsHubState,
                 chatThreadState = chatThreadState,
                 agentsStudioState = agentsStudioState,
@@ -585,6 +609,7 @@ fun StudioDeckShell(
             onReconnect = onReconnect,
             onRequestReauth = onRequestReauth,
             onRequestAddMachine = onRequestAddMachine,
+            onRemoveMachine = onRemoveMachine,
             onDismiss = onDismissMachineSheet,
         )
     }
@@ -595,6 +620,7 @@ private fun StudioMainWorkspace(
     uiState: StudioDeckUiState,
     useWideRail: Boolean,
     isExpandedWindow: Boolean,
+    hideCompactChromeForRoom: Boolean = false,
     chatsHubState: ChatsHubUiState,
     chatThreadState: ChatThreadUiState,
     agentsStudioState: AgentsStudioUiState,
@@ -622,17 +648,19 @@ private fun StudioMainWorkspace(
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars),
     ) {
-        DetachedStudioTopBar(
-            machineName = uiState.primaryMachine?.displayName ?: "No host",
-            connectionStatus = uiState.connectionStatus,
-            hubTitle = uiState.currentDestination.label,
-            activeAgentDisplayName = uiState.activeAgentDisplayName,
-            activeAgentShapeId = uiState.activeAgentShapeId,
-            centerTitleSymmetrically = centerHubTitleSymmetrically,
-            onMachinePillClick = onOpenMachineSheet,
-            onAgentAvatarClick = onOpenAgentSwitcher,
-            modifier = Modifier.padding(horizontal = outerHorizontalPadding, vertical = 8.dp),
-        )
+        if (!hideCompactChromeForRoom) {
+            DetachedStudioTopBar(
+                machineName = uiState.primaryMachine?.displayName ?: "No host",
+                connectionStatus = uiState.connectionStatus,
+                hubTitle = uiState.currentDestination.label,
+                activeAgentDisplayName = uiState.activeAgentDisplayName,
+                activeAgentShapeId = uiState.activeAgentShapeId,
+                centerTitleSymmetrically = centerHubTitleSymmetrically,
+                onMachinePillClick = onOpenMachineSheet,
+                onAgentAvatarClick = onOpenAgentSwitcher,
+                modifier = Modifier.padding(horizontal = outerHorizontalPadding, vertical = 8.dp),
+            )
+        }
 
         var lastBannerStatus by remember {
             mutableStateOf<ConnectionStatus>(ConnectionStatus.Disconnected)
@@ -803,6 +831,8 @@ private fun StudioChatsHubWorkspace(
                         onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
                         onCreateNewChat = onCreateNewChat,
                         onOpenAgentSwitcher = onOpenAgentSwitcher,
+                        onRefresh = { chatsHubViewModel?.refreshRoster() },
+                        onDismissStatusNotice = { chatsHubViewModel?.dismissStatusNotice() },
                         modifier = Modifier
                             .width(rosterPaneWidth)
                             .fillMaxHeight(),
@@ -865,8 +895,23 @@ private fun StudioChatsHubWorkspace(
                                     chatThreadViewModel.closeActiveSession()
                                 },
                                 onOpenAgentSwitcher = onOpenAgentSwitcher,
-                                onLoadModelOptions = chatThreadViewModel::loadAvailableModels,
+                                onLoadModelOptions = { chatThreadViewModel.loadAvailableModels(refresh = false) },
+                                onRefreshModelOptions = { chatThreadViewModel.loadAvailableModels(refresh = true) },
                                 onSelectSessionModel = chatThreadViewModel::selectSessionModel,
+                                onSelectReasoningEffort = chatThreadViewModel::selectReasoningEffort,
+                                onApplySlashSuggestion = chatThreadViewModel::applySlashSuggestion,
+                                onRewindToUserMessage = { rowId, prefill ->
+                                    chatThreadViewModel.rewindToUserMessage(rowId = rowId, prefillText = prefill)
+                                },
+                                onRegenerateLastTurn = chatThreadViewModel::regenerateLastTurn,
+                                onLoadContextBreakdown = chatThreadViewModel::loadContextBreakdown,
+                                onCompactContext = chatThreadViewModel::compressSession,
+                                onBranchSession = { chatThreadViewModel.branchSession() },
+                                onLoadCheckpoints = chatThreadViewModel::loadCheckpoints,
+                                onRestoreCheckpoint = chatThreadViewModel::restoreCheckpoint,
+                                onExportMarkdown = chatThreadViewModel::exportSessionMarkdown,
+                                onConsumeExportedMarkdown = chatThreadViewModel::consumeExportedMarkdown,
+                                onDismissStatusNotice = chatThreadViewModel::dismissStatusNotice,
                                 onConfirmExpensiveModelSwitch = chatThreadViewModel::confirmPendingExpensiveModelSwitch,
                                 onDismissExpensiveModelSwitch = chatThreadViewModel::dismissPendingExpensiveModelSwitch,
                                 onRespondApproval = chatThreadViewModel::respondApproval,
@@ -904,6 +949,8 @@ private fun StudioChatsHubWorkspace(
             onLoadOlderSessions = { chatsHubViewModel?.loadOlderSessions() },
             onCreateNewChat = onCreateNewChat,
             onOpenAgentSwitcher = onOpenAgentSwitcher,
+            onRefresh = { chatsHubViewModel?.refreshRoster() },
+            onDismissStatusNotice = { chatsHubViewModel?.dismissStatusNotice() },
             modifier = modifier.fillMaxSize(),
         )
     }
@@ -1248,7 +1295,7 @@ private fun StudioHubEmptyStage(
                     },
                     trailingContent = {
                         Icon(
-                            imageVector = Icons.Default.ChevronRight,
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
                         )
                     },
@@ -1363,7 +1410,7 @@ private fun StudioHubEmptyStage(
                             )
                         },
                         trailingContent = {
-                            Icon(imageVector = Icons.Default.ChevronRight, contentDescription = null)
+                            Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                         },
                         content = {
                             Text(
@@ -1393,7 +1440,7 @@ private fun StudioHubEmptyStage(
                             )
                         },
                         trailingContent = {
-                            Icon(imageVector = Icons.Default.ChevronRight, contentDescription = null)
+                            Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                         },
                         content = {
                             Text(
@@ -1418,12 +1465,14 @@ private fun MachineDiagnosticsSheet(
     onReconnect: () -> Unit,
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
+    onRemoveMachine: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    var showRemoveConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1549,7 +1598,65 @@ private fun MachineDiagnosticsSheet(
                 }
             }
 
+            if (primaryMachine != null && onRemoveMachine != null) {
+                OutlinedButton(
+                    onClick = { showRemoveConfirm = true },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text(
+                        text = "Remove host (${primaryMachine.displayName})",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showRemoveConfirm && primaryMachine != null && onRemoveMachine != null) {
+        AlertDialog(
+            onDismissRequest = { showRemoveConfirm = false },
+            title = {
+                Text(
+                    text = "Remove host?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes ${primaryMachine.displayName} and clears its stored credentials from this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRemoveConfirm = false
+                        onRemoveMachine(primaryMachine.machineId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Remove host")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRemoveConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

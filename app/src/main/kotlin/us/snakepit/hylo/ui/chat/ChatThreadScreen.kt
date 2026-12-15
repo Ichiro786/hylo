@@ -2,6 +2,7 @@
 
 package us.snakepit.hylo.ui.chat
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,25 +48,34 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
@@ -74,9 +84,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -84,6 +97,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,6 +105,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -105,11 +120,16 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -140,7 +160,12 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.protocol.ApprovalResult
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
 import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.ModelCapabilities
 import us.snakepit.hylo.core.protocol.ModelOptionProvider
+import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
+import us.snakepit.hylo.core.protocol.RollbackListResult
+import us.snakepit.hylo.core.protocol.SessionContextBreakdownResult
+import us.snakepit.hylo.core.protocol.SlashCompletionItem
 import us.snakepit.hylo.core.protocol.ValueResult
 import java.util.Locale
 
@@ -181,7 +206,20 @@ fun ChatThreadScreen(
     onDeleteSession: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
     onLoadModelOptions: () -> Unit = {},
+    onRefreshModelOptions: () -> Unit = {},
     onSelectSessionModel: (modelId: String, providerSlug: String?) -> Unit = { _, _ -> },
+    onSelectReasoningEffort: (String?) -> Unit = {},
+    onApplySlashSuggestion: (SlashCompletionItem) -> Unit = {},
+    onRewindToUserMessage: (rowId: Long, prefillText: String?) -> Unit = { _, _ -> },
+    onRegenerateLastTurn: () -> Unit = {},
+    onLoadContextBreakdown: () -> Unit = {},
+    onCompactContext: (String?) -> Unit = {},
+    onBranchSession: () -> Unit = {},
+    onLoadCheckpoints: () -> Unit = {},
+    onRestoreCheckpoint: (hash: String, includeUserEdits: Boolean) -> Unit = { _, _ -> },
+    onExportMarkdown: () -> Unit = {},
+    onConsumeExportedMarkdown: () -> Unit = {},
+    onDismissStatusNotice: () -> Unit = {},
     onConfirmExpensiveModelSwitch: () -> Unit = {},
     onDismissExpensiveModelSwitch: () -> Unit = {},
     onRespondApproval: (String, ApprovalResult) -> Unit,
@@ -193,12 +231,33 @@ fun ChatThreadScreen(
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
 
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
-    var showUsageDialog by rememberSaveable { mutableStateOf(false) }
+    var showUndoConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var showUsageSheet by rememberSaveable { mutableStateOf(false) }
+    var showCheckpointsSheet by rememberSaveable { mutableStateOf(false) }
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
+    var dockHeightPx by remember { mutableIntStateOf(0) }
+
+    val exportedMarkdown = uiState.exportedMarkdownEvent
+    LaunchedEffect(exportedMarkdown) {
+        if (exportedMarkdown != null) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/markdown"
+                putExtra(Intent.EXTRA_SUBJECT, exportedMarkdown.filename.ifBlank { "conversation.md" })
+                putExtra(Intent.EXTRA_TEXT, exportedMarkdown.content)
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(sendIntent, "Export conversation"))
+            }
+            onConsumeExportedMarkdown()
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
@@ -249,6 +308,20 @@ fun ChatThreadScreen(
     }
 
     val horizontalGutter: Dp = if (isExpandedWidth) 24.dp else 16.dp
+    val dynamicBottomPadding: Dp = with(density) {
+        if (dockHeightPx > 0) {
+            maxOf(140.dp, dockHeightPx.toDp() + 20.dp)
+        } else {
+            168.dp
+        }
+    }
+    val lastAssistantTurnKey = remember(uiState.timeline) {
+        uiState.timeline.lastOrNull { it is TimelineItem.AssistantTurn }?.itemKey
+    }
+    val hasRegeneratableUserRow = remember(uiState.timeline) {
+        val lastUser = uiState.timeline.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+        lastUser?.rowId != null && lastUser.text.isNotBlank()
+    }
 
     Surface(
         modifier = modifier
@@ -268,9 +341,18 @@ fun ChatThreadScreen(
                         showModelPickerSheet = true
                         onLoadModelOptions()
                     },
-                    onOpenUsageDetails = { showUsageDialog = true },
+                    onOpenUsageDetails = {
+                        showUsageSheet = true
+                        onLoadContextBreakdown()
+                    },
+                    onOpenCheckpoints = {
+                        showCheckpointsSheet = true
+                        onLoadCheckpoints()
+                    },
+                    onBranchSession = onBranchSession,
+                    onExportMarkdown = onExportMarkdown,
                     onOpenAgentSwitcher = onOpenAgentSwitcher,
-                    onUndoLastTurn = onUndoLastTurn,
+                    onRequestUndo = { showUndoConfirmDialog = true },
                     onArchiveSession = onArchiveSession,
                     onRequestDelete = { showDeleteDialog = true },
                 )
@@ -305,7 +387,7 @@ fun ChatThreadScreen(
                             .testTag(ChatTestTags.CHAT_TIMELINE_LIST),
                         contentPadding = PaddingValues(
                             top = 12.dp,
-                            bottom = 168.dp,
+                            bottom = dynamicBottomPadding,
                         ),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
@@ -365,6 +447,13 @@ fun ChatThreadScreen(
                                             UserPromptCapsule(
                                                 item = item,
                                                 isExpandedWidth = isExpandedWidth,
+                                                canRewind = !uiState.isRunning && item.rowId != null,
+                                                onCopy = {
+                                                    clipboard.setText(AnnotatedString(item.text))
+                                                },
+                                                onEditAndRewind = { rowId ->
+                                                    onRewindToUserMessage(rowId, item.text)
+                                                },
                                             )
                                         }
 
@@ -375,6 +464,13 @@ fun ChatThreadScreen(
                                                 genUiTarget = uiState.genUiTarget,
                                                 genUiRepository = genUiRepository,
                                                 genUiLivingRegistry = genUiLivingRegistry,
+                                                canRegenerate = !uiState.isRunning &&
+                                                    hasRegeneratableUserRow &&
+                                                    item.itemKey == lastAssistantTurnKey,
+                                                onCopyTurn = { text ->
+                                                    clipboard.setText(AnnotatedString(text))
+                                                },
+                                                onRegenerate = onRegenerateLastTurn,
                                                 onSendGenUiPrompt = { prompt ->
                                                     GenUiSafetyFilter.sanitizePromptToRun(prompt)?.let { safePrompt ->
                                                         onSendPrompt(safePrompt, false)
@@ -424,6 +520,34 @@ fun ChatThreadScreen(
                 }
             }
 
+            if (listState.canScrollForward && totalTimelineCount > 0) {
+                val jumpBottomOffset = with(density) { dockHeightPx.toDp() + 18.dp }.coerceAtLeast(96.dp)
+                SmallFloatingActionButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem((totalTimelineCount - 1).coerceAtLeast(0))
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(end = 16.dp, bottom = jumpBottomOffset)
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(ChatTestTags.CHAT_JUMP_TO_BOTTOM_BUTTON),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Jump to latest message",
+                    )
+                }
+            }
+
             // Layered Floating Bottom Console Dock (`DIRECTION-wave2-chat.md` §3)
             Box(
                 modifier = Modifier
@@ -432,7 +556,8 @@ fun ChatThreadScreen(
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 12.dp)
+                    .onSizeChanged { dockHeightPx = it.height },
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Column(
@@ -444,15 +569,41 @@ fun ChatThreadScreen(
                     if (!uiState.statusNotice.isNullOrBlank()) {
                         Surface(
                             shape = HyloShapeTokens.Medium,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            color = if (uiState.statusNoticeIsError) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            contentColor = if (uiState.statusNoticeIsError) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = uiState.statusNotice,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = uiState.statusNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = onDismissStatusNotice,
+                                    modifier = Modifier.defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss notice",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -472,6 +623,13 @@ fun ChatThreadScreen(
                         )
                     }
 
+                    if (uiState.slashSuggestions.isNotEmpty()) {
+                        SlashAutocompleteCard(
+                            suggestions = uiState.slashSuggestions,
+                            onSelectSuggestion = onApplySlashSuggestion,
+                        )
+                    }
+
                     FloatingComposerDock(
                         uiState = uiState,
                         onDraftChanged = onDraftChanged,
@@ -484,7 +642,7 @@ fun ChatThreadScreen(
                         onSendPrompt = { queued -> onSendPrompt(null, queued) },
                         onSteerTurn = onSteerTurn,
                         onStopTurn = onStopTurn,
-                        onUndoLastTurn = onUndoLastTurn,
+                        onRequestUndo = { showUndoConfirmDialog = true },
                         onResumeHeldQueue = onResumeHeldQueue,
                     )
                 }
@@ -524,10 +682,64 @@ fun ChatThreadScreen(
         )
     }
 
-    if (showUsageDialog) {
-        ContextUsagePopoverDialog(
+    if (showUsageSheet) {
+        ContextBreakdownSheet(
             usage = uiState.usageSummary,
-            onDismiss = { showUsageDialog = false },
+            breakdown = uiState.contextBreakdown,
+            isLoading = uiState.isLoadingContextBreakdown,
+            isCompacting = uiState.isCompactingContext,
+            isRunning = uiState.isRunning,
+            onCompactContext = { onCompactContext(null) },
+            onDismiss = { showUsageSheet = false },
+        )
+    }
+
+    if (showCheckpointsSheet) {
+        CheckpointsSheet(
+            rollbackState = uiState.rollbackState,
+            isLoading = uiState.isLoadingCheckpoints,
+            isRestoring = uiState.isRestoringCheckpoint,
+            isRunning = uiState.isRunning,
+            onRestoreCheckpoint = onRestoreCheckpoint,
+            onDismiss = { showCheckpointsSheet = false },
+        )
+    }
+
+    if (showUndoConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showUndoConfirmDialog = false },
+            title = {
+                Text(
+                    text = "Undo last turn?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes the last user message and the assistant's reply from this chat.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUndoConfirmDialog = false
+                        onUndoLastTurn()
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Undo turn")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showUndoConfirmDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 
@@ -536,14 +748,20 @@ fun ChatThreadScreen(
             profileName = uiState.profileName,
             currentModel = uiState.modelLabel,
             activeProviderSlug = uiState.activeProviderSlug,
+            currentModelCapabilities = uiState.currentModelCapabilities,
+            currentReasoningEffort = uiState.reasoningEffort,
+            currentReasoningWire = uiState.reasoningEffortWire,
+            availableReasoningEfforts = uiState.availableReasoningEfforts,
+            isSwitchingReasoning = uiState.isSwitchingReasoning,
             providers = uiState.modelProviders,
             isLoading = uiState.isLoadingModels,
             isSwitching = uiState.isSwitchingModel,
-            onRefresh = onLoadModelOptions,
+            onRefresh = onRefreshModelOptions,
             onSelectModel = { modelId, providerSlug ->
                 showModelPickerSheet = false
                 onSelectSessionModel(modelId, providerSlug)
             },
+            onSelectReasoningEffort = onSelectReasoningEffort,
             onDismiss = { showModelPickerSheet = false },
         )
     }
@@ -606,8 +824,11 @@ private fun ActiveChatTopBar(
     onOpenRename: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onOpenUsageDetails: () -> Unit,
+    onOpenCheckpoints: () -> Unit,
+    onBranchSession: () -> Unit,
+    onExportMarkdown: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
-    onUndoLastTurn: () -> Unit,
+    onRequestUndo: () -> Unit,
     onArchiveSession: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -669,8 +890,9 @@ private fun ActiveChatTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                val thinkingSuffix = uiState.reasoningBadgeLabel?.let { " · $it" }.orEmpty()
                 Text(
-                    text = "@${uiState.profileName} · ${uiState.modelShortLabel}",
+                    text = "@${uiState.profileName} · ${uiState.modelShortLabel}$thinkingSuffix",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = HyloMonoFontFamily,
                     ),
@@ -681,7 +903,7 @@ private fun ActiveChatTopBar(
                 )
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = "Change model for this chat",
+                    contentDescription = "Change model and thinking level for this chat",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp),
                 )
@@ -717,11 +939,45 @@ private fun ActiveChatTopBar(
                     onDismissRequest = { actionsMenuOpen = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Change model") },
+                        text = { Text("Model & thinking") },
                         leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
                         onClick = {
                             actionsMenuOpen = false
                             onOpenModelPicker()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Context breakdown") },
+                        leadingIcon = { Icon(Icons.Rounded.DataUsage, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenUsageDetails()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Checkpoints") },
+                        leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenCheckpoints()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Branch chat") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.CallSplit, contentDescription = null) },
+                        enabled = uiState.timeline.isNotEmpty(),
+                        onClick = {
+                            actionsMenuOpen = false
+                            onBranchSession()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export Markdown") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        enabled = uiState.timeline.isNotEmpty(),
+                        onClick = {
+                            actionsMenuOpen = false
+                            onExportMarkdown()
                         },
                     )
                     DropdownMenuItem(
@@ -746,7 +1002,7 @@ private fun ActiveChatTopBar(
                         enabled = !uiState.isRunning && uiState.timeline.isNotEmpty(),
                         onClick = {
                             actionsMenuOpen = false
-                            onUndoLastTurn()
+                            onRequestUndo()
                         },
                     )
                     DropdownMenuItem(
@@ -849,6 +1105,9 @@ private fun ContextUsageMeterChip(
 private fun UserPromptCapsule(
     item: TimelineItem.UserMessage,
     isExpandedWidth: Boolean,
+    canRewind: Boolean = false,
+    onCopy: () -> Unit = {},
+    onEditAndRewind: (Long) -> Unit = {},
 ) {
     val maxCapsuleWidth = if (isExpandedWidth) 440.dp else 304.dp
     val capsuleShape = RoundedCornerShape(
@@ -861,7 +1120,7 @@ private fun UserPromptCapsule(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (item.attachments.isNotEmpty()) {
             FlowRow(
@@ -903,11 +1162,56 @@ private fun UserPromptCapsule(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
-            Text(
-                text = item.text,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            SelectionContainer {
+                Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+        }
+
+        if (item.text.isNotBlank()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag("${ChatTestTags.CHAT_COPY_MESSAGE_PREFIX}${item.itemKey}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy prompt",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                val rowId = item.rowId
+                if (canRewind && rowId != null) {
+                    IconButton(
+                        onClick = { onEditAndRewind(rowId) },
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .testTag("${ChatTestTags.CHAT_REWIND_MESSAGE_PREFIX}${item.itemKey}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Rewind and edit prompt",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -965,6 +1269,9 @@ private fun AssistantTurnBlock(
     genUiTarget: GenUiGatewayTarget?,
     genUiRepository: GenUiBoardRepository,
     genUiLivingRegistry: GenUiLivingBoardRegistry,
+    canRegenerate: Boolean = false,
+    onCopyTurn: (String) -> Unit = {},
+    onRegenerate: () -> Unit = {},
     onSendGenUiPrompt: (String) -> Unit,
     onPrefillComposer: (String) -> Unit,
     onJumpToOwner: (String) -> Unit,
@@ -1002,10 +1309,12 @@ private fun AssistantTurnBlock(
                                     isStreaming = isActivelyStreamingProse && segIdx == segments.lastIndex,
                                     railTag = "${ChatTestTags.CHAT_STREAMING_RAIL_PREFIX}${part.partId}_$segIdx",
                                 ) {
-                                    MarkdownContent(
-                                        markdown = segment.text,
-                                        keyPrefix = "${part.partId}_md_$segIdx",
-                                    )
+                                    SelectionContainer {
+                                        MarkdownContent(
+                                            markdown = segment.text,
+                                            keyPrefix = "${part.partId}_md_$segIdx",
+                                        )
+                                    }
                                 }
                             }
 
@@ -1084,6 +1393,53 @@ private fun AssistantTurnBlock(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(10.dp),
                 )
+            }
+        }
+
+        val copyableText = remember(turn.parts) {
+            turn.parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+                .joinToString("\n\n") { it.rawText.trim() }
+                .trim()
+        }
+        if (!turn.isTurnStreaming && copyableText.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { onCopyTurn(copyableText) },
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag("${ChatTestTags.CHAT_COPY_MESSAGE_PREFIX}${turn.itemKey}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy response",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (canRegenerate) {
+                    IconButton(
+                        onClick = onRegenerate,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .testTag(ChatTestTags.CHAT_REGENERATE_BUTTON),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Regenerate reply",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1589,7 +1945,7 @@ private fun FloatingComposerDock(
     onSendPrompt: (queued: Boolean) -> Unit,
     onSteerTurn: () -> Unit,
     onStopTurn: () -> Unit,
-    onUndoLastTurn: () -> Unit,
+    onRequestUndo: () -> Unit,
     onResumeHeldQueue: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -1708,6 +2064,7 @@ private fun FloatingComposerDock(
                         minWidth = HyloMotion.MinimumTouchTarget,
                         minHeight = HyloMotion.MinimumTouchTarget,
                     )
+                    .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onStopTurn)
                     .semantics { contentDescription = "Stop turn" }
                     .testTag(ChatTestTags.CHAT_DEDICATED_STOP_BUTTON),
@@ -1797,7 +2154,7 @@ private fun FloatingComposerDock(
                 modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_UNDO),
                 onClick = {
                     splitMenuExpanded = false
-                    onUndoLastTurn()
+                    onRequestUndo()
                 },
             )
         }
@@ -1859,6 +2216,7 @@ private fun DraftAttachmentThumbnailPill(
             modifier = Modifier
                 .size(HyloMotion.MinimumTouchTarget)
                 .align(Alignment.TopEnd)
+                .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRemove)
                 .semantics { contentDescription = "Remove ${attachment.displayName}" }
                 .testTag("${ChatTestTags.CHAT_ATTACHMENT_REMOVE_PREFIX}${attachment.localId}"),
@@ -1883,58 +2241,438 @@ private fun DraftAttachmentThumbnailPill(
 }
 
 @Composable
-private fun ContextUsagePopoverDialog(
+private fun SlashAutocompleteCard(
+    suggestions: List<SlashCompletionItem>,
+    onSelectSuggestion: (SlashCompletionItem) -> Unit,
+) {
+    Surface(
+        shape = HyloShapeTokens.Large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(ChatTestTags.CHAT_SLASH_AUTOCOMPLETE_LIST),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            suggestions.take(5).forEachIndexed { idx, item ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .clickable(role = Role.Button) { onSelectSuggestion(item) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = item.display.ifBlank { item.text },
+                        style = MaterialTheme.typography.labelLargeEmphasized.copy(
+                            fontFamily = HyloMonoFontFamily,
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    if (item.meta.isNotBlank()) {
+                        Text(
+                            text = item.meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextBreakdownSheet(
     usage: ContextUsageSummary,
+    breakdown: SessionContextBreakdownResult?,
+    isLoading: Boolean,
+    isCompacting: Boolean,
+    isRunning: Boolean,
+    onCompactContext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    var showCompactConfirm by rememberSaveable { mutableStateOf(false) }
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag(ChatTestTags.CHAT_CONTEXT_BREAKDOWN_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Text(
                 text = "Context window",
                 style = MaterialTheme.typography.headlineSmallEmphasized,
+                modifier = Modifier.semantics { heading() },
             )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (usage.model.isNotBlank()) {
+            val used = breakdown?.contextUsed ?: usage.contextUsedTokens ?: usage.promptTokens
+            val cap = breakdown?.contextMax?.takeIf { it > 0L } ?: usage.contextMaxTokens
+            val pct = breakdown?.contextPercent ?: usage.resolvedPercent ?: 0
+            Surface(
+                shape = HyloShapeTokens.Large,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val activeModel = breakdown?.model?.takeIf { it.isNotBlank() } ?: usage.model
+                    if (activeModel.isNotBlank()) {
+                        Text(
+                            text = activeModel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
-                        text = "Model: ${usage.model}",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = HyloMonoFontFamily,
-                        ),
+                        text = if (cap != null && cap > 0L) {
+                            "$used / $cap tokens ($pct%)"
+                        } else {
+                            "$used tokens used"
+                        },
+                        style = MaterialTheme.typography.titleSmallEmphasized.copy(fontFamily = HyloMonoFontFamily),
+                    )
+                    if (cap != null && cap > 0L) {
+                        LinearProgressIndicator(
+                            progress = { (pct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        text = "Prompt: ${usage.promptTokens} · Completion: ${usage.completionTokens}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                val used = usage.contextUsedTokens ?: usage.promptTokens
-                val cap = usage.contextMaxTokens
+            }
+
+            if (isLoading && breakdown == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HyloLoadingIndicator(
+                        modifier = Modifier.size(28.dp),
+                        contentDescription = "Loading context breakdown",
+                    )
+                }
+            } else if (breakdown != null) {
+                if (breakdown.categories.isNotEmpty()) {
+                    Text(
+                        text = "ALLOCATION BY CATEGORY",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (cat in breakdown.categories) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = cat.label.ifBlank { cat.id },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "${cat.tokens} tok",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (breakdown.contextFiles.isNotEmpty()) {
+                    Text(
+                        text = "CONTEXT FILES",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for (file in breakdown.contextFiles.take(12)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = file.label.ifBlank { file.path },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "~${file.estTokens} tok",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    onClick = { showCompactConfirm = true },
+                    enabled = !isRunning && !isCompacting,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(ChatTestTags.CHAT_COMPACT_BUTTON),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Compress,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isCompacting) "Compacting..." else "Compact context")
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Close")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    if (showCompactConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCompactConfirm = false },
+            title = {
                 Text(
-                    text = if (cap != null && cap > 0L) {
-                        "Context: $used / $cap tokens (${usage.resolvedPercent ?: 0}%)"
-                    } else {
-                        "Context used: $used tokens"
-                    },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = HyloMonoFontFamily,
-                    ),
+                    text = "Compact conversation context?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
                 )
+            },
+            text = {
                 Text(
-                    text = "Prompt: ${usage.promptTokens} · Completion: ${usage.completionTokens}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = HyloMonoFontFamily,
-                    ),
+                    text = "Earlier messages will be summarized into a handoff checkpoint to free context window space.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCompactConfirm = false
+                        onCompactContext()
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Compact")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCompactConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CheckpointsSheet(
+    rollbackState: RollbackListResult?,
+    isLoading: Boolean,
+    isRestoring: Boolean,
+    isRunning: Boolean,
+    onRestoreCheckpoint: (hash: String, includeUserEdits: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    var pendingRestoreHash by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.testTag(ChatTestTags.CHAT_CHECKPOINTS_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Filesystem checkpoints",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (isLoading && rollbackState == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HyloLoadingIndicator(
+                        modifier = Modifier.size(28.dp),
+                        contentDescription = "Loading checkpoints",
+                    )
+                }
+            } else if (rollbackState == null || !rollbackState.enabled) {
+                Text(
+                    text = "Checkpointing is not enabled for this workspace or session.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else if (rollbackState.checkpoints.isEmpty()) {
+                Text(
+                    text = "No checkpoints recorded in this session yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    rollbackState.checkpoints.forEachIndexed { idx, cp ->
+                        SegmentedListItem(
+                            onClick = { pendingRestoreHash = cp.hash },
+                            enabled = !isRunning && !isRestoring,
+                            shapes = ListItemDefaults.segmentedShapes(
+                                index = idx,
+                                count = rollbackState.checkpoints.size,
+                            ),
+                            colors = ListItemDefaults.segmentedColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            supportingContent = if (cp.timestamp.isNotBlank()) {
+                                {
+                                    Text(
+                                        text = "${cp.hash.take(8)} · ${cp.timestamp}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            trailingContent = {
+                                TextButton(
+                                    onClick = { pendingRestoreHash = cp.hash },
+                                    enabled = !isRunning && !isRestoring,
+                                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                                ) {
+                                    Text("Restore")
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = cp.message.ifBlank { cp.hash.take(8) },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
-            ) {
-                Text("Close")
-            }
-        },
-    )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    val confirmHash = pendingRestoreHash
+    if (confirmHash != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRestoreHash = null },
+            title = {
+                Text(
+                    text = "Restore checkpoint?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "Working tree files will roll back to checkpoint ${confirmHash.take(8)} while preserving manual edits outside the turn.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRestoreHash = null
+                        onRestoreCheckpoint(confirmHash, false)
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRestoreHash = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1993,11 +2731,17 @@ private fun SessionModelPickerSheet(
     profileName: String,
     currentModel: String,
     activeProviderSlug: String,
+    currentModelCapabilities: ModelCapabilities?,
+    currentReasoningEffort: String,
+    currentReasoningWire: String,
+    availableReasoningEfforts: List<String>?,
+    isSwitchingReasoning: Boolean,
     providers: List<ModelOptionProvider>,
     isLoading: Boolean,
     isSwitching: Boolean,
     onRefresh: () -> Unit,
     onSelectModel: (modelId: String, providerSlug: String?) -> Unit,
+    onSelectReasoningEffort: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(
@@ -2062,6 +2806,79 @@ private fun SessionModelPickerSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(ChatTestTags.CHAT_REASONING_SECTION),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "THINKING LEVEL",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val normalizedEffort = ReasoningEffortLadder.normalizeForDisplay(currentReasoningEffort)
+                    val wireLabel = ReasoningEffortLadder.normalizeForDisplay(currentReasoningWire)
+                    if (normalizedEffort.isNotEmpty() && wireLabel.isNotEmpty() && normalizedEffort != wireLabel) {
+                        Text(
+                            text = "Sends ${ReasoningEffortLadder.shortLabel(wireLabel)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (availableReasoningEfforts == null || currentModelCapabilities?.reasoning == false) {
+                    Text(
+                        text = "Adjustable thinking is unavailable for ${currentModel.substringAfterLast('/').ifBlank { "this model" }}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val normalizedCurrent = ReasoningEffortLadder.normalizeForDisplay(currentReasoningEffort)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = normalizedCurrent.isEmpty(),
+                            enabled = !isSwitchingReasoning,
+                            onClick = { onSelectReasoningEffort(null) },
+                            label = {
+                                Text(
+                                    text = "Default",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                )
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default"),
+                        )
+                        for (level in availableReasoningEfforts) {
+                            FilterChip(
+                                selected = normalizedCurrent == level,
+                                enabled = !isSwitchingReasoning,
+                                onClick = { onSelectReasoningEffort(level) },
+                                label = {
+                                    Text(
+                                        text = ReasoningEffortLadder.shortLabel(level),
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                    .testTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}$level"),
+                            )
+                        }
+                    }
+                }
             }
 
             OutlinedTextField(

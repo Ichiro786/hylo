@@ -647,4 +647,88 @@ class Wave2ProtocolSerializationTest {
         val md = HyloJson.decodeFromString<GenUiMarkdownResponse>("""{"markdown":"# Q4 Sprint\n- [x] Protocol"}""")
         assertTrue(md.markdown.startsWith("# Q4 Sprint"))
     }
+
+    @Test
+    fun powerFeatureContracts_reasoningLadderCapabilitiesSideAgentsAndContextBreakdown() {
+        assertFalse("Hermes has no auto effort token", "auto" in ReasoningEffortLadder.FULL_LADDER)
+        assertNull(ReasoningEffortLadder.availableLevelsFor(ModelCapabilities(reasoning = false)))
+        val restricted = ReasoningEffortLadder.availableLevelsFor(
+            ModelCapabilities(
+                reasoning = true,
+                canDisableReasoning = false,
+                reasoningEfforts = listOf("none", "low", "high"),
+            ),
+        )
+        assertEquals(listOf("low", "high"), restricted)
+        assertEquals("", ReasoningEffortLadder.normalizeForDisplay(null))
+        assertEquals("", ReasoningEffortLadder.normalizeForDisplay("default"))
+        assertEquals("Default", ReasoningEffortLadder.shortLabel(""))
+        assertEquals("High (Medium)", ReasoningEffortLadder.badgeLabel("high", "medium"))
+
+        val providerJson = """
+            {
+              "slug": "anthropic",
+              "name": "Anthropic",
+              "models": ["claude-opus-4-6"],
+              "capabilities": {
+                "claude-opus-4-6": {
+                  "reasoning": true,
+                  "can_disable_reasoning": false,
+                  "reasoning_efforts": ["low", "medium", "high"],
+                  "context_window": 200000
+                }
+              }
+            }
+        """.trimIndent()
+        val provider = HyloJson.decodeFromString<ModelOptionProvider>(providerJson)
+        val caps = provider.capabilities["claude-opus-4-6"]
+        assertNotNull(caps)
+        assertEquals(false, caps?.canDisableReasoning)
+        assertEquals(listOf("low", "medium", "high"), caps?.reasoningEfforts)
+        assertEquals(200_000L, caps?.contextWindow)
+
+        val btwEvent = decodeGatewayEvent(
+            GatewayEvent.EVENT_BTW_COMPLETE,
+            buildJsonObject {
+                put("task_id", "btw-1")
+                put("question", "What changed?")
+                put("text", "Added reasoning effort chips.")
+            },
+        )
+        assertTrue(btwEvent is GatewayEvent.BtwComplete)
+        assertEquals("btw-1", (btwEvent as GatewayEvent.BtwComplete).payload.taskId)
+        assertEquals("What changed?", btwEvent.payload.question)
+
+        val bgEvent = decodeGatewayEvent(
+            GatewayEvent.EVENT_BACKGROUND_COMPLETE,
+            buildJsonObject {
+                put("task_id", "bg-9")
+                put("text", "Indexing finished")
+            },
+        )
+        assertTrue(bgEvent is GatewayEvent.BackgroundComplete)
+        assertEquals("bg-9", (bgEvent as GatewayEvent.BackgroundComplete).payload.taskId)
+
+        val breakdown = HyloJson.decodeFromString<SessionContextBreakdownResult>(
+            """{"categories":[{"id":"sys","label":"System","color":"#6246EA","tokens":1200}],"context_max":128000,"context_percent":12,"context_used":15360,"estimated_total":15360,"model":"claude-opus-4-6","context_files":[]}""",
+        )
+        assertEquals(12, breakdown.contextPercent)
+        assertEquals("System", breakdown.categories.single().label)
+
+        val slashResult = HyloJson.decodeFromString<CompleteSlashResult>(
+            """{"items":[{"text":"/btw","display":"/btw <question>","meta":"Side question","kind":"command"}],"replace_from":0}""",
+        )
+        assertEquals("/btw", slashResult.items.single().text)
+
+        val rollbackList = HyloJson.decodeFromString<RollbackListResult>(
+            """{"enabled":true,"checkpoints":[{"hash":"abc123","timestamp":"2026-12-15T01:00:00Z","message":"Before edit"}]}""",
+        )
+        assertTrue(rollbackList.enabled)
+        assertEquals("abc123", rollbackList.checkpoints.single().hash)
+
+        val exported = HyloJson.decodeFromString<SessionExportResult>(
+            """{"format":"markdown","filename":"chat.md","content":"# Chat"}""",
+        )
+        assertEquals("chat.md", exported.filename)
+    }
 }

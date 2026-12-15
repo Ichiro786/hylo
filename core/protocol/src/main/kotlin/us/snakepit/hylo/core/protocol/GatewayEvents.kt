@@ -339,6 +339,13 @@ data class TerminalClosePayload(
 )
 
 @Serializable
+data class SideAgentCompletePayload(
+    @SerialName("task_id") val taskId: String = "",
+    val question: String? = null,
+    val text: String = "",
+)
+
+@Serializable
 data class ErrorPayload(
     val message: String = "",
     val code: String? = null,
@@ -513,6 +520,18 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_TERMINAL_CLOSE
     }
 
+    data class BtwComplete(
+        val payload: SideAgentCompletePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_BTW_COMPLETE
+    }
+
+    data class BackgroundComplete(
+        val payload: SideAgentCompletePayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_BACKGROUND_COMPLETE
+    }
+
     data class Error(
         val payload: ErrorPayload,
     ) : GatewayEvent {
@@ -563,6 +582,8 @@ sealed interface GatewayEvent {
         const val EVENT_SUBAGENT_COMPLETE: String = "subagent.complete"
         const val EVENT_AGENT_TERMINAL_OUTPUT: String = "agent.terminal.output"
         const val EVENT_TERMINAL_CLOSE: String = "terminal.close"
+        const val EVENT_BTW_COMPLETE: String = "btw.complete"
+        const val EVENT_BACKGROUND_COMPLETE: String = "background.complete"
         const val EVENT_ERROR: String = "error"
         const val EVENT_NOTICE: String = "notice"
     }
@@ -651,6 +672,12 @@ fun decodeGatewayEvent(
         )
         GatewayEvent.EVENT_TERMINAL_CLOSE -> GatewayEvent.TerminalClose(
             payload = json.decodeFromJsonElement(TerminalClosePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_BTW_COMPLETE -> GatewayEvent.BtwComplete(
+            payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_BACKGROUND_COMPLETE -> GatewayEvent.BackgroundComplete(
+            payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), payloadElement),
         )
         GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
             payload = json.decodeFromJsonElement(ErrorPayload.serializer(), payloadElement),

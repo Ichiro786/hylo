@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -134,13 +136,18 @@ class RoutinesViewModel @Inject constructor(
                 }
         }
 
-        // Live refresh Cron Jobs & Inbox when server pushes `cron.changed`.
+        // Live refresh Cron Jobs & Inbox when server pushes `cron.changed` (debounced to coalesce bursts).
         viewModelScope.launch {
+            var cronRefreshJob: Job? = null
             gatewaySessionEngine.events.collect { envelope ->
                 if (envelope.event is GatewayEvent.CronChanged) {
                     val machine = currentMachine ?: return@collect
-                    refreshCronJobs(machine, silent = true)
-                    refreshInbox(silent = true)
+                    cronRefreshJob?.cancel()
+                    cronRefreshJob = viewModelScope.launch {
+                        delay(350L)
+                        refreshCronJobs(machine, silent = true)
+                        refreshInbox(silent = true)
+                    }
                 }
             }
         }

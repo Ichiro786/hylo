@@ -148,7 +148,14 @@ class HyloTypographyTest {
     ) {
         val family = style.fontFamily as? FontListFontFamily
         assertNotNull("$label must use FontListFontFamily backed by GoogleSansFlex.ttf", family)
-        val androidFont = family!!.fonts.single() as AndroidFont
+        val fonts = family!!.fonts
+        val androidFont = if (label.endsWith("emphasized")) {
+            fonts.single() as AndroidFont
+        } else {
+            val weights = fonts.map { it.weight.weight }.toSet()
+            assertEquals("$label must register 400..700 variable weights", setOf(400, 500, 600, 700), weights)
+            fonts.first { it.weight.weight == expectedWeight } as AndroidFont
+        }
         val settingsByAxis = androidFont.variationSettings.settings.associate { it.axisName to it.toVariationValue(null) }
         assertEquals("$label wght axis", expectedWeight.toFloat(), settingsByAxis["wght"] ?: -1f, 0.01f)
         assertEquals("$label wdth axis", expectedWidth, settingsByAxis["wdth"] ?: -1f, 0.01f)

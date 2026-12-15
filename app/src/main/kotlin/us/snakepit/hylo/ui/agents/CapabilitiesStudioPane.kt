@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -46,13 +47,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,10 +64,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloMultiBrowseCarousel
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -150,6 +155,7 @@ private fun SkillsHubSubPane(
     viewModel: AgentsStudioViewModel,
     modifier: Modifier = Modifier,
 ) {
+    var pendingUninstallSkill by remember { mutableStateOf<InstalledSkillItem?>(null) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 10.dp),
@@ -356,10 +362,43 @@ private fun SkillsHubSubPane(
                 onToggleEnabled = { viewModel.toggleSkill(skill.name, it) },
                 onToggleLocked = { viewModel.lockSkill(skill.name, !skill.locked) },
                 onEditSkill = { viewModel.openSkillEditor(skill.name) },
-                onUninstall = { viewModel.uninstallSkill(skill.name) },
+                onUninstall = { pendingUninstallSkill = skill },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
+    }
+
+    val skillToRemove = pendingUninstallSkill
+    if (skillToRemove != null) {
+        AlertDialog(
+            onDismissRequest = { pendingUninstallSkill = null },
+            title = { Text("Remove skill?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Uninstall \"${skillToRemove.name}\" from this profile?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUninstallSkill = null
+                        viewModel.uninstallSkill(skillToRemove.name)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingUninstallSkill = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     val editor = uiState.skillEditor
@@ -479,12 +518,18 @@ private fun InstalledSkillRow(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onEditSkill) {
+                TextButton(
+                    onClick = onEditSkill,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("SKILL.md")
                 }
-                TextButton(onClick = onToggleLocked) {
+                TextButton(
+                    onClick = onToggleLocked,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
                     Icon(
                         imageVector = if (skill.locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                         contentDescription = null,
@@ -494,7 +539,10 @@ private fun InstalledSkillRow(
                     Text(if (skill.locked) "Locked" else "Lock")
                 }
                 if (skill.provenance == "hub" || skill.provenance == "agent") {
-                    TextButton(onClick = onUninstall) {
+                    TextButton(
+                        onClick = onUninstall,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
                         Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Remove")
@@ -516,7 +564,10 @@ private fun SkillEditorSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
@@ -786,6 +837,7 @@ private fun McpSubPane(
     modifier: Modifier = Modifier,
 ) {
     var showAddServerDialog by remember { mutableStateOf(false) }
+    var pendingDeleteServerName by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -867,9 +919,42 @@ private fun McpSubPane(
                 onToggleEnabled = { viewModel.toggleMcpServer(entry.name, it) },
                 onTest = { viewModel.testMcpServer(entry.name) },
                 onStartOAuth = { viewModel.startMcpOAuth(entry.name, onLaunchExternalUrl) },
-                onDelete = { viewModel.deleteMcpServer(entry.name) },
+                onDelete = { pendingDeleteServerName = entry.name },
             )
         }
+    }
+
+    val mcpToDelete = pendingDeleteServerName
+    if (mcpToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteServerName = null },
+            title = { Text("Remove MCP server?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Remove MCP server \"$mcpToDelete\" from configuration?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteServerName = null
+                        viewModel.deleteMcpServer(mcpToDelete)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteServerName = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showAddServerDialog) {
@@ -963,7 +1048,9 @@ private fun McpServerRow(
                 TextButton(
                     onClick = onTest,
                     enabled = !entry.isTesting,
-                    modifier = Modifier.testTag("${AgentsStudioTestTags.MCP_TEST_BUTTON_PREFIX}${entry.name}"),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag("${AgentsStudioTestTags.MCP_TEST_BUTTON_PREFIX}${entry.name}"),
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -972,7 +1059,9 @@ private fun McpServerRow(
                 if (needsAuth || cfg.transport == "http") {
                     TextButton(
                         onClick = onStartOAuth,
-                        modifier = Modifier.testTag("${AgentsStudioTestTags.MCP_OAUTH_BUTTON_PREFIX}${entry.name}"),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .testTag("${AgentsStudioTestTags.MCP_OAUTH_BUTTON_PREFIX}${entry.name}"),
                     ) {
                         Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -980,7 +1069,10 @@ private fun McpServerRow(
                     }
                 }
                 if (cfg.source != "plugin") {
-                    TextButton(onClick = onDelete) {
+                    TextButton(
+                        onClick = onDelete,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
                         Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Remove")
@@ -1005,7 +1097,11 @@ private fun AddMcpServerDialog(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
@@ -1057,6 +1153,10 @@ private fun AddMcpServerDialog(
                         onValueChange = { bearerToken = it },
                         label = { Text("Bearer token") },
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

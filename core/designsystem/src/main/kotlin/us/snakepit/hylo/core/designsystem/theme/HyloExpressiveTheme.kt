@@ -1,5 +1,6 @@
 package us.snakepit.hylo.core.designsystem.theme
 
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -10,7 +11,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -36,7 +39,18 @@ fun HyloExpressiveTheme(
     typography: Typography? = null,
     content: @Composable () -> Unit,
 ) {
-    val motionScheme = HyloMotion.resolveMotionScheme(calmerMotion = calmerMotion)
+    val context = LocalContext.current
+    val systemReducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val effectiveCalmerMotion = calmerMotion || systemReducedMotion
+    val motionScheme = HyloMotion.resolveMotionScheme(calmerMotion = effectiveCalmerMotion)
     val targetColorScheme = HyloPaletteEngine.rememberHyloColorScheme(
         paletteSource = paletteSource,
         darkTheme = darkTheme,
@@ -52,7 +66,7 @@ fun HyloExpressiveTheme(
     }
     val resolvedTypography = typography ?: HyloTypography.rememberTypography()
 
-    CompositionLocalProvider(LocalHyloCalmerMotion provides calmerMotion) {
+    CompositionLocalProvider(LocalHyloCalmerMotion provides effectiveCalmerMotion) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = motionScheme,

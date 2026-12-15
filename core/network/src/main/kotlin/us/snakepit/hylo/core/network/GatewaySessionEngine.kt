@@ -170,6 +170,9 @@ class GatewaySessionEngine(
         val machineId = _activeMachineId.value.orEmpty()
         connectedSessionRef.set(null)
         closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "engine error")
+        if (_connectionState.value is ConnectionStatus.ReauthRequired) {
+            return@CoroutineExceptionHandler
+        }
         _connectionState.value = if (machineId.isNotEmpty()) {
             ConnectionStatus.Reconnecting(
                 machineId = machineId,
@@ -486,6 +489,7 @@ class GatewaySessionEngine(
                         return
                     }
                     else -> {
+                        if (_connectionState.value is ConnectionStatus.ReauthRequired) return
                         val backoffMs = scheduleBackoff(machineId, reconnectAttempt, err.message)
                         reconnectAttempt++
                         delay(backoffMs)
@@ -493,6 +497,7 @@ class GatewaySessionEngine(
                     }
                 }
             } catch (unexpected: Throwable) {
+                if (_connectionState.value is ConnectionStatus.ReauthRequired) return
                 val backoffMs = scheduleBackoff(
                     machineId = machineId,
                     attempt = reconnectAttempt,
@@ -617,6 +622,7 @@ class GatewaySessionEngine(
                         return
                     }
                     is AuthRefreshOutcome.TransientFailure -> {
+                        if (_connectionState.value is ConnectionStatus.ReauthRequired) return
                         val backoffMs = scheduleBackoff(
                             machineId = machineId,
                             attempt = reconnectAttempt,
@@ -628,6 +634,8 @@ class GatewaySessionEngine(
                     }
                 }
             }
+
+            if (_connectionState.value is ConnectionStatus.ReauthRequired) return
 
             val disconnectSummary = when (disconnectOutcome) {
                 is SocketDisconnect.Closed ->

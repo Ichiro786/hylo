@@ -353,7 +353,13 @@ internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutin
             }
 
             override fun onResponse(call: Call, response: Response) {
-                cont.resume(response)
+                if (!cont.isActive) {
+                    runCatching { response.close() }
+                    return
+                }
+                cont.resume(response) { _, res, _ ->
+                    runCatching { res.close() }
+                }
             }
         },
     )

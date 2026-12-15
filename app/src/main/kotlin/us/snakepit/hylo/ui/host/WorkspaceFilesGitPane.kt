@@ -2,7 +2,7 @@
 
 package us.snakepit.hylo.ui.host
 
-import android.provider.OpenableColumns
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,14 +31,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,9 +52,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.FsListEntry
 import us.snakepit.hylo.core.protocol.FsReadTextResponse
 
 @Composable
@@ -110,21 +116,14 @@ private fun FilesBrowserSubPane(
     val context = LocalContext.current
     var showCreateFileSheet by remember { mutableStateOf(false) }
     var showCreateFolderSheet by remember { mutableStateOf(false) }
+    var pendingDeleteEntry by remember { mutableStateOf<FsListEntry?>(null) }
     var pathDraft by remember(uiState.currentPath) { mutableStateOf(uiState.currentPath) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val resolver = context.contentResolver
-            val fileName = resolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
-            } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
-            val mimeType = resolver.getType(uri) ?: "application/octet-stream"
-            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-            viewModel.uploadFileToWorkspace(fileName = fileName, bytes = bytes, mimeType = mimeType)
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.uploadDocumentUriToWorkspace(context = context, uri = uri)
         }
     }
 
@@ -166,6 +165,7 @@ private fun FilesBrowserSubPane(
                         FilledTonalButton(
                             onClick = { viewModel.browseDirectory(pathDraft) },
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                         ) {
                             Text("Go")
                         }
@@ -260,8 +260,11 @@ private fun FilesBrowserSubPane(
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
-                        onClick = { viewModel.deleteWorkspacePath(entry.path, recursive = entry.isDirectory) },
-                        modifier = Modifier.size(32.dp),
+                        onClick = { pendingDeleteEntry = entry },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
                     ) {
                         Icon(
                             Icons.Rounded.Delete,
@@ -273,6 +276,44 @@ private fun FilesBrowserSubPane(
                 }
             }
         }
+    }
+
+    val entryToDelete = pendingDeleteEntry
+    if (entryToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEntry = null },
+            title = {
+                Text(
+                    text = if (entryToDelete.isDirectory) "Delete folder?" else "Delete file?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "Permanently delete '${entryToDelete.name}'${if (entryToDelete.isDirectory) " and its contents" else ""} from the host workspace?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteEntry = null
+                        viewModel.deleteWorkspacePath(entryToDelete.path, recursive = entryToDelete.isDirectory)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteEntry = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 
     uiState.openFile?.let { file ->
@@ -319,7 +360,10 @@ private fun FileEditorSheet(
     onSave: (String) -> Unit,
 ) {
     var content by remember(file.path, file.text) { mutableStateOf(file.text) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -393,6 +437,9 @@ private fun GitManagerSubPane(
     val status = uiState.gitStatus
     var commitMessage by remember { mutableStateOf("") }
     var showAddWorktreeSheet by remember { mutableStateOf(false) }
+    var pendingRevertFilePath by remember { mutableStateOf<String?>(null) }
+    var pendingCheckoutBranch by remember { mutableStateOf<String?>(null) }
+    var pendingRemoveWorktreePath by remember { mutableStateOf<String?>(null) }
 
     if (status == null) {
         Surface(
@@ -487,7 +534,7 @@ private fun GitManagerSubPane(
                                     onClick = { onLaunchExternalUrl(activePr.url) },
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
-                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("PR #${activePr.number ?: ""}")
                                 }
@@ -604,10 +651,11 @@ private fun GitManagerSubPane(
                                 ) { Text("Stage") }
                             }
                             OutlinedButton(
-                                onClick = { viewModel.revertGitFile(file.path) },
+                                onClick = { pendingRevertFilePath = file.path },
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -631,7 +679,7 @@ private fun GitManagerSubPane(
                         uiState.gitBranches.filterNot { it.isRemote }.take(12).forEach { branch ->
                             FilterChip(
                                 selected = branch.checkedOut,
-                                onClick = { if (!branch.checkedOut) viewModel.switchBranch(branch.name) },
+                                onClick = { if (!branch.checkedOut) pendingCheckoutBranch = branch.name },
                                 label = {
                                     Text(
                                         text = branch.name,
@@ -694,10 +742,11 @@ private fun GitManagerSubPane(
                     }
                     if (!wt.isMain) {
                         OutlinedButton(
-                            onClick = { viewModel.removeWorktree(wt.path) },
+                            onClick = { pendingRemoveWorktreePath = wt.path },
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                         ) { Text("Remove") }
                     } else {
                         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -738,7 +787,10 @@ private fun GitManagerSubPane(
     }
 
     if (uiState.activeDiffFile != null && uiState.activeDiffText != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
         ModalBottomSheet(onDismissRequest = viewModel::closeGitDiff, sheetState = sheetState) {
             Column(
                 modifier = Modifier
@@ -781,6 +833,101 @@ private fun GitManagerSubPane(
             },
         )
     }
+
+    val fileToRevert = pendingRevertFilePath
+    if (fileToRevert != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRevertFilePath = null },
+            title = { Text("Discard file changes?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Revert uncommitted edits in '${fileToRevert.substringAfterLast('/')}'?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRevertFilePath = null
+                        viewModel.revertGitFile(fileToRevert)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Revert") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRevertFilePath = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    val branchToCheckout = pendingCheckoutBranch
+    if (branchToCheckout != null) {
+        AlertDialog(
+            onDismissRequest = { pendingCheckoutBranch = null },
+            title = { Text("Switch Git branch?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Check out branch '$branchToCheckout' in this repository?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCheckoutBranch = null
+                        viewModel.switchBranch(branchToCheckout)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Switch") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingCheckoutBranch = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    val worktreeToRemove = pendingRemoveWorktreePath
+    if (worktreeToRemove != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRemoveWorktreePath = null },
+            title = { Text("Remove worktree?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Remove linked worktree '${worktreeToRemove.substringAfterLast('/')}'?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRemoveWorktreePath = null
+                        viewModel.removeWorktree(worktreeToRemove)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoveWorktreePath = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -792,7 +939,10 @@ private fun SimpleNameInputSheet(
     onConfirm: (String) -> Unit,
 ) {
     var value by remember { mutableStateOf("") }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
@@ -830,7 +980,10 @@ private fun AddWorktreeSheet(
 ) {
     var name by remember { mutableStateOf("") }
     var branch by remember { mutableStateOf("") }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier

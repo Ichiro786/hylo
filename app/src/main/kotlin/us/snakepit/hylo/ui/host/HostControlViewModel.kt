@@ -1,9 +1,13 @@
 package us.snakepit.hylo.ui.host
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +21,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -126,14 +133,46 @@ class HostControlViewModel @Inject constructor(
 
     private var currentMachine: MachineEntity? = null
     private var actionPollJob: Job? = null
+    private var subagentRefreshJob: Job? = null
+    private var processRefreshJob: Job? = null
 
     init {
         viewModelScope.launch {
+            var previousMachineId: String? = null
+            var previousProfile: String? = null
             primaryMachineFlow
                 .distinctUntilChanged { a, b ->
                     a?.machineId == b?.machineId && a?.activeProfileName == b?.activeProfileName
                 }
                 .collect { machine ->
+                    val nextMachineId = machine?.machineId
+                    val nextProfile = machine?.activeProfileName?.takeIf { it.isNotBlank() } ?: "default"
+                    if (previousMachineId != null && previousMachineId != nextMachineId) {
+                        _state.update {
+                            it.copy(
+                                currentPath = "",
+                                directoryEntries = emptyList(),
+                                openFile = null,
+                                gitStatus = null,
+                                gitReviewFiles = emptyList(),
+                                gitBranches = emptyList(),
+                                gitWorktrees = emptyList(),
+                                gitShipInfo = null,
+                                gitPrs = emptyList(),
+                                activeDiffFile = null,
+                                activeDiffText = null,
+                                revealedEnvValues = emptyMap(),
+                                liveProcessOutputs = emptyMap(),
+                                processOwnerSessions = emptyMap(),
+                                errorMessage = null,
+                                bannerMessage = null,
+                            )
+                        }
+                    } else if (previousProfile != null && previousProfile != nextProfile) {
+                        _state.update { it.copy(revealedEnvValues = emptyMap()) }
+                    }
+                    previousMachineId = nextMachineId
+                    previousProfile = nextProfile
                     currentMachine = machine
                     if (machine != null) {
                         refreshActiveSection(machine)
@@ -171,13 +210,21 @@ class HostControlViewModel @Inject constructor(
                     is GatewayEvent.TerminalClose -> {
                         val machine = currentMachine ?: return@collect
                         if (_state.value.selectedTab == HostControlTab.RUNTIME) {
-                            refreshProcesses(machine, silent = true)
+                            processRefreshJob?.cancel()
+                            processRefreshJob = viewModelScope.launch {
+                                delay(350L)
+                                refreshProcesses(machine, silent = true)
+                            }
                         }
                     }
                     is GatewayEvent.SubagentActivity -> {
                         val machine = currentMachine ?: return@collect
                         if (_state.value.selectedTab == HostControlTab.RUNTIME) {
-                            refreshSubagents(machine, silent = true)
+                            subagentRefreshJob?.cancel()
+                            subagentRefreshJob = viewModelScope.launch {
+                                delay(350L)
+                                refreshSubagents(machine, silent = true)
+                            }
                         }
                     }
                     else -> Unit
@@ -399,6 +446,60 @@ class HostControlViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Delete failed.") }
+            }
+        }
+    }
+
+    fun uploadDocumentUriToWorkspace(context: Context, uri: Uri) {
+        val machine = currentMachine ?: return
+        val base = _state.value.currentPath.trimEnd('/')
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val (safeName, mimeType, bytes) = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val fileName = resolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+                    }?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+                    val resolvedMime = resolver.getType(uri) ?: "application/octet-stream"
+                    val maxBytes = 25L * 1024L * 1024L
+                    val readBytes = resolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IOException("Selected file exceeds 25 MB upload limit.")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: throw IOException("Unable to open selected file.")
+                    Triple(fileName, resolvedMime, readBytes)
+                }
+                val remotePath = "$base/$safeName"
+                restClient.uploadManagedFileStream(
+                    machine = machine,
+                    remotePath = remotePath,
+                    fileName = safeName,
+                    bytes = bytes,
+                    mimeType = mimeType,
+                )
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        bannerMessage = "Uploaded '$safeName' (${bytes.size} bytes).",
+                    )
+                }
+                refreshWorkspaceFiles(machine, pathOverride = _state.value.currentPath)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "File upload failed.") }
             }
         }
     }
@@ -913,6 +1014,7 @@ class HostControlViewModel @Inject constructor(
             }.getOrNull()
 
             val processes = mutableListOf<us.snakepit.hylo.core.protocol.ProcessEntry>()
+            val ownerSessions = mutableMapOf<String, String>()
             agentsRes?.processes?.let { processes.addAll(it) }
 
             // Also enrich via process.list for known roster session IDs when available.
@@ -924,6 +1026,7 @@ class HostControlViewModel @Inject constructor(
                         params = SessionScopedRpcParams(sessionId = sess.sessionId, profile = profile),
                     )
                 }.getOrNull()?.processes?.forEach { proc ->
+                    ownerSessions[proc.sessionId] = sess.sessionId
                     if (processes.none { it.sessionId == proc.sessionId && it.pid == proc.pid }) {
                         processes.add(proc)
                     }
@@ -934,6 +1037,7 @@ class HostControlViewModel @Inject constructor(
                 it.copy(
                     isLoading = false,
                     backgroundProcesses = processes,
+                    processOwnerSessions = ownerSessions,
                 )
             }
         } catch (cancelled: CancellationException) {

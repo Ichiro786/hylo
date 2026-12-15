@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 
@@ -53,10 +54,12 @@ class HyloQuickSettingsTileService : TileService() {
 
                 val profile = primary?.activeProfileName?.takeIf { it.isNotBlank() }
                 if (profile != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    qsTile?.let { activeTile ->
-                        activeTile.subtitle = "@$profile"
-                        activeTile.state = Tile.STATE_ACTIVE
-                        activeTile.updateTile()
+                    withContext(Dispatchers.Main) {
+                        qsTile?.let { activeTile ->
+                            activeTile.subtitle = "@$profile"
+                            activeTile.state = Tile.STATE_ACTIVE
+                            activeTile.updateTile()
+                        }
                     }
                 }
             }

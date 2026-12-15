@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,9 +45,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.LearningNodeReadResponse
 
@@ -96,6 +101,7 @@ private fun SubagentsSubPane(
     viewModel: HostControlViewModel,
 ) {
     var steerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingInterruptTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -259,11 +265,12 @@ private fun SubagentsSubPane(
                                 Text("Steer")
                             }
                             OutlinedButton(
-                                onClick = { viewModel.interruptSubagent(sessionId, sub.subagentId) },
+                                onClick = { pendingInterruptTarget = sessionId to sub.subagentId },
                                 enabled = sessionId.isNotBlank() && !uiState.isBusy,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -276,8 +283,44 @@ private fun SubagentsSubPane(
         }
     }
 
+    val interruptTarget = pendingInterruptTarget
+    if (interruptTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingInterruptTarget = null },
+            title = { Text("Interrupt subagent?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Stop running subagent '${interruptTarget.second}' immediately?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingInterruptTarget = null
+                        viewModel.interruptSubagent(interruptTarget.first, interruptTarget.second)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Interrupt") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingInterruptTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
     uiState.selectedSubagentTail?.let { tail ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
         ModalBottomSheet(onDismissRequest = viewModel::closeSubagentTail, sheetState = sheetState) {
             Column(
                 modifier = Modifier
@@ -309,7 +352,10 @@ private fun SubagentsSubPane(
 
     steerTarget?.let { (sessionId, subagentId) ->
         var steerMessage by remember { mutableStateOf("") }
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
         ModalBottomSheet(onDismissRequest = { steerTarget = null }, sheetState = sheetState) {
             Column(
                 modifier = Modifier
@@ -351,6 +397,8 @@ private fun BackgroundProcessesSubPane(
     uiState: HostControlUiState,
     viewModel: HostControlViewModel,
 ) {
+    var pendingKillTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -446,12 +494,18 @@ private fun BackgroundProcessesSubPane(
                             }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            val ownerSessionId = uiState.processOwnerSessions[proc.sessionId]
+                                ?: proc.ownerTaskId?.takeIf { it.isNotBlank() }
+                                ?: uiState.selectedSubagentSessionId?.takeIf { it.isNotBlank() }
+                                ?: uiState.subagentRoster.firstOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                                ?: proc.sessionId
                             OutlinedButton(
-                                onClick = { viewModel.killBackgroundProcess(proc.sessionId, proc.sessionId) },
+                                onClick = { pendingKillTarget = ownerSessionId to proc.sessionId },
                                 enabled = !uiState.isBusy,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -462,6 +516,39 @@ private fun BackgroundProcessesSubPane(
                 }
             }
         }
+    }
+
+    val killTarget = pendingKillTarget
+    if (killTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingKillTarget = null },
+            title = { Text("Terminate background process?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Kill background process '${killTarget.second}' immediately?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingKillTarget = null
+                        viewModel.killBackgroundProcess(killTarget.first, killTarget.second)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Kill") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingKillTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -659,7 +746,11 @@ private fun LearningNodeEditorSheet(
     onDelete: () -> Unit,
 ) {
     var content by remember(node.id, node.content) { mutableStateOf(node.content) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
@@ -690,20 +781,60 @@ private fun LearningNodeEditorSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 OutlinedButton(
-                    onClick = onDelete,
+                    onClick = { showDeleteConfirm = true },
                     enabled = !isBusy,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Delete")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onDismiss) { Text("Close") }
-                    Button(onClick = { onSave(content) }, enabled = !isBusy) { Text("Save") }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) { Text("Close") }
+                    Button(
+                        onClick = { onSave(content) },
+                        enabled = !isBusy,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) { Text("Save") }
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete memory node?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Permanently delete '${node.label.ifBlank { node.id }}' from the learning graph?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 }

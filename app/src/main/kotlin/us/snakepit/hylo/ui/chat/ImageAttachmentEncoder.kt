@@ -3,12 +3,15 @@ package us.snakepit.hylo.ui.chat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.math.max
@@ -98,22 +101,17 @@ class AndroidPhotoAttachmentEncoder(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
+        val exifOrientation = runCatching {
+            ByteArrayInputStream(rawBytes).use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
             ?: throw IOException("Failed to decode image bitmap")
-
-        val longest = max(decoded.width, decoded.height)
-        val scaled = if (longest > maxDimensionPx) {
-            val ratio = maxDimensionPx.toFloat() / longest.toFloat()
-            val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
-            val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
-            val resized = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-            if (resized !== decoded) {
-                decoded.recycle()
-            }
-            resized
-        } else {
-            decoded
-        }
 
         val encodeAsPng = detectedMime == "image/png" || displayName.endsWith(".png", ignoreCase = true)
         val outMime = if (encodeAsPng) "image/png" else "image/jpeg"
@@ -121,16 +119,42 @@ class AndroidPhotoAttachmentEncoder(
         val compressFormat = if (encodeAsPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         val quality = if (encodeAsPng) 100 else jpegQuality
 
-        val outBytes = ByteArrayOutputStream().use { stream ->
-            if (!scaled.compress(compressFormat, quality, stream)) {
-                scaled.recycle()
-                throw IOException("Failed to compress attachment image")
+        var oriented: Bitmap? = null
+        var scaled: Bitmap? = null
+        var finalW = 0
+        var finalH = 0
+        val outBytes = try {
+            oriented = applyExifOrientation(decoded, exifOrientation)
+            val baseBitmap = oriented
+            val longest = max(baseBitmap.width, baseBitmap.height)
+            scaled = if (longest > maxDimensionPx) {
+                val ratio = maxDimensionPx.toFloat() / longest.toFloat()
+                val targetW = (baseBitmap.width * ratio).roundToInt().coerceAtLeast(1)
+                val targetH = (baseBitmap.height * ratio).roundToInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(baseBitmap, targetW, targetH, true)
+            } else {
+                baseBitmap
             }
-            stream.toByteArray()
+            val finalBitmap = scaled
+            finalW = finalBitmap.width
+            finalH = finalBitmap.height
+            ByteArrayOutputStream().use { stream ->
+                if (!finalBitmap.compress(compressFormat, quality, stream)) {
+                    throw IOException("Failed to compress attachment image")
+                }
+                stream.toByteArray()
+            }
+        } finally {
+            if (scaled != null && scaled !== oriented && scaled !== decoded) {
+                scaled.recycle()
+            }
+            if (oriented != null && oriented !== decoded) {
+                oriented.recycle()
+            }
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
         }
-        val finalW = scaled.width
-        val finalH = scaled.height
-        scaled.recycle()
 
         val base64 = Base64.encodeToString(outBytes, Base64.NO_WRAP)
         val normalizedFilename = if (displayName.contains('.')) {
@@ -147,6 +171,32 @@ class AndroidPhotoAttachmentEncoder(
             width = finalW,
             height = finalH,
         )
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrDefault(bitmap)
     }
 
     private fun resolveDisplayName(uri: Uri): String? = runCatching {

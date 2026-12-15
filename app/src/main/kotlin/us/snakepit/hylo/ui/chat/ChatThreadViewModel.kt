@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -55,6 +57,8 @@ import us.snakepit.hylo.core.protocol.CanonicalSessionRef
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.CanonicalSubmitParams
 import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.CompleteSlashParams
+import us.snakepit.hylo.core.protocol.CompleteSlashResult
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayEventEnvelope
 import us.snakepit.hylo.core.protocol.GatewayMethods
@@ -68,9 +72,20 @@ import us.snakepit.hylo.core.protocol.ModelOptionsParams
 import us.snakepit.hylo.core.protocol.ModelOptionsResult
 import us.snakepit.hylo.core.protocol.PromptReplaceQueuedParams
 import us.snakepit.hylo.core.protocol.PromptResumeQueueParams
+import us.snakepit.hylo.core.protocol.PromptSideAgentParams
+import us.snakepit.hylo.core.protocol.PromptSideAgentResult
 import us.snakepit.hylo.core.protocol.PromptSteerQueuedParams
 import us.snakepit.hylo.core.protocol.PromptSubmitResult
+import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
+import us.snakepit.hylo.core.protocol.RollbackListParams
+import us.snakepit.hylo.core.protocol.RollbackListResult
+import us.snakepit.hylo.core.protocol.RollbackRestoreParams
+import us.snakepit.hylo.core.protocol.RollbackRestoreResult
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
+import us.snakepit.hylo.core.protocol.SessionContextBreakdownParams
+import us.snakepit.hylo.core.protocol.SessionContextBreakdownResult
+import us.snakepit.hylo.core.protocol.SessionExportParams
+import us.snakepit.hylo.core.protocol.SessionExportResult
 import us.snakepit.hylo.core.protocol.SessionInterruptParams
 import us.snakepit.hylo.core.protocol.SessionMutateParams
 import us.snakepit.hylo.core.protocol.SessionMutateResult
@@ -78,6 +93,7 @@ import us.snakepit.hylo.core.protocol.SessionSteerParams
 import us.snakepit.hylo.core.protocol.SessionSteerResult
 import us.snakepit.hylo.core.protocol.SessionUndoParams
 import us.snakepit.hylo.core.protocol.SessionUndoResult
+import us.snakepit.hylo.core.protocol.SlashCompletionItem
 import us.snakepit.hylo.core.protocol.StoredTranscriptParams
 import us.snakepit.hylo.core.protocol.StoredTranscriptResult
 import us.snakepit.hylo.core.protocol.StoredTranscriptRow
@@ -119,11 +135,24 @@ private data class ActiveThreadWorkingState(
     val dismissedRequestIds: Set<String> = emptySet(),
     val statusCaption: String? = null,
     val statusNotice: String? = null,
+    val statusNoticeIsError: Boolean = true,
     val modelProviders: List<ModelOptionProvider> = emptyList(),
     val activeProviderSlug: String = "",
+    val reasoningEffort: String = "",
+    val reasoningEffortWire: String = "",
     val isLoadingModels: Boolean = false,
     val isSwitchingModel: Boolean = false,
+    val isSwitchingReasoning: Boolean = false,
     val pendingExpensiveModelConfirmation: PendingModelSwitchConfirmation? = null,
+    val slashSuggestions: List<SlashCompletionItem> = emptyList(),
+    val slashReplaceFrom: Int? = null,
+    val contextBreakdown: SessionContextBreakdownResult? = null,
+    val isLoadingContextBreakdown: Boolean = false,
+    val isCompactingContext: Boolean = false,
+    val rollbackState: RollbackListResult? = null,
+    val isLoadingCheckpoints: Boolean = false,
+    val isRestoringCheckpoint: Boolean = false,
+    val exportedMarkdownEvent: SessionExportResult? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -168,6 +197,8 @@ class ChatThreadViewModel internal constructor(
         Collections.synchronizedSet(LinkedHashSet())
     private val syntheticIdCounter = AtomicLong(0L)
     private var attachJob: Job? = null
+    private var slashCompleteJob: Job? = null
+    private val attachmentUploadJobs = ConcurrentHashMap<String, Job>()
 
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
 
@@ -284,11 +315,24 @@ class ChatThreadViewModel internal constructor(
             activeSecretRequest = firstSecretRequest,
             statusCaption = work.statusCaption,
             statusNotice = work.statusNotice,
+            statusNoticeIsError = work.statusNoticeIsError,
             modelProviders = work.modelProviders,
             activeProviderSlug = work.activeProviderSlug,
+            reasoningEffort = work.reasoningEffort,
+            reasoningEffortWire = work.reasoningEffortWire,
             isLoadingModels = work.isLoadingModels,
             isSwitchingModel = work.isSwitchingModel,
+            isSwitchingReasoning = work.isSwitchingReasoning,
             pendingExpensiveModelConfirmation = work.pendingExpensiveModelConfirmation,
+            slashSuggestions = work.slashSuggestions,
+            slashReplaceFrom = work.slashReplaceFrom,
+            contextBreakdown = work.contextBreakdown,
+            isLoadingContextBreakdown = work.isLoadingContextBreakdown,
+            isCompactingContext = work.isCompactingContext,
+            rollbackState = work.rollbackState,
+            isLoadingCheckpoints = work.isLoadingCheckpoints,
+            isRestoringCheckpoint = work.isRestoringCheckpoint,
+            exportedMarkdownEvent = work.exportedMarkdownEvent,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -342,7 +386,8 @@ class ChatThreadViewModel internal constructor(
                     val cur = workingState.value
                     val activeSid = cur.activeSessionId
                     if (cur.machineId == status.machineId && !activeSid.isNullOrBlank()) {
-                        // Re-bind socket subscription seamlessly on reconnect
+                        // Re-bind socket subscription seamlessly on reconnect and re-hydrate missed turns
+                        // if client.hello replay was skipped or the local timeline is empty.
                         launch {
                             runCatching {
                                 val resumed = gatewaySessionEngine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
@@ -356,6 +401,13 @@ class ChatThreadViewModel internal constructor(
                                 )
                                 applySnapshotMetadata(resumed)
                             }
+                            if (!status.usedClientHello || workingState.value.timeline.isEmpty()) {
+                                reloadSessionSnapshotAndTranscript(
+                                    machineId = status.machineId,
+                                    profileName = cur.profileName,
+                                    sessionId = activeSid,
+                                )
+                            }
                         }
                     }
                     flushPendingOutboxForMachine(status.machineId)
@@ -363,8 +415,10 @@ class ChatThreadViewModel internal constructor(
             }
         }
 
-        // Clear active thread if primary machine or active agent profile switches away from open session.
+        // Clear active thread ONLY when primary machine switches or active agent profile explicitly
+        // transitions away (never close on initial flow replay when inspecting another profile's session).
         viewModelScope.launch {
+            var previousTarget: Pair<String, String>? = null
             primaryMachineFlow
                 .map { m ->
                     m?.let {
@@ -373,12 +427,15 @@ class ChatThreadViewModel internal constructor(
                 }
                 .distinctUntilChanged()
                 .collect { target ->
+                    val prev = previousTarget
+                    previousTarget = target
                     val cur = workingState.value
                     if (
+                        prev != null &&
                         target != null &&
                         cur.machineId.isNotBlank() &&
                         !cur.activeSessionId.isNullOrBlank() &&
-                        (target.first != cur.machineId || target.second != cur.profileName)
+                        (target.first != cur.machineId || (prev.second != target.second && target.second != cur.profileName))
                     ) {
                         closeActiveSession()
                     }
@@ -427,6 +484,8 @@ class ChatThreadViewModel internal constructor(
                 model = snapshot.info.model.orEmpty(),
             ),
             activeProviderSlug = snapshot.info.provider.orEmpty(),
+            reasoningEffort = ReasoningEffortLadder.normalizeForDisplay(snapshot.info.reasoningEffort),
+            reasoningEffortWire = ReasoningEffortLadder.normalizeForDisplay(snapshot.info.reasoningEffortWire),
         )
     }
 
@@ -479,6 +538,9 @@ class ChatThreadViewModel internal constructor(
 
     fun closeActiveSession() {
         attachJob?.cancel()
+        slashCompleteJob?.cancel()
+        attachmentUploadJobs.values.forEach { it.cancel() }
+        attachmentUploadJobs.clear()
         persistCurrentDraft()
         workingState.update {
             ActiveThreadWorkingState(
@@ -489,6 +551,7 @@ class ChatThreadViewModel internal constructor(
     }
 
     fun onDraftChanged(nextDraft: String) {
+        val currentState = workingState.value
         workingState.update { cur ->
             val sid = cur.activeSessionId
             if (!sid.isNullOrBlank() && cur.machineId.isNotBlank()) {
@@ -496,10 +559,75 @@ class ChatThreadViewModel internal constructor(
             }
             cur.copy(draftText = nextDraft)
         }
+        slashCompleteJob?.cancel()
+        val trimmedStart = nextDraft.trimStart()
+        val activeSid = currentState.activeSessionId
+        if (
+            trimmedStart.startsWith("/") &&
+            !nextDraft.contains('\n') &&
+            trimmedStart.length <= 120 &&
+            currentState.machineId.isNotBlank() &&
+            !activeSid.isNullOrBlank()
+        ) {
+            val machineId = currentState.machineId
+            val profileName = currentState.profileName
+            slashCompleteJob = viewModelScope.launch {
+                delay(140L)
+                runCatching {
+                    gatewaySessionEngine.sendRpc<CompleteSlashParams, CompleteSlashResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.COMPLETE_SLASH,
+                        params = CompleteSlashParams(
+                            text = trimmedStart,
+                            sessionId = activeSid,
+                            profile = profileName,
+                        ),
+                    )
+                }.onSuccess { result ->
+                    workingState.update { cur ->
+                        if (cur.activeSessionId == activeSid && cur.draftText == nextDraft) {
+                            cur.copy(
+                                slashSuggestions = result.items.take(8),
+                                slashReplaceFrom = result.replaceFrom,
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }.onFailure {
+                    workingState.update { cur ->
+                        cur.copy(slashSuggestions = emptyList(), slashReplaceFrom = null)
+                    }
+                }
+            }
+        } else {
+            workingState.update {
+                if (it.slashSuggestions.isEmpty() && it.slashReplaceFrom == null) it
+                else it.copy(slashSuggestions = emptyList(), slashReplaceFrom = null)
+            }
+        }
+    }
+
+    fun applySlashSuggestion(item: SlashCompletionItem) {
+        val cur = workingState.value
+        val replacement = item.text.ifBlank { item.display }.trim()
+        if (replacement.isEmpty()) return
+        val replaceFrom = cur.slashReplaceFrom?.coerceIn(0, cur.draftText.length) ?: 0
+        val prefix = cur.draftText.take(replaceFrom)
+        val updatedDraft = "$prefix$replacement "
+        onDraftChanged(updatedDraft)
+        dismissSlashSuggestions()
+    }
+
+    fun dismissSlashSuggestions() {
+        slashCompleteJob?.cancel()
+        workingState.update {
+            it.copy(slashSuggestions = emptyList(), slashReplaceFrom = null)
+        }
     }
 
     fun dismissStatusNotice() {
-        workingState.update { it.copy(statusNotice = null) }
+        workingState.update { it.copy(statusNotice = null, statusNoticeIsError = true) }
     }
 
     /**
@@ -597,6 +725,24 @@ class ChatThreadViewModel internal constructor(
             emptyList()
         }
         if (promptText.isEmpty() && attachments.isEmpty()) return
+
+        // Intercept `/btw <question>` and `/bg` / `/background <task>` side-agent commands
+        // while attachments are empty.
+        if (attachments.isEmpty()) {
+            val sideAgentCmd = parseSideAgentCommand(promptText)
+            if (sideAgentCmd != null) {
+                dispatchSideAgentCommand(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sessionId,
+                    method = sideAgentCmd.first,
+                    body = sideAgentCmd.second,
+                    rawPrompt = promptText,
+                    clearComposer = fromComposer,
+                )
+                return
+            }
+        }
 
         val submissionId = submissionIdProvider()
         val attachmentsJson = HyloJson.encodeToString(
@@ -749,12 +895,20 @@ class ChatThreadViewModel internal constructor(
     }
 
     /**
-     * Undoes the last user turn when idle (`session.undo`, `W2-D6`).
+     * Undoes the last user turn when idle via canonical `session.mutate(operation = "rewind")`,
+     * falling back to legacy `session.undo` on `-32601` or missing `rowId` (`W2-D6`).
      */
     fun undoLastTurn() {
         val cur = workingState.value
         val sid = cur.activeSessionId ?: return
         if (cur.machineId.isBlank() || cur.isRunning) return
+
+        val lastUserMsg = cur.timeline.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+        val targetRowId = lastUserMsg?.rowId
+        if (targetRowId != null) {
+            rewindToUserMessage(rowId = targetRowId, prefillText = null, allowLegacyUndoFallback = true)
+            return
+        }
 
         viewModelScope.launch {
             try {
@@ -777,7 +931,138 @@ class ChatThreadViewModel internal constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 workingState.update {
-                    it.copy(statusNotice = err.message ?: "Failed to undo turn")
+                    it.copy(
+                        statusNotice = err.message ?: "Failed to undo turn",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun rewindToUserMessage(
+        rowId: Long,
+        prefillText: String? = null,
+        allowLegacyUndoFallback: Boolean = false,
+    ) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        if (cur.isRunning) {
+            workingState.update {
+                it.copy(
+                    statusNotice = "Stop the active turn before rewinding conversation history.",
+                    statusNoticeIsError = false,
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val res = sendSessionMutationWithConflictRetry(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sid,
+                    operation = "rewind",
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = JsonObject(mapOf("target_message_id" to JsonPrimitive(rowId))),
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        sessionRevision = res.revision ?: state.sessionRevision,
+                        executionGeneration = res.executionGeneration ?: state.executionGeneration,
+                        statusNotice = if (prefillText != null) "Turn rewound. Edit your prompt below." else "Rewound last turn.",
+                        statusNoticeIsError = false,
+                    )
+                }
+                reloadSessionSnapshotAndTranscript(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sid,
+                )
+                if (prefillText != null) {
+                    onDraftChanged(prefillText)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (rpcEx: GatewaySessionEngine.GatewayRpcException) {
+                if (allowLegacyUndoFallback && rpcEx.rpcError.code == JsonRpcErrorCodes.METHOD_NOT_FOUND) {
+                    runCatching {
+                        gatewaySessionEngine.sendRpc<SessionUndoParams, SessionUndoResult>(
+                            machineId = machineId,
+                            method = GatewayMethods.SESSION_UNDO,
+                            params = SessionUndoParams(sessionId = sid, profile = cur.profileName),
+                        )
+                    }.onSuccess { result ->
+                        if (result.removed > 0) {
+                            reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
+                        }
+                    }.onFailure { err ->
+                        workingState.update {
+                            it.copy(statusNotice = err.message ?: "Failed to undo turn", statusNoticeIsError = true)
+                        }
+                    }
+                } else {
+                    workingState.update {
+                        it.copy(
+                            statusNotice = rpcEx.rpcError.message.ifBlank { "Unable to rewind turn" },
+                            statusNoticeIsError = true,
+                        )
+                    }
+                }
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Unable to rewind turn",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun regenerateLastTurn() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        if (cur.isRunning) return
+        val lastUserMsg = cur.timeline.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+            ?: return
+        val targetRowId = lastUserMsg.rowId ?: return
+        val replayText = lastUserMsg.text.trim()
+        if (replayText.isEmpty()) return
+
+        viewModelScope.launch {
+            try {
+                val res = sendSessionMutationWithConflictRetry(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sid,
+                    operation = "rewind",
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = JsonObject(mapOf("target_message_id" to JsonPrimitive(targetRowId))),
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        sessionRevision = res.revision ?: state.sessionRevision,
+                        executionGeneration = res.executionGeneration ?: state.executionGeneration,
+                    )
+                }
+                reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
+                sendPrompt(textOverride = replayText, queued = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Unable to regenerate turn",
+                        statusNoticeIsError = true,
+                    )
                 }
             }
         }
@@ -920,7 +1205,7 @@ class ChatThreadViewModel internal constructor(
             )
             updateDraftAttachments(machineId, profileName, sid) { it + placeholder }
 
-            viewModelScope.launch {
+            val uploadJob = viewModelScope.launch {
                 try {
                     val encoded = photoAttachmentEncoder.encode(uri)
                     val attached = gatewaySessionEngine.sendRpc<ImageAttachBytesParams, AttachedImageResult>(
@@ -963,14 +1248,21 @@ class ChatThreadViewModel internal constructor(
                         list.filterNot { it.localId == localId }
                     }
                     workingState.update {
-                        it.copy(statusNotice = err.message ?: "Failed to attach image")
+                        it.copy(
+                            statusNotice = err.message ?: "Failed to attach image",
+                            statusNoticeIsError = true,
+                        )
                     }
+                } finally {
+                    attachmentUploadJobs.remove(localId)
                 }
             }
+            attachmentUploadJobs[localId] = uploadJob
         }
     }
 
     fun removeDraftAttachment(localId: String) {
+        attachmentUploadJobs.remove(localId)?.cancel()
         val cur = workingState.value
         val sid = cur.activeSessionId ?: return
         val target = cur.draftAttachments.firstOrNull { it.localId == localId } ?: return
@@ -1279,6 +1571,10 @@ class ChatThreadViewModel internal constructor(
             val resolvedTitle = snapshot.info.title?.takeIf { it.isNotBlank() } ?: cur.sessionTitle
             val resolvedModel = snapshot.info.model?.takeIf { it.isNotBlank() } ?: cur.modelLabel
             val resolvedProvider = snapshot.info.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderSlug
+            val resolvedEffort = snapshot.info.reasoningEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                ?: cur.reasoningEffort
+            val resolvedWireEffort = snapshot.info.reasoningEffortWire?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                ?: cur.reasoningEffortWire
             val resolvedUsage = snapshot.info.usage?.toContextUsageSummary(
                 contextLengthOverride = snapshot.info.contextLength,
                 modelOverride = resolvedModel,
@@ -1293,6 +1589,8 @@ class ChatThreadViewModel internal constructor(
                 sessionTitle = resolvedTitle,
                 modelLabel = resolvedModel,
                 activeProviderSlug = resolvedProvider,
+                reasoningEffort = resolvedEffort,
+                reasoningEffortWire = resolvedWireEffort,
                 isRunning = snapshot.running,
                 authorityEpoch = snapshot.authorityEpoch,
                 sessionRevision = snapshot.revision,
@@ -1312,8 +1610,10 @@ class ChatThreadViewModel internal constructor(
             envSid == activeSid || envSid == cur.storedSessionId
         } else {
             val evt = envelope.event
-            evt is GatewayEvent.SessionTitle &&
-                (evt.payload.sessionId == activeSid || evt.payload.sessionId == cur.storedSessionId)
+            (evt is GatewayEvent.SessionTitle &&
+                (evt.payload.sessionId == activeSid || evt.payload.sessionId == cur.storedSessionId)) ||
+                evt is GatewayEvent.BtwComplete ||
+                evt is GatewayEvent.BackgroundComplete
         }
         if (!matchesActive) return
 
@@ -1651,12 +1951,64 @@ class ChatThreadViewModel internal constructor(
                 state.copy(
                     isRunning = false,
                     statusNotice = event.payload.message.ifBlank { "Gateway error" },
+                    statusNoticeIsError = true,
                 )
             }
 
             is GatewayEvent.Notice -> {
                 state.copy(
                     statusCaption = event.payload.message.takeIf { it.isNotBlank() },
+                )
+            }
+
+            is GatewayEvent.BtwComplete -> {
+                val p = event.payload
+                val markdown = buildString {
+                    append("### Side note (/btw)\n")
+                    if (!p.question.isNullOrBlank()) {
+                        append("> ${p.question}\n\n")
+                    }
+                    append(p.text.trim())
+                }
+                val itemKey = "btw_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}"
+                state.copy(
+                    timeline = state.timeline + TimelineItem.AssistantTurn(
+                        itemKey = itemKey,
+                        turnId = itemKey,
+                        parts = listOf(
+                            AssistantTurnPart.ProseSegment(
+                                partId = "${itemKey}_prose",
+                                segmentIndex = 0,
+                                rawText = markdown,
+                                isSealed = true,
+                            ),
+                        ),
+                    ),
+                    statusCaption = null,
+                    statusNotice = "Side answer ready",
+                    statusNoticeIsError = false,
+                )
+            }
+
+            is GatewayEvent.BackgroundComplete -> {
+                val p = event.payload
+                val itemKey = "bg_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}"
+                state.copy(
+                    timeline = state.timeline + TimelineItem.AssistantTurn(
+                        itemKey = itemKey,
+                        turnId = itemKey,
+                        parts = listOf(
+                            AssistantTurnPart.ProseSegment(
+                                partId = "${itemKey}_prose",
+                                segmentIndex = 0,
+                                rawText = "### Background task\n${p.text.trim()}",
+                                isSealed = true,
+                            ),
+                        ),
+                    ),
+                    statusCaption = null,
+                    statusNotice = "Background task finished",
+                    statusNoticeIsError = false,
                 )
             }
 
@@ -1675,6 +2027,9 @@ class ChatThreadViewModel internal constructor(
         val obj = event.rawPayload as? JsonObject ?: return state
         val nextRev = (obj["revision"] as? JsonPrimitive)?.longOrNull ?: state.sessionRevision
         val nextGen = (obj["execution_generation"] as? JsonPrimitive)?.longOrNull ?: state.executionGeneration
+        val eventEffort = (obj["reasoning_effort"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["effort"] as? JsonPrimitive)?.contentOrNull
+        val eventEffortWire = (obj["reasoning_effort_wire"] as? JsonPrimitive)?.contentOrNull
         return when (event.name) {
             "session.updated" -> {
                 val status = (obj["status"] as? JsonPrimitive)?.contentOrNull
@@ -1719,6 +2074,7 @@ class ChatThreadViewModel internal constructor(
                             activeProviderSlug = provider ?: state.activeProviderSlug,
                             usageSummary = state.usageSummary.copy(model = revertedModel),
                             statusNotice = reason?.let { "Model switch refused: $it" } ?: state.statusNotice,
+                            statusNoticeIsError = reason != null || state.statusNoticeIsError,
                         )
                     }
 
@@ -1729,6 +2085,10 @@ class ChatThreadViewModel internal constructor(
                             executionGeneration = nextGen,
                             modelLabel = nextModel,
                             activeProviderSlug = provider ?: state.activeProviderSlug,
+                            reasoningEffort = eventEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                                ?: state.reasoningEffort,
+                            reasoningEffortWire = eventEffortWire?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                                ?: state.reasoningEffortWire,
                             usageSummary = state.usageSummary.copy(model = nextModel),
                         )
                     }
@@ -1744,6 +2104,10 @@ class ChatThreadViewModel internal constructor(
                     executionGeneration = nextGen,
                     modelLabel = nextModel,
                     activeProviderSlug = provider ?: state.activeProviderSlug,
+                    reasoningEffort = eventEffort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                        ?: state.reasoningEffort,
+                    reasoningEffortWire = eventEffortWire?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                        ?: state.reasoningEffortWire,
                     usageSummary = state.usageSummary.copy(model = nextModel),
                 )
             }
@@ -1929,6 +2293,7 @@ class ChatThreadViewModel internal constructor(
                     res.status == "deferred" -> "Model set to $resolvedModel for the next turn."
                     else -> null
                 }
+                val isErrorNotice = false
                 workingState.update { state ->
                     if (state.activeSessionId != sid) return@update state
                     state.copy(
@@ -1936,9 +2301,12 @@ class ChatThreadViewModel internal constructor(
                         executionGeneration = res.executionGeneration ?: state.executionGeneration,
                         modelLabel = resolvedModel,
                         activeProviderSlug = resolvedProvider ?: state.activeProviderSlug,
+                        reasoningEffort = res.effort?.let { ReasoningEffortLadder.normalizeForDisplay(it) }
+                            ?: state.reasoningEffort,
                         usageSummary = state.usageSummary.copy(model = resolvedModel),
                         isSwitchingModel = false,
                         statusNotice = notice,
+                        statusNoticeIsError = isErrorNotice,
                     )
                 }
                 val storedSid = cur.storedSessionId?.takeIf { it.isNotBlank() } ?: sid
@@ -1956,6 +2324,409 @@ class ChatThreadViewModel internal constructor(
                     state.copy(
                         isSwitchingModel = false,
                         statusNotice = err.message ?: "Unable to switch model",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Switches thinking / reasoning effort for the current chat via canonical
+     * `session.mutate(operation = "reasoning", payload = {"effort": effort | null})`.
+     * Passing `null` or `""` resets to the profile default. `"auto"` is never sent on the wire.
+     */
+    fun selectReasoningEffort(effort: String?) {
+        val normalized = ReasoningEffortLadder.normalizeForDisplay(effort)
+        if (normalized == "auto") {
+            workingState.update {
+                it.copy(
+                    statusNotice = "Use Default or a specific effort level.",
+                    statusNoticeIsError = false,
+                )
+            }
+            return
+        }
+        val wireEffort = normalized.takeIf { it.isNotEmpty() }
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        val profileName = cur.profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        val payload = JsonObject(
+            mapOf("effort" to (wireEffort?.let(::JsonPrimitive) ?: JsonNull)),
+        )
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isSwitchingReasoning = true, statusNotice = null) }
+            try {
+                val res = sendSessionMutationWithConflictRetry(
+                    machineId = machineId,
+                    profileName = profileName,
+                    sessionId = sid,
+                    operation = "reasoning",
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = payload,
+                )
+                val resolvedEffort = ReasoningEffortLadder.normalizeForDisplay(res.effort ?: wireEffort)
+                val notice = when {
+                    !res.warning.isNullOrBlank() -> res.warning
+                    !res.note.isNullOrBlank() -> res.note
+                    res.status == "deferred" ->
+                        "Thinking set to ${ReasoningEffortLadder.shortLabel(resolvedEffort)} for the next turn."
+                    else -> null
+                }
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        sessionRevision = res.revision ?: state.sessionRevision,
+                        executionGeneration = res.executionGeneration ?: state.executionGeneration,
+                        reasoningEffort = resolvedEffort,
+                        reasoningEffortWire = if (res.status == "deferred") state.reasoningEffortWire else "",
+                        isSwitchingReasoning = false,
+                        statusNotice = notice,
+                        statusNoticeIsError = false,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        isSwitchingReasoning = false,
+                        statusNotice = err.message ?: "Unable to switch thinking level",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadContextBreakdown() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isLoadingContextBreakdown = true) }
+            try {
+                val breakdown = gatewaySessionEngine.sendRpc<SessionContextBreakdownParams, SessionContextBreakdownResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_CONTEXT_BREAKDOWN,
+                    params = SessionContextBreakdownParams(
+                        sessionId = sid,
+                        profile = cur.profileName,
+                    ),
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        contextBreakdown = breakdown,
+                        isLoadingContextBreakdown = false,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        isLoadingContextBreakdown = false,
+                        statusNotice = err.message ?: "Unable to load context breakdown",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun compressSession(focus: String? = null) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        if (cur.isCompactingContext) return
+
+        val payload = JsonObject(
+            buildMap {
+                focus?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put("focus", JsonPrimitive(it))
+                }
+            },
+        )
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isCompactingContext = true, statusNotice = null) }
+            try {
+                val res = sendSessionMutationWithConflictRetry(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sid,
+                    operation = "compress",
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = payload,
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        sessionRevision = res.revision ?: state.sessionRevision,
+                        executionGeneration = res.executionGeneration ?: state.executionGeneration,
+                        isCompactingContext = false,
+                        statusNotice = res.summary?.takeIf { it.isNotBlank() } ?: "Context compacted.",
+                        statusNoticeIsError = false,
+                    )
+                }
+                reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
+                loadContextBreakdown()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        isCompactingContext = false,
+                        statusNotice = err.message ?: "Unable to compact context",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun branchSession(title: String? = null) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+
+        val payload = JsonObject(
+            buildMap {
+                title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", JsonPrimitive(it)) }
+            },
+        )
+        viewModelScope.launch {
+            try {
+                val res = sendSessionMutationWithConflictRetry(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sid,
+                    operation = "branch",
+                    initialRevision = cur.sessionRevision,
+                    initialGeneration = cur.executionGeneration,
+                    payload = payload,
+                )
+                val branchId = res.branchedSessionId?.takeIf { it.isNotBlank() }
+                if (branchId != null) {
+                    openExistingSession(
+                        machineId = machineId,
+                        profileName = cur.profileName,
+                        sessionId = branchId,
+                        fallbackTitle = "${cur.sessionTitle} (Branch)",
+                        fallbackModel = cur.modelLabel,
+                    )
+                    workingState.update {
+                        it.copy(statusNotice = "Branched conversation", statusNoticeIsError = false)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Unable to branch conversation",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadCheckpoints() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isLoadingCheckpoints = true) }
+            try {
+                val res = gatewaySessionEngine.sendRpc<RollbackListParams, RollbackListResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.ROLLBACK_LIST,
+                    params = RollbackListParams(sessionId = sid, profile = cur.profileName),
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(rollbackState = res, isLoadingCheckpoints = false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        isLoadingCheckpoints = false,
+                        statusNotice = err.message ?: "Unable to load checkpoints",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun restoreCheckpoint(hash: String, includeUserEdits: Boolean = false) {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        if (hash.isBlank() || cur.isRestoringCheckpoint) return
+
+        viewModelScope.launch {
+            workingState.update { it.copy(isRestoringCheckpoint = true, statusNotice = null) }
+            try {
+                val res = gatewaySessionEngine.sendRpc<RollbackRestoreParams, RollbackRestoreResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.ROLLBACK_RESTORE,
+                    params = RollbackRestoreParams(
+                        sessionId = sid,
+                        hash = hash,
+                        all = includeUserEdits,
+                        profile = cur.profileName,
+                    ),
+                )
+                val notice = if (res.success) {
+                    "Restored ${res.restoredFiles.size} file(s) to checkpoint ${hash.take(8)}"
+                } else {
+                    res.error ?: res.reason ?: "Checkpoint restore declined"
+                }
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(
+                        isRestoringCheckpoint = false,
+                        statusNotice = notice,
+                        statusNoticeIsError = !res.success,
+                    )
+                }
+                if (res.success) {
+                    reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
+                    loadCheckpoints()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        isRestoringCheckpoint = false,
+                        statusNotice = err.message ?: "Unable to restore checkpoint",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportSessionMarkdown() {
+        val cur = workingState.value
+        val sid = cur.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+
+        viewModelScope.launch {
+            try {
+                val exported = gatewaySessionEngine.sendRpc<SessionExportParams, SessionExportResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.SESSION_EXPORT,
+                    params = SessionExportParams(
+                        sessionId = sid,
+                        profile = cur.profileName,
+                        format = "markdown",
+                    ),
+                )
+                workingState.update { state ->
+                    if (state.activeSessionId != sid) return@update state
+                    state.copy(exportedMarkdownEvent = exported)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Unable to export conversation",
+                        statusNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun consumeExportedMarkdown() {
+        workingState.update { it.copy(exportedMarkdownEvent = null) }
+    }
+
+    private fun parseSideAgentCommand(promptText: String): Pair<String, String>? {
+        val trimmed = promptText.trim()
+        return when {
+            trimmed.startsWith("/btw ", ignoreCase = true) -> {
+                GatewayMethods.PROMPT_BTW to trimmed.drop(5).trim()
+            }
+            trimmed.startsWith("/background ", ignoreCase = true) -> {
+                GatewayMethods.PROMPT_BACKGROUND to trimmed.drop(12).trim()
+            }
+            trimmed.startsWith("/bg ", ignoreCase = true) -> {
+                GatewayMethods.PROMPT_BACKGROUND to trimmed.drop(4).trim()
+            }
+            else -> null
+        }?.takeIf { it.second.isNotEmpty() }
+    }
+
+    private fun dispatchSideAgentCommand(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        method: String,
+        body: String,
+        rawPrompt: String,
+        clearComposer: Boolean,
+    ) {
+        if (clearComposer) {
+            val draftKey = SessionDraftKey(machineId, profileName, sessionId)
+            draftsBySession.remove(draftKey)
+            workingState.update {
+                it.copy(
+                    draftText = "",
+                    slashSuggestions = emptyList(),
+                    slashReplaceFrom = null,
+                    statusNotice = null,
+                )
+            }
+        }
+        viewModelScope.launch {
+            try {
+                gatewaySessionEngine.sendRpc<PromptSideAgentParams, PromptSideAgentResult>(
+                    machineId = machineId,
+                    method = method,
+                    params = PromptSideAgentParams(
+                        sessionId = sessionId,
+                        text = body,
+                        profile = profileName,
+                    ),
+                )
+                val label = if (method == GatewayMethods.PROMPT_BTW) {
+                    "Asked /btw in background..."
+                } else {
+                    "Background task started..."
+                }
+                workingState.update { state ->
+                    if (state.activeSessionId != sessionId) return@update state
+                    state.copy(
+                        timeline = state.timeline + TimelineItem.UserMessage(
+                            itemKey = "side_${syntheticIdCounter.incrementAndGet()}",
+                            text = rawPrompt,
+                        ),
+                        statusCaption = label,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                workingState.update {
+                    it.copy(
+                        statusNotice = err.message ?: "Unable to start side agent command",
+                        statusNoticeIsError = true,
                     )
                 }
             }
@@ -1969,6 +2740,24 @@ class ChatThreadViewModel internal constructor(
         initialRevision: Long,
         initialGeneration: Long,
         payload: JsonObject,
+    ): SessionMutateResult = sendSessionMutationWithConflictRetry(
+        machineId = machineId,
+        profileName = profileName,
+        sessionId = sessionId,
+        operation = "model",
+        initialRevision = initialRevision,
+        initialGeneration = initialGeneration,
+        payload = payload,
+    )
+
+    private suspend fun sendSessionMutationWithConflictRetry(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        operation: String,
+        initialRevision: Long,
+        initialGeneration: Long,
+        payload: JsonObject,
     ): SessionMutateResult {
         suspend fun sendOnce(expectedRevision: Long, expectedGeneration: Long): SessionMutateResult =
             gatewaySessionEngine.sendRpc(
@@ -1978,7 +2767,7 @@ class ChatThreadViewModel internal constructor(
                     sessionId = sessionId,
                     requestId = submissionIdProvider(),
                     expectedRevision = expectedRevision,
-                    operation = "model",
+                    operation = operation,
                     payload = payload,
                     expectedGeneration = expectedGeneration,
                     profile = profileName,
@@ -2061,10 +2850,10 @@ class ChatThreadViewModel internal constructor(
 
         /** Rebuilds composer entries for attachments that were already uploaded. */
         fun restoredDraftAttachments(attachments: List<CanonicalAttachment>): List<DraftImageAttachment> =
-            attachments.mapNotNull { remote ->
+            attachments.mapIndexedNotNull { idx, remote ->
                 remote.path.takeIf { it.isNotBlank() }?.let { path ->
                     DraftImageAttachment(
-                        localId = "restored_${path.hashCode()}",
+                        localId = "restored_${idx}_${path.hashCode()}",
                         displayName = path.substringAfterLast('/').ifBlank { "image" },
                         mime = remote.mime.ifBlank { "image/jpeg" },
                         isUploading = false,

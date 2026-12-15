@@ -38,6 +38,7 @@ import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
 import us.snakepit.hylo.core.protocol.ApprovalRequestParams
 import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.ErrorPayload
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.MessageCompletePayload
 import us.snakepit.hylo.core.protocol.MessageDeltaPayload
@@ -336,5 +337,105 @@ class Wave5SystemIntegrationTest {
         val receivers = pkgInfo.receivers?.map { it.name }.orEmpty()
         assertTrue(receivers.any { it.endsWith("HyloQuickLauncherWidgetProvider") })
         assertTrue(receivers.any { it.endsWith("HyloRecentChatsWidgetProvider") })
+    }
+
+    @Test
+    fun liveUpdateManager_skipsReplaysSeparatesConcurrentSessionsAndClearsOnError() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        // Replayed events never trigger notifications
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-replay",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Replayed turn")),
+            isReplay = true,
+        )
+        assertNull(liveUpdateManager.activeTurn.value)
+        assertTrue(shadowNm.allNotifications.isEmpty())
+
+        // Two concurrent runs hold distinct notification IDs without overwriting each other
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-a",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Turn A")),
+        )
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-b",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Turn B")),
+        )
+        assertEquals(2, shadowNm.allNotifications.size)
+        assertNotNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+
+        // GatewayEvent.Error for sess-a clears only sess-a, promoting sess-b as activeTurn
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-a",
+            event = GatewayEvent.Error(ErrorPayload(message = "stream error")),
+        )
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+        assertEquals(1, shadowNm.allNotifications.size)
+        assertEquals("sess-b", liveUpdateManager.activeTurn.value?.sessionId)
+
+        liveUpdateManager.handleGatewayEvent(
+            sessionId = "sess-b",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "Done")),
+        )
+        assertNull(liveUpdateManager.activeTurn.value)
+        assertTrue(shadowNm.allNotifications.isEmpty())
+    }
+
+    @Test
+    fun liveUpdateManager_suppressesApprovalAlertsWhileForegroundedAndPostsWhenBackgrounded() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        val req = PendingServerRequest(
+            id = "req-fg-1",
+            rawId = JsonPrimitive("req-fg-1"),
+            machineId = "m-1",
+            sessionId = "sess-fg",
+            method = "approval",
+            payload = ServerRequestPayload.Approval(
+                ApprovalRequestParams(sessionId = "sess-fg", requestId = "req-fg-1", command = "ls -la"),
+            ),
+            receivedAtEpochMs = 1_797_300_000_000L,
+        )
+
+        liveUpdateManager.setAppInForeground(true)
+        liveUpdateManager.syncApprovalAlerts(listOf(req))
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId(req.id)))
+
+        liveUpdateManager.setAppInForeground(false)
+        assertNotNull(shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId(req.id)))
+
+        liveUpdateManager.setAppInForeground(true)
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.approvalNotificationId(req.id)))
+    }
+
+    @Test
+    fun systemIntents_capsSharedTextMergesSubjectAndRejectsBlankSessionId() {
+        val hugeText = "A".repeat(20_000)
+        val shareSingle = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, hugeText)
+        }
+        val parsedSingle = HyloSystemIntents.parseSystemAction(shareSingle) as HyloSystemAction.StartNewChat
+        assertEquals(HyloSystemIntents.MAX_SHARED_TEXT_CHARS, parsedSingle.initialText?.length)
+
+        val shareMulti = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_SUBJECT, "Crash log")
+            putExtra(Intent.EXTRA_TEXT, hugeText)
+        }
+        val parsedMulti = HyloSystemIntents.parseSystemAction(shareMulti) as HyloSystemAction.StartNewChat
+        assertTrue(parsedMulti.initialText?.startsWith("Crash log\n") == true)
+        assertEquals(HyloSystemIntents.MAX_SHARED_TEXT_CHARS, parsedMulti.initialText?.length)
+
+        val blankSession = Intent(HyloSystemIntents.ACTION_OPEN_SESSION).apply {
+            putExtra(HyloSystemIntents.EXTRA_SESSION_ID, "   ")
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(blankSession))
     }
 }

@@ -106,6 +106,13 @@ object GenUiDirectiveParser {
         isStreaming: Boolean = false,
     ): List<MessageSegment> {
         if (text.isEmpty()) return emptyList()
+        if (!text.contains(DIRECTIVE_PREFIX)) {
+            val maybeStreamingTrailer = isStreaming &&
+                text.substringAfterLast('\n').trimStart().startsWith("::")
+            if (!maybeStreamingTrailer) {
+                return listOf(MessageSegment.Markdown(text))
+            }
+        }
 
         val normalized = text.replace("\r\n", "\n")
         val lines = normalized.split('\n')

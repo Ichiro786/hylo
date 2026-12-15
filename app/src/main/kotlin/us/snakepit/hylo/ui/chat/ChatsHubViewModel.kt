@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import us.snakepit.hylo.BuildConfig
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
@@ -45,8 +48,11 @@ import us.snakepit.hylo.core.protocol.SessionArchiveParams
 import us.snakepit.hylo.core.protocol.SessionArchiveResult
 import us.snakepit.hylo.core.protocol.SessionDeleteParams
 import us.snakepit.hylo.core.protocol.SessionDeleteResult
+import us.snakepit.hylo.core.protocol.SessionMutateParams
+import us.snakepit.hylo.core.protocol.SessionMutateResult
 import us.snakepit.hylo.core.protocol.SessionTitleParams
 import us.snakepit.hylo.core.protocol.SessionTitleResult
+import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.roundToLong
 
@@ -196,7 +202,7 @@ class ChatsHubViewModel @Inject constructor(
                     showOtherProfiles = showOtherProfiles,
                     profileNames = profileNames,
                 )
-            }.collect { req ->
+            }.collectLatest { req ->
                 if (req.target != null && req.isConnected) {
                     val siblingProfiles = if (req.showOtherProfiles) {
                         req.profileNames.filterNot { it == req.target.second }
@@ -306,11 +312,17 @@ class ChatsHubViewModel @Inject constructor(
     fun refreshRoster() {
         val current = uiState.value
         if (current.machineId.isBlank()) return
+        val siblingProfiles = if (current.showOtherProfiles) {
+            current.profiles.map { it.profileName }.filterNot { it == current.activeProfileName }
+        } else {
+            emptyList()
+        }
         viewModelScope.launch {
             fetchAndMergeRoster(
                 machineId = current.machineId,
                 profileName = current.activeProfileName,
                 query = current.searchQuery.trim().takeIf { it.isNotBlank() },
+                siblingProfiles = siblingProfiles,
             )
         }
     }
@@ -374,13 +386,32 @@ class ChatsHubViewModel @Inject constructor(
     }
 
     fun togglePin(session: SessionSummaryEntity) {
+        val nextPinned = !session.isPinned
         viewModelScope.launch {
             sessionSummaryDao.setPinned(
                 machineId = session.machineId,
                 profileName = session.profileName,
                 sessionId = session.sessionId,
-                isPinned = !session.isPinned,
+                isPinned = nextPinned,
             )
+            try {
+                gatewaySessionEngine.sendRpc<SessionMutateParams, SessionMutateResult>(
+                    machineId = session.machineId,
+                    method = GatewayMethods.SESSION_MUTATE,
+                    params = SessionMutateParams(
+                        sessionId = session.sessionId,
+                        requestId = UUID.randomUUID().toString(),
+                        expectedRevision = 0L,
+                        operation = "sidebar",
+                        payload = JsonObject(mapOf("pinned" to JsonPrimitive(nextPinned))),
+                        profile = session.profileName,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Local pin persists even when the session is stored-only or socket is offline.
+            }
         }
     }
 
@@ -423,8 +454,12 @@ class ChatsHubViewModel @Inject constructor(
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                // Local archive remains cached even if socket is momentarily offline.
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        statusNotice = "Archived locally; host sync failed: ${err.message ?: "offline"}",
+                    )
+                }
             }
         }
     }
@@ -493,8 +528,12 @@ class ChatsHubViewModel @Inject constructor(
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                // Proceed with local cleanup if already absent or offline.
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        statusNotice = "Removed locally; host sync failed: ${err.message ?: "offline"}",
+                    )
+                }
             }
             sessionSummaryDao.deleteSession(
                 machineId = machineId,
@@ -621,8 +660,13 @@ class ChatsHubViewModel @Inject constructor(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
-            transientState.update { it.copy(isLoading = false) }
+        } catch (err: Throwable) {
+            transientState.update {
+                it.copy(
+                    isLoading = false,
+                    statusNotice = err.message ?: "Unable to refresh sessions",
+                )
+            }
         }
     }
 

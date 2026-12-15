@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -73,6 +76,7 @@ class Wave4HostControlPlaneTest {
 
     private val receivedRestRequests = CopyOnWriteArrayList<Pair<String, String>>()
     private val receivedRpcMethods = CopyOnWriteArrayList<String>()
+    private val receivedRpcFrames = CopyOnWriteArrayList<JsonObject>()
     private val trackedSockets = CopyOnWriteArrayList<WebSocket>()
     private val savedFileContent = AtomicReference("")
     private val gitCommitMessage = AtomicReference("")
@@ -310,6 +314,56 @@ class Wave4HostControlPlaneTest {
         assertEquals(0, viewModel.uiState.value.activeOpsAction?.exitCode)
     }
 
+    @Test
+    fun killBackgroundProcess_confirmsViaDialogAndSendsOwningSessionIdWithProcessId() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.RUNTIME.name}").performClick()
+        composeTestRule.onNodeWithTag("${HostControlTestTags.SUBMODE_PREFIX}${RuntimeSubMode.PROCESSES.name}").performClick()
+        waitUntil { viewModel.uiState.value.backgroundProcesses.any { it.sessionId == "proc-child-9" } }
+        composeTestRule.waitForIdle()
+
+        assertEquals("sess-root-1", viewModel.uiState.value.processOwnerSessions["proc-child-9"])
+        composeTestRule.onNodeWithTag("${HostControlTestTags.PROCESS_CARD_PREFIX}proc-child-9").assertIsDisplayed()
+
+        // Tap Kill on the child process card (last Kill button belongs to proc-child-9 card)
+        composeTestRule.onAllNodesWithText("Kill").onLast().performClick()
+        composeTestRule.onNodeWithText("Terminate background process?").assertIsDisplayed()
+        assertFalse(
+            "PROCESS_KILL must wait for AlertDialog confirmation",
+            receivedRpcMethods.contains(GatewayMethods.PROCESS_KILL),
+        )
+
+        // Confirm inside AlertDialog
+        composeTestRule.onAllNodesWithText("Kill").onLast().performClick()
+        waitUntil { receivedRpcMethods.contains(GatewayMethods.PROCESS_KILL) }
+
+        val killFrame = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.PROCESS_KILL
+        }
+        val params = killFrame["params"]!!.jsonObject
+        assertEquals("sess-root-1", params["session_id"]?.jsonPrimitive?.content)
+        assertEquals("proc-child-9", params["process_id"]?.jsonPrimitive?.content)
+    }
+
     private fun createHostDispatcher(): Dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val method = request.method.orEmpty()
@@ -378,6 +432,7 @@ class Wave4HostControlPlaneTest {
             val id = frame["id"]?.jsonPrimitive?.content ?: return
             val method = frame["method"]?.jsonPrimitive?.content ?: return
             receivedRpcMethods.add(method)
+            receivedRpcFrames.add(frame)
             val resultJson = when (method) {
                 GatewayMethods.CLIENT_HELLO -> """{"protocol_version":"hermes-gateway-v1","server_version":"0.9.0","capabilities":{"session_authority":true}}"""
                 GatewayMethods.CLIENT_CAPABILITIES -> """{"applied":["session_authority"]}"""
@@ -388,7 +443,14 @@ class Wave4HostControlPlaneTest {
                 GatewayMethods.SUBAGENT_LIST -> """{"subagents":[{"subagent_id":"sub-1","goal":"Run tests","status":"running","model":"gpt-5","tool_count":3}],"delegations":[]}"""
                 GatewayMethods.SUBAGENT_TAIL -> """{"subagent_id":"sub-1","available":true,"text":"Running pytest... OK","truncated":false}"""
                 GatewayMethods.AGENTS_LIST -> """{"processes":[{"session_id":"proc-1","command":"./gradlew test","status":"running","uptime":14}]}"""
-                GatewayMethods.PROCESS_LIST -> """{"processes":[]}"""
+                GatewayMethods.PROCESS_LIST -> {
+                    val reqSid = frame["params"]?.jsonObject?.get("session_id")?.jsonPrimitive?.content
+                    if (reqSid == "sess-root-1") {
+                        """{"processes":[{"session_id":"proc-child-9","command":"pytest -v","status":"running","uptime":12}]}"""
+                    } else {
+                        """{"processes":[]}"""
+                    }
+                }
                 else -> """{"ok":true}"""
             }
             webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":$resultJson}""")

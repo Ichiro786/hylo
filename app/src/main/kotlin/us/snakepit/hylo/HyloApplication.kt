@@ -1,6 +1,8 @@
 package us.snakepit.hylo
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -48,6 +50,31 @@ class HyloApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                private var startedActivities = 0
+
+                override fun onActivityStarted(activity: Activity) {
+                    startedActivities++
+                    if (::liveUpdateManagerProvider.isInitialized) {
+                        liveUpdateManagerProvider.get().setAppInForeground(startedActivities > 0)
+                    }
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                    if (::liveUpdateManagerProvider.isInitialized) {
+                        liveUpdateManagerProvider.get().setAppInForeground(startedActivities > 0)
+                    }
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
         if (::liveUpdateManagerProvider.isInitialized) {
             liveUpdateManagerProvider.get().startObserving()
         }

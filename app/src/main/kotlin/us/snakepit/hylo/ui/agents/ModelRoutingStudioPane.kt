@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -35,13 +36,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,10 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloQuotaRing
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -70,6 +75,7 @@ fun ModelRoutingStudioPane(
 ) {
     var pickerTargetScope by remember { mutableStateOf<Pair<String, String>?>(null) } // (scope, task)
     var showAddCredentialDialog by remember { mutableStateOf(false) }
+    var pendingDeleteCredential by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var showAddFallbackDialog by remember { mutableStateOf(false) }
 
     val moa = uiState.moaConfig
@@ -520,7 +526,7 @@ fun ModelRoutingStudioPane(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { viewModel.deleteCredentialPoolKey(poolProvider.provider, entry.index) },
+                                        onClick = { pendingDeleteCredential = poolProvider.provider to entry.index },
                                         modifier = Modifier.defaultMinSize(
                                             minWidth = HyloMotion.MinimumTouchTarget,
                                             minHeight = HyloMotion.MinimumTouchTarget,
@@ -577,6 +583,39 @@ fun ModelRoutingStudioPane(
         )
     }
 
+    val credToDelete = pendingDeleteCredential
+    if (credToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCredential = null },
+            title = { Text("Remove pooled API key?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Remove key #${credToDelete.second} from ${credToDelete.first}?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteCredential = null
+                        viewModel.deleteCredentialPoolKey(credToDelete.first, credToDelete.second)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteCredential = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     val pendingConfirm = uiState.pendingModelConfirm
     if (pendingConfirm != null) {
         AlertDialog(
@@ -622,7 +661,10 @@ private fun RoutingModelPickerSheet(
     var query by remember { mutableStateOf("") }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
@@ -687,47 +729,76 @@ private fun AddCredentialPoolDialog(
     var apiKey by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Add pooled API key", style = MaterialTheme.typography.titleLargeEmphasized) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = provider,
-                    onValueChange = { provider = it },
-                    label = { Text("Provider slug") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text("Label (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(provider, apiKey, label.trim().takeIf { it.isNotEmpty() }) },
-                enabled = provider.trim().isNotEmpty() && apiKey.trim().isNotEmpty(),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        shape = HyloShapeTokens.ExtraLarge,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Add pooled API key",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = provider,
+                onValueChange = { provider = it },
+                label = { Text("Provider slug") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("API key") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = label,
+                onValueChange = { label = it },
+                label = { Text("Label (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                Text("Add")
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = { onConfirm(provider, apiKey, label.trim().takeIf { it.isNotEmpty() }) },
+                    enabled = provider.trim().isNotEmpty() && apiKey.trim().isNotEmpty(),
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Add key", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+        }
+    }
 }
 
 @Composable

@@ -125,6 +125,18 @@ object GatewayMethods {
     const val PROCESS_KILL: String = "process.kill"
     const val PROCESS_STOP: String = "process.stop"
     const val AGENTS_LIST: String = "agents.list"
+
+    // Reasoning & Chat Power Features
+    const val SESSION_CONTEXT_BREAKDOWN: String = "session.context_breakdown"
+    const val COMPLETE_SLASH: String = "complete.slash"
+    const val COMMANDS_CATALOG: String = "commands.catalog"
+    const val SLASH_EXEC: String = "slash.exec"
+    const val PROMPT_BTW: String = "prompt.btw"
+    const val PROMPT_BACKGROUND: String = "prompt.background"
+    const val SESSION_EXPORT: String = "session.export"
+    const val ROLLBACK_LIST: String = "rollback.list"
+    const val ROLLBACK_DIFF: String = "rollback.diff"
+    const val ROLLBACK_RESTORE: String = "rollback.restore"
 }
 
 @Serializable

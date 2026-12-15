@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -44,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
@@ -178,7 +183,10 @@ private fun AnalyticsSubPane(
                 item(key = "analytics_models_header") {
                     Text("By Model", style = MaterialTheme.typography.titleSmallEmphasized)
                 }
-                items(usage.byModel.take(10), key = { it.model.ifBlank { it.provider } }) { row ->
+                itemsIndexed(
+                    items = usage.byModel.take(10),
+                    key = { idx, row -> "${idx}_${row.provider}_${row.model}" },
+                ) { _, row ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -363,6 +371,7 @@ private fun MaintenanceAndControlsSubPane(
     onRequestAddMachine: () -> Unit,
 ) {
     val update = uiState.updateCheck
+    var showApplyUpdateConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -472,9 +481,11 @@ private fun MaintenanceAndControlsSubPane(
 
                         if (update?.canApply == true && update.updateAvailable) {
                             Button(
-                                onClick = viewModel::applyHermesUpdate,
+                                onClick = { showApplyUpdateConfirm = true },
                                 enabled = !uiState.isBusy,
-                                modifier = Modifier.testTag(HostControlTestTags.OPS_UPDATE_APPLY_BUTTON),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                    .testTag(HostControlTestTags.OPS_UPDATE_APPLY_BUTTON),
                             ) { Text("Apply Update") }
                         }
 
@@ -482,6 +493,7 @@ private fun MaintenanceAndControlsSubPane(
                             OutlinedButton(
                                 onClick = viewModel::cancelHermesUpdate,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) { Text("Cancel Update") }
                         }
                     }
@@ -646,6 +658,34 @@ private fun MaintenanceAndControlsSubPane(
                 }
             }
         }
+    }
+
+    if (showApplyUpdateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showApplyUpdateConfirm = false },
+            title = { Text("Apply Hermes host update?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "This updates Hermes on the remote host and may briefly restart the gateway.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showApplyUpdateConfirm = false
+                        viewModel.applyHermesUpdate()
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Apply Update") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showApplyUpdateConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 }
 

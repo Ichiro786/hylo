@@ -458,11 +458,21 @@ data class SessionMutateResult(
     val status: String? = null,
     val model: String? = null,
     val provider: String? = null,
+    val effort: String? = null,
     @SerialName("confirm_required") val confirmRequired: Boolean? = null,
     val confirm: String? = null,
     @SerialName("confirm_message") val confirmMessage: String? = null,
     @SerialName("target_model") val targetModel: String? = null,
     @SerialName("target_provider") val targetProvider: String? = null,
+    @SerialName("rewound_count") val rewoundCount: Int? = null,
+    @SerialName("new_head_id") val newHeadId: Long? = null,
+    @SerialName("replacement_message_id") val replacementMessageId: Long? = null,
+    @SerialName("branched_session_id") val branchedSessionId: String? = null,
+    @SerialName("copied_messages") val copiedMessages: Int? = null,
+    @SerialName("target_session_id") val targetSessionId: String? = null,
+    @SerialName("previous_target_session_id") val previousTargetSessionId: String? = null,
+    @SerialName("message_count") val messageCount: Int? = null,
+    val summary: String? = null,
     val warning: String? = null,
     val note: String? = null,
 )
@@ -711,6 +721,17 @@ data class ProviderRateLimit(
 )
 
 @Serializable
+data class ModelCapabilities(
+    val reasoning: Boolean = true,
+    @SerialName("can_disable_reasoning") val canDisableReasoning: Boolean? = null,
+    @SerialName("reasoning_efforts") val reasoningEfforts: List<String>? = null,
+    val fast: Boolean = false,
+    val ultrafast: Boolean = false,
+    val daybreak: Boolean = false,
+    @SerialName("context_window") val contextWindow: Long? = null,
+)
+
+@Serializable
 data class ModelOptionProvider(
     val slug: String = "",
     val name: String = "",
@@ -721,6 +742,7 @@ data class ModelOptionProvider(
     @SerialName("auth_type") val authType: String? = null,
     @SerialName("key_env") val keyEnv: String? = null,
     @SerialName("featured_models") val featuredModels: List<String>? = null,
+    val capabilities: Map<String, ModelCapabilities> = emptyMap(),
     val warning: String? = null,
     val usage: ProviderUsageSummary? = null,
     @SerialName("plan_usage") val planUsage: ProviderPlanUsage? = null,

@@ -50,4 +50,19 @@ interface MachineDao {
 
     @Query("DELETE FROM machines WHERE machineId = :machineId")
     suspend fun deleteById(machineId: String)
+
+    @Transaction
+    suspend fun deleteAndPromoteNextPrimary(machineId: String): MachineEntity? {
+        val target = getMachineById(machineId)
+        deleteById(machineId)
+        val remaining = listMachines()
+        val nextPrimary = if (target?.isPrimary == true || remaining.none { it.isPrimary }) {
+            remaining.firstOrNull()?.also { candidate ->
+                setPrimaryFlagExclusively(candidate.machineId)
+            }
+        } else {
+            remaining.firstOrNull { it.isPrimary }
+        }
+        return nextPrimary?.let { getMachineById(it.machineId) } ?: nextPrimary
+    }
 }

@@ -65,15 +65,9 @@ object HyloTypography {
     )
 
     fun create(assetManager: AssetManager? = null): Typography {
-        val baseRegularFamily = googleSansFlexFamily(
+        val baseFamily = googleSansFlexMultiWeightFamily(
             assetManager = assetManager,
-            weight = 400,
-            width = BASE_WIDTH,
-            roundness = BASE_ROUNDNESS,
-        )
-        val baseMediumFamily = googleSansFlexFamily(
-            assetManager = assetManager,
-            weight = 500,
+            weights = listOf(400, 500, 600, 700),
             width = BASE_WIDTH,
             roundness = BASE_ROUNDNESS,
         )
@@ -102,7 +96,7 @@ object HyloTypography {
 
         // 15 baseline M3 styles
         val displayLarge = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 57.sp,
             lineHeight = 64.sp,
@@ -110,7 +104,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val displayMedium = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 45.sp,
             lineHeight = 52.sp,
@@ -118,7 +112,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val displaySmall = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 36.sp,
             lineHeight = 44.sp,
@@ -127,7 +121,7 @@ object HyloTypography {
         )
 
         val headlineLarge = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 32.sp,
             lineHeight = 40.sp,
@@ -135,7 +129,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val headlineMedium = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 28.sp,
             lineHeight = 36.sp,
@@ -143,7 +137,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val headlineSmall = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 24.sp,
             lineHeight = 32.sp,
@@ -152,7 +146,7 @@ object HyloTypography {
         )
 
         val titleLarge = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 22.sp,
             lineHeight = 28.sp,
@@ -160,7 +154,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val titleMedium = TextStyle(
-            fontFamily = baseMediumFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 16.sp,
             lineHeight = 24.sp,
@@ -168,7 +162,7 @@ object HyloTypography {
             fontFeatureSettings = CRAFT_FONT_FEATURE_SETTINGS,
         )
         val titleSmall = TextStyle(
-            fontFamily = baseMediumFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 14.sp,
             lineHeight = 20.sp,
@@ -177,21 +171,21 @@ object HyloTypography {
         )
 
         val bodyLarge = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 16.sp,
             lineHeight = 24.sp,
             letterSpacing = 0.5.sp,
         )
         val bodyMedium = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 14.sp,
             lineHeight = 20.sp,
             letterSpacing = 0.25.sp,
         )
         val bodySmall = TextStyle(
-            fontFamily = baseRegularFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 12.sp,
             lineHeight = 16.sp,
@@ -199,21 +193,21 @@ object HyloTypography {
         )
 
         val labelLarge = TextStyle(
-            fontFamily = baseMediumFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 14.sp,
             lineHeight = 20.sp,
             letterSpacing = 0.1.sp,
         )
         val labelMedium = TextStyle(
-            fontFamily = baseMediumFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
             lineHeight = 16.sp,
             letterSpacing = 0.5.sp,
         )
         val labelSmall = TextStyle(
-            fontFamily = baseMediumFamily,
+            fontFamily = baseFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -297,6 +291,31 @@ object HyloTypography {
                 fontFamily = uiTitleLabelEmphasizedFamily,
                 fontWeight = uiTitleLabelWeight,
             ),
+        )
+    }
+
+    private fun googleSansFlexMultiWeightFamily(
+        assetManager: AssetManager?,
+        weights: List<Int>,
+        width: Float,
+        roundness: Float,
+    ): FontFamily {
+        if (assetManager == null) {
+            return FontFamily.SansSerif
+        }
+        return FontFamily(
+            weights.map { weight ->
+                Font(
+                    path = GOOGLE_SANS_FLEX_ASSET_PATH,
+                    assetManager = assetManager,
+                    weight = FontWeight(weight),
+                    variationSettings = variationSettings(
+                        weight = weight,
+                        width = width,
+                        roundness = roundness,
+                    ),
+                )
+            },
         )
     }
 

@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -80,6 +81,7 @@ import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.core.protocol.GatewayMethods
 import us.snakepit.hylo.core.protocol.HERMES_GATEWAY_SUBPROTOCOL
 import us.snakepit.hylo.core.protocol.HyloJson
+import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
 import us.snakepit.hylo.core.protocol.ValueResult
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
@@ -490,7 +492,7 @@ class Wave2ChatAndCardsTest {
             }
         }
 
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
         wsUpgradeEnabled.set(true)
         sessionEngine.connect("machine-w2", force = true)
 
@@ -537,6 +539,7 @@ class Wave2ChatAndCardsTest {
             agentProfileDao = database.agentProfileDao(),
             preferencesRepository = preferencesRepository,
             gatewaySessionEngine = sessionEngine,
+            credentialVault = vault,
         )
         val chatsHubVm = ChatsHubViewModel(
             machineDao = database.machineDao(),
@@ -765,7 +768,7 @@ class Wave2ChatAndCardsTest {
         """.trimIndent()
 
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("socket connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1000,7 +1003,7 @@ class Wave2ChatAndCardsTest {
     @Config(sdk = [34], qualifiers = "w412dp-h900dp")
     fun approvalCard_enforcesTwoStepAlwaysArmingGuardAndSupportsNetworkDenyReason() {
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1093,7 +1096,7 @@ class Wave2ChatAndCardsTest {
     @Config(sdk = [34], qualifiers = "w412dp-h900dp")
     fun clarifyCard_stepsMultiQuestionChipsAndCustomInputAndSubmitsCanonicalAnswers() {
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1167,7 +1170,7 @@ class Wave2ChatAndCardsTest {
     @Config(sdk = [34], qualifiers = "w360dp-h800dp")
     fun secretVaultSheet_appliesFlagSecureOnOpenSubmitsRedactedCredentialsAndClearsFlagSecureOnCancelAndSubmit() {
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1353,7 +1356,7 @@ class Wave2ChatAndCardsTest {
     @Config(sdk = [34], qualifiers = "w412dp-h900dp")
     fun attachPhotos_capsTotalDraftAttachmentsAtFourAcrossMultiplePicks() {
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1434,7 +1437,7 @@ class Wave2ChatAndCardsTest {
     @Config(sdk = [34], qualifiers = "w412dp-h900dp")
     fun activeChat_switchesSessionModelWithSessionFlagWithoutAlteringNewChatProfileDefault() {
         runBlocking { seedPairedMachine() }
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
 
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
@@ -1545,7 +1548,7 @@ class Wave2ChatAndCardsTest {
             true
         }
 
-        val (_, _, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
         awaitCondition("connected") {
             sessionEngine.connectionState.value is ConnectionStatus.Connected &&
                 trackedServerSockets.isNotEmpty()
@@ -1585,5 +1588,209 @@ class Wave2ChatAndCardsTest {
         assertEquals("5", confirmParams["expected_revision"]?.jsonPrimitive?.content)
         assertEquals("3", confirmParams["expected_generation"]?.jsonPrimitive?.content)
         assertEquals("tok-sha256-abc", confirmParams["payload"]!!.jsonObject["confirm"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun activeChat_reasoningEffortPickerMutationsDeferredNoticeAndNoAutoWire() {
+        runBlocking { seedPairedMachine() }
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            when (method) {
+                GatewayMethods.MODEL_OPTIONS -> {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"model":"claude-opus-4-6","provider":"anthropic","providers":[{"slug":"anthropic","name":"Anthropic","is_current":true,"authenticated":true,"featured_models":["claude-opus-4-6"],"models":["claude-opus-4-6"],"capabilities":{"claude-opus-4-6":{"reasoning":true,"can_disable_reasoning":false,"reasoning_efforts":["low","medium","high"]}}}]}}""",
+                    )
+                    true
+                }
+
+                GatewayMethods.SESSION_MUTATE -> {
+                    val params = frame["params"]?.jsonObject ?: return@set false
+                    val op = params["operation"]?.jsonPrimitive?.content
+                    if (op != "reasoning") return@set false
+                    val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                    val expectedRev = params["expected_revision"]?.jsonPrimitive?.content?.toLongOrNull() ?: 1L
+                    val expectedGen = params["expected_generation"]?.jsonPrimitive?.content?.toLongOrNull() ?: 1L
+                    val effortElem = params["payload"]?.jsonObject?.get("effort")
+                    if (effortElem == null || effortElem is JsonNull) {
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"reasoning","revision":${expectedRev + 1},"execution_generation":$expectedGen,"effort":null}}""",
+                        )
+                    } else {
+                        val effort = effortElem.jsonPrimitive.content
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"reasoning","status":"deferred","note":"Applies on next turn","revision":${expectedRev + 1},"execution_generation":$expectedGen,"effort":"$effort"}}""",
+                        )
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT).performClick()
+        awaitCondition("new chat opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-new-gui-1"
+        }
+
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_MODEL_PICKER_BUTTON).performClick()
+        awaitCondition("model options with capabilities loaded") {
+            chatThreadVm.uiState.value.modelProviders.any { it.capabilities.isNotEmpty() }
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_REASONING_SECTION).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}none").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}high").performClick()
+        awaitCondition("reasoning effort updated with deferred notice") {
+            chatThreadVm.uiState.value.reasoningEffort == "high" &&
+                chatThreadVm.uiState.value.statusNotice == "Applies on next turn"
+        }
+        assertFalse(chatThreadVm.uiState.value.statusNoticeIsError)
+
+        val setCall = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE &&
+                it["params"]?.jsonObject?.get("operation")?.jsonPrimitive?.content == "reasoning"
+        }
+        assertEquals(
+            "high",
+            setCall["params"]!!.jsonObject["payload"]!!.jsonObject["effort"]!!.jsonPrimitive.content,
+        )
+
+        // Reset via Default chip -> sends JSON null
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHAT_REASONING_CHIP_PREFIX}default").performClick()
+        awaitCondition("reasoning effort reset to default") {
+            chatThreadVm.uiState.value.reasoningEffort.isEmpty()
+        }
+        val resetCall = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.SESSION_MUTATE &&
+                it["params"]?.jsonObject?.get("operation")?.jsonPrimitive?.content == "reasoning"
+        }
+        assertTrue(resetCall["params"]!!.jsonObject["payload"]!!.jsonObject["effort"] is JsonNull)
+
+        // Rejects non-canonical "auto" without hitting wire
+        val countBeforeAuto = receivedRpcFrames.size
+        chatThreadVm.selectReasoningEffort("auto")
+        assertEquals(countBeforeAuto, receivedRpcFrames.size)
+        assertFalse(chatThreadVm.uiState.value.statusNoticeIsError)
+        assertEquals("Use Default or a specific effort level.", chatThreadVm.uiState.value.statusNotice)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h900dp")
+    fun activeChat_slashAutocompleteContextBreakdownCompactAndUndoConfirmation() {
+        runBlocking { seedPairedMachine() }
+        val compressCalled = AtomicBoolean(false)
+        val undoCalled = AtomicBoolean(false)
+        customRpcHandlerRef.set { webSocket, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            when (method) {
+                GatewayMethods.COMPLETE_SLASH -> {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"items":[{"text":"/btw","display":"/btw <question>","meta":"Ask a quick side question","kind":"command"}],"replace_from":0}}""",
+                    )
+                    true
+                }
+
+                GatewayMethods.SESSION_CONTEXT_BREAKDOWN -> {
+                    webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"categories":[{"id":"system","label":"System prompt","color":"#6246EA","tokens":1200}],"context_max":128000,"context_percent":12,"context_used":15360,"estimated_total":15360,"model":"claude-opus-4-6","context_files":[]}}""",
+                    )
+                    true
+                }
+
+                GatewayMethods.SESSION_MUTATE -> {
+                    val params = frame["params"]?.jsonObject ?: return@set false
+                    val sid = params["session_id"]?.jsonPrimitive?.content.orEmpty()
+                    val op = params["operation"]?.jsonPrimitive?.content
+                    when (op) {
+                        "compress" -> {
+                            compressCalled.set(true)
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"compress","summary":"Compacted 6 messages"}}""",
+                            )
+                            true
+                        }
+                        "rewind" -> {
+                            val targetMsgId = params["payload"]?.jsonObject?.get("target_message_id")?.jsonPrimitive?.content?.toLongOrNull()
+                            assertEquals(10L, targetMsgId)
+                            undoCalled.set(true)
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$sid","operation":"rewind","rewound_count":2,"revision":3,"execution_generation":2}}""",
+                            )
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                else -> false
+            }
+        }
+
+        val (_, chatsHubVm, chatThreadVm) = mountStudioDeckWithWave2Chat()
+        awaitCondition("connected") {
+            sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                trackedServerSockets.isNotEmpty()
+        }
+        // Only Cron & Other profiles filter chips exist (no Bots chip)
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_CRON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_OTHER_PROFILES).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHATS_FILTER_BOTS).assertDoesNotExist()
+
+        awaitCondition("stored session appears on roster") {
+            chatsHubVm.uiState.value.sessions.any { it.sessionId == "sess-stored-2" }
+        }
+        composeTestRule.onNodeWithTag("${ChatTestTags.CHATS_SESSION_ROW_PREFIX}sess-stored-2").performClick()
+        awaitCondition("stored chat and transcript opened") {
+            chatThreadVm.uiState.value.activeSessionId == "sess-stored-2" &&
+                chatThreadVm.uiState.value.timeline.isNotEmpty()
+        }
+
+        // Slash autocomplete card appears cleanly and inserts command
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_COMPOSER_INPUT).performTextInput("/bt")
+        awaitCondition("slash suggestions loaded") {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            chatThreadVm.uiState.value.slashSuggestions.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_SLASH_AUTOCOMPLETE_LIST).assertIsDisplayed()
+        composeTestRule.onNodeWithText("/btw <question>").performClick()
+        awaitCondition("slash suggestion applied to draft") {
+            chatThreadVm.uiState.value.draftText == "/btw "
+        }
+        chatThreadVm.onDraftChanged("")
+
+        // Context breakdown sheet + Compact confirmation AlertDialog
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_AGENT_OVERFLOW_AVATAR).performClick()
+        composeTestRule.onNodeWithText("Context breakdown").performClick()
+        awaitCondition("context breakdown loaded") {
+            chatThreadVm.uiState.value.contextBreakdown != null
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_CONTEXT_BREAKDOWN_SHEET).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_COMPACT_BUTTON).performClick()
+        composeTestRule.onNodeWithText("Compact conversation context?").assertIsDisplayed()
+        assertFalse("Compact RPC must wait for explicit dialog confirmation", compressCalled.get())
+        composeTestRule.onNodeWithText("Compact").performClick()
+        awaitCondition("compact RPC completed after confirmation") { compressCalled.get() }
+        composeTestRule.onNodeWithText("Close").performClick()
+
+        // Undo last turn requires confirmation AlertDialog
+        awaitCondition("transcript ready for undo") {
+            !chatThreadVm.uiState.value.isCompactingContext &&
+                chatThreadVm.uiState.value.timeline.isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_AGENT_OVERFLOW_AVATAR).performClick()
+        composeTestRule.onNodeWithText("Undo last turn").performClick()
+        composeTestRule.onNodeWithText("Undo last turn?").assertIsDisplayed()
+        assertFalse("Undo RPC must wait for explicit dialog confirmation", undoCalled.get())
+        composeTestRule.onNodeWithText("Undo turn").performClick()
+        awaitCondition("undo RPC completed after confirmation") { undoCalled.get() }
     }
 }

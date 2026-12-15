@@ -12,7 +12,9 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.R
@@ -39,11 +41,19 @@ data class WidgetSnapshot(
 
 object HyloWidgetUpdater {
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private const val WIDGET_REFRESH_DEBOUNCE_MS = 1_500L
+
+    @Volatile
+    private var pendingRefreshJob: Job? = null
 
     fun refreshAllWidgetsAsync(context: Context) {
         val appContext = context.applicationContext
-        widgetScope.launch {
-            refreshAllWidgetsNow(appContext)
+        synchronized(this) {
+            pendingRefreshJob?.cancel()
+            pendingRefreshJob = widgetScope.launch {
+                delay(WIDGET_REFRESH_DEBOUNCE_MS)
+                refreshAllWidgetsNow(appContext)
+            }
         }
     }
 

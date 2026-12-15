@@ -73,6 +73,7 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -141,6 +142,8 @@ fun ChatsHubScreen(
     onLoadOlderSessions: () -> Unit,
     onCreateNewChat: (profileOverride: String?) -> Unit,
     onOpenAgentSwitcher: () -> Unit,
+    onRefresh: () -> Unit = {},
+    onDismissStatusNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val containerColor = if (isTwoPaneBench) {
@@ -179,22 +182,72 @@ fun ChatsHubScreen(
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
 
-                if (uiState.sessions.isEmpty() && !uiState.isLoading) {
-                    ChatsEmptyRosterStage(
-                        uiState = uiState,
-                        onOpenAgentSwitcher = onOpenAgentSwitcher,
+                if (!uiState.statusNotice.isNullOrBlank()) {
+                    Surface(
+                        shape = HyloShapeTokens.Medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier
-                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 140.dp),
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag(ChatTestTags.CHATS_STATUS_BANNER),
                     ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = uiState.statusNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onDismissStatusNotice,
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss status notice",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                PullToRefreshBox(
+                    isRefreshing = uiState.isLoading,
+                    onRefresh = onRefresh,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (uiState.sessions.isEmpty() && uiState.isLoading) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HyloLoadingIndicator(
+                                modifier = Modifier.size(36.dp),
+                                contentDescription = "Loading sessions",
+                            )
+                        }
+                    } else if (uiState.sessions.isEmpty()) {
+                        ChatsEmptyRosterStage(
+                            uiState = uiState,
+                            onOpenAgentSwitcher = onOpenAgentSwitcher,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 20.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 140.dp),
+                        ) {
                         if (uiState.pinnedSessions.isNotEmpty()) {
                             item(key = "pinned_header") {
                                 Column(
@@ -279,6 +332,7 @@ fun ChatsHubScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

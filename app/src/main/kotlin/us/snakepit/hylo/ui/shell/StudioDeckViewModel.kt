@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -24,9 +25,16 @@ import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.security.CredentialVault
+import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+
+data class PendingSystemActionEvent(
+    val eventId: Long,
+    val action: HyloSystemAction,
+)
 
 private data class LocalShellOverlayState(
     val destination: TopLevelDestination = TopLevelDestination.CHATS,
@@ -45,6 +53,8 @@ class StudioDeckViewModel internal constructor(
     private val connectionStateFlow: StateFlow<ConnectionStatus>,
     private val connectAction: (String) -> Unit,
     private val reconnectAction: () -> Unit,
+    private val disconnectAction: () -> Unit = {},
+    private val onClearMachineCredentials: suspend (String) -> Unit = {},
 ) : ViewModel() {
 
     @Inject
@@ -53,6 +63,7 @@ class StudioDeckViewModel internal constructor(
         agentProfileDao: AgentProfileDao,
         preferencesRepository: HyloPreferencesRepository,
         gatewaySessionEngine: GatewaySessionEngine,
+        credentialVault: CredentialVault,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -60,6 +71,8 @@ class StudioDeckViewModel internal constructor(
         connectionStateFlow = gatewaySessionEngine.connectionState,
         connectAction = { machineId -> gatewaySessionEngine.connect(machineId = machineId, force = false) },
         reconnectAction = { gatewaySessionEngine.reconnect() },
+        disconnectAction = { gatewaySessionEngine.disconnect() },
+        onClearMachineCredentials = { machineId -> credentialVault.deleteCredentials(machineId) },
     )
 
     private val overlayState = MutableStateFlow(LocalShellOverlayState())
@@ -198,6 +211,25 @@ class StudioDeckViewModel internal constructor(
         }
     }
 
+    fun removeMachine(machineId: String) {
+        if (machineId.isBlank()) return
+        overlayState.update { it.copy(isMachineSheetOpen = false) }
+        viewModelScope.launch {
+            val activeConnectedId = when (val status = connectionStateFlow.value) {
+                is ConnectionStatus.Connected -> status.machineId
+                is ConnectionStatus.Connecting -> status.machineId
+                is ConnectionStatus.Reconnecting -> status.machineId
+                is ConnectionStatus.ReauthRequired -> status.machineId
+                ConnectionStatus.Disconnected -> null
+            }
+            if (activeConnectedId == machineId || uiState.value.primaryMachine?.machineId == machineId) {
+                disconnectAction()
+            }
+            onClearMachineCredentials(machineId)
+            machineDao.deleteAndPromoteNextPrimary(machineId)
+        }
+    }
+
     fun reconnect() {
         reconnectAction()
     }
@@ -217,6 +249,24 @@ class StudioDeckViewModel internal constructor(
     fun setAmoledDark(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setAmoledDark(enabled)
+        }
+    }
+
+    private val systemActionSeq = AtomicLong(0L)
+    private val _pendingSystemAction = MutableStateFlow<PendingSystemActionEvent?>(null)
+    val pendingSystemAction: StateFlow<PendingSystemActionEvent?> = _pendingSystemAction.asStateFlow()
+
+    fun submitSystemAction(action: HyloSystemAction) {
+        _pendingSystemAction.value = PendingSystemActionEvent(
+            eventId = systemActionSeq.incrementAndGet(),
+            action = action,
+        )
+    }
+
+    fun consumeSystemAction(eventId: Long) {
+        val current = _pendingSystemAction.value
+        if (current != null && current.eventId == eventId) {
+            _pendingSystemAction.value = null
         }
     }
 

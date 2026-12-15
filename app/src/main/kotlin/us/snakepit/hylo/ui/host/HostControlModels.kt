@@ -90,6 +90,7 @@ data class HostControlUiState(
     val selectedSubagentTail: SubagentTailResult? = null,
     val selectedSubagentSessionId: String? = null,
     val backgroundProcesses: List<ProcessEntry> = emptyList(),
+    val processOwnerSessions: Map<String, String> = emptyMap(),
     val liveProcessOutputs: Map<String, String> = emptyMap(),
     // Runtime: Memory & Learning Graph
     val memoryStatus: MemoryStatusResponse? = null,

@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,14 +23,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
@@ -41,14 +40,9 @@ import us.snakepit.hylo.ui.onboarding.OnboardingScreen
 import us.snakepit.hylo.ui.onboarding.OnboardingViewModel
 import us.snakepit.hylo.ui.routines.RoutinesViewModel
 import us.snakepit.hylo.ui.shell.OnboardingOverlayRequest
+import us.snakepit.hylo.ui.shell.PendingSystemActionEvent
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
-import java.util.concurrent.atomic.AtomicLong
-
-data class PendingSystemActionEvent(
-    val eventId: Long,
-    val action: HyloSystemAction,
-)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -56,9 +50,7 @@ class MainActivity : ComponentActivity() {
     private val _authBounceEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val authBounceEvents: SharedFlow<Unit> = _authBounceEvents.asSharedFlow()
 
-    private val systemActionSeq = AtomicLong(0L)
-    private val _pendingSystemAction = MutableStateFlow<PendingSystemActionEvent?>(null)
-    val pendingSystemAction: StateFlow<PendingSystemActionEvent?> = _pendingSystemAction.asStateFlow()
+    private val studioDeckViewModel: StudioDeckViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -66,11 +58,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            val queuedSystemAction by pendingSystemAction.collectAsStateWithLifecycle()
-            HyloAppRoot(
-                pendingSystemAction = queuedSystemAction,
-                onConsumeSystemAction = ::consumeSystemAction,
-            )
+            HyloAppRoot(studioDeckViewModel = studioDeckViewModel)
         }
     }
 
@@ -84,19 +72,9 @@ class MainActivity : ComponentActivity() {
         handleAuthBounceIntent(candidate)
         val systemAction = HyloSystemIntents.parseSystemAction(candidate)
         if (systemAction != null) {
-            _pendingSystemAction.value = PendingSystemActionEvent(
-                eventId = systemActionSeq.incrementAndGet(),
-                action = systemAction,
-            )
+            studioDeckViewModel.submitSystemAction(systemAction)
             // Clear consumed action/extras so configuration changes never replay it.
             HyloSystemIntents.clearConsumedSystemAction(candidate)
-        }
-    }
-
-    private fun consumeSystemAction(eventId: Long) {
-        val current = _pendingSystemAction.value
-        if (current != null && current.eventId == eventId) {
-            _pendingSystemAction.value = null
         }
     }
 
@@ -124,10 +102,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HyloAppRoot(
     studioDeckViewModel: StudioDeckViewModel = hiltViewModel(),
-    pendingSystemAction: PendingSystemActionEvent? = null,
-    onConsumeSystemAction: (Long) -> Unit = {},
 ) {
     val deckState by studioDeckViewModel.uiState.collectAsStateWithLifecycle()
+    val pendingSystemAction by studioDeckViewModel.pendingSystemAction.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     val darkTheme = deckState.resolveDarkTheme(systemDark)
 
@@ -216,30 +193,42 @@ fun HyloAppRoot(
                 val routinesViewModel: RoutinesViewModel = hiltViewModel()
                 val hostControlViewModel: HostControlViewModel = hiltViewModel()
 
-                LaunchedEffect(pendingSystemAction?.eventId) {
+                LaunchedEffect(
+                    pendingSystemAction?.eventId,
+                    deckState.primaryMachine?.machineId,
+                    deckState.connectionStatus,
+                ) {
                     val event = pendingSystemAction ?: return@LaunchedEffect
                     when (val action = event.action) {
                         is HyloSystemAction.SelectDestination -> {
                             studioDeckViewModel.selectDestination(action.destination)
+                            studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
 
                         is HyloSystemAction.OpenSession -> {
                             val machineId = action.machineId.ifBlank {
                                 deckState.primaryMachine?.machineId.orEmpty()
                             }
-                            if (machineId.isNotBlank()) {
-                                studioDeckViewModel.selectDestination(TopLevelDestination.CHATS)
-                                chatThreadViewModel.openExistingSession(
-                                    machineId = machineId,
-                                    profileName = action.profileName.ifBlank { deckState.activeProfileName },
-                                    sessionId = action.sessionId,
-                                    fallbackTitle = action.title,
-                                    fallbackModel = action.model,
-                                )
+                            if (machineId.isBlank()) {
+                                return@LaunchedEffect
                             }
+                            studioDeckViewModel.selectDestination(TopLevelDestination.CHATS)
+                            chatThreadViewModel.openExistingSession(
+                                machineId = machineId,
+                                profileName = action.profileName.ifBlank { deckState.activeProfileName },
+                                sessionId = action.sessionId,
+                                fallbackTitle = action.title,
+                                fallbackModel = action.model,
+                            )
+                            studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
 
                         is HyloSystemAction.StartNewChat -> {
+                            if (deckState.primaryMachine == null ||
+                                deckState.connectionStatus !is ConnectionStatus.Connected
+                            ) {
+                                return@LaunchedEffect
+                            }
                             studioDeckViewModel.selectDestination(TopLevelDestination.CHATS)
                             chatsHubViewModel.createNewChat(profileOverride = action.profileOverride) { machineId, profileName, snapshot ->
                                 chatThreadViewModel.openCreatedSession(
@@ -254,9 +243,9 @@ fun HyloAppRoot(
                                     chatThreadViewModel.attachPhotos(action.sharedImageUris)
                                 }
                             }
+                            studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
                     }
-                    onConsumeSystemAction(event.eventId)
                 }
 
                 StudioDeckShell(
@@ -282,6 +271,7 @@ fun HyloAppRoot(
                     agentsStudioViewModel = agentsStudioViewModel,
                     routinesViewModel = routinesViewModel,
                     hostControlViewModel = hostControlViewModel,
+                    onRemoveMachine = studioDeckViewModel::removeMachine,
                 )
             }
         }

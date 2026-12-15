@@ -6,7 +6,9 @@
 package us.snakepit.hylo.core.designsystem.component
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -207,7 +209,9 @@ fun AgentPolygonAvatar(
 
     val minTouchExtent = maxOf(HyloMotion.MinimumTouchTarget, visualSize)
     val interactiveModifier = if (onClick != null) {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
+        Modifier
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
     } else {
         Modifier
     }
@@ -623,11 +627,21 @@ fun HyloSplitSendButton(
     dropdownContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val (activeContainer, activeContent) = when (mode) {
+    val (targetContainer, targetContent) = when (mode) {
         HyloSplitSendMode.SEND -> colorScheme.primary to colorScheme.onPrimary
         HyloSplitSendMode.STEER -> colorScheme.primaryContainer to colorScheme.onPrimaryContainer
         HyloSplitSendMode.STOP -> colorScheme.errorContainer to colorScheme.onErrorContainer
     }
+    val activeContainer by animateColorAsState(
+        targetValue = targetContainer,
+        animationSpec = HyloMotion.effectsDefault(),
+        label = "hylo_split_send_container",
+    )
+    val activeContent by animateColorAsState(
+        targetValue = targetContent,
+        animationSpec = HyloMotion.effectsDefault(),
+        label = "hylo_split_send_content",
+    )
     val buttonColors = ButtonDefaults.buttonColors(
         containerColor = activeContainer,
         contentColor = activeContent,
@@ -750,11 +764,16 @@ fun HyloQuotaRing(
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
     contentDescription: String = "$caption: $valueLabel",
 ) {
-    val clamped = progress.coerceIn(0f, 1f)
+    val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
     val animatedProgress by animateFloatAsState(
         targetValue = clamped,
         animationSpec = HyloMotion.spatialDefault(),
         label = "hylo_quota_ring_sweep",
+    )
+    val animatedActiveColor by animateColorAsState(
+        targetValue = activeColor,
+        animationSpec = HyloMotion.effectsDefault(),
+        label = "hylo_quota_ring_color",
     )
 
     Column(
@@ -787,7 +806,7 @@ fun HyloQuotaRing(
                 )
                 if (animatedProgress > 0.005f) {
                     drawArc(
-                        color = activeColor,
+                        color = animatedActiveColor,
                         startAngle = -90f,
                         sweepAngle = 360f * animatedProgress,
                         useCenter = false,

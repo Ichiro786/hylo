@@ -53,10 +53,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -348,14 +350,12 @@ private fun AgentsProfilesPane(
             val seedColor = Color(profile.seedColorArgb)
 
             SegmentedListItem(
+                selected = isActive,
                 onClick = { onSelectActive(profile.profileName) },
                 shapes = ListItemDefaults.segmentedShapes(index = index, count = uiState.profiles.size),
                 colors = ListItemDefaults.segmentedColors(
-                    containerColor = if (isActive) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -414,8 +414,8 @@ private fun AgentsProfilesPane(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = cardButtonContentColor,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Text("SOUL", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
@@ -426,8 +426,8 @@ private fun AgentsProfilesPane(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = cardButtonContentColor,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Text("Style", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
@@ -438,9 +438,9 @@ private fun AgentsProfilesPane(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = cardButtonContentColor,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                                     .testTag(
                                         if (isActive) AgentsStudioTestTags.AGENT_RENAME_BUTTON else "rename_${profile.profileName}",
                                     ),
@@ -454,8 +454,8 @@ private fun AgentsProfilesPane(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = cardButtonContentColor,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
                                 Text("Bot Chat", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
@@ -470,9 +470,9 @@ private fun AgentsProfilesPane(
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.error,
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
+                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                                         .testTag("delete_${profile.profileName}"),
                                 ) {
                                     Text("Delete", style = MaterialTheme.typography.labelMediumEmphasized)
@@ -771,7 +771,10 @@ private fun SoulEditorSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
@@ -858,7 +861,10 @@ private fun AgentIdentityPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(
@@ -876,14 +882,16 @@ private fun AgentIdentityPickerSheet(
                 textAlign = TextAlign.Center,
             )
 
+            val previewBg = Color(selectedSeed)
+            val previewFg = if (previewBg.luminance() > 0.35f) Color.Black else Color.White
             AgentPolygonAvatar(
                 shapeId = selectedShape,
                 contentDescription = "Preview badge",
                 monogram = profile.displayName.take(1).uppercase(),
                 active = true,
                 visualSize = 76.dp,
-                containerColor = Color(selectedSeed),
-                contentColor = Color.White,
+                containerColor = previewBg,
+                contentColor = previewFg,
             )
 
             Text(
@@ -910,12 +918,14 @@ private fun AgentIdentityPickerSheet(
                     val argb = seedColor.toArgb()
                     val isSelected = selectedSeed == argb
                     val seedLabel = seedNames.getOrElse(idx) { "Seed ${idx + 1}" }
+                    val checkTint = if (seedColor.luminance() > 0.35f) Color.Black else Color.White
                     Box(
                         modifier = Modifier
                             .defaultMinSize(
                                 minWidth = HyloMotion.MinimumTouchTarget,
                                 minHeight = HyloMotion.MinimumTouchTarget,
                             )
+                            .clip(CircleShape)
                             .clickable(role = Role.Button) { selectedSeed = argb }
                             .semantics { contentDescription = seedLabel }
                             .testTag("${AgentsStudioTestTags.AGENT_SEED_OPTION_PREFIX}$idx"),
@@ -936,7 +946,7 @@ private fun AgentIdentityPickerSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = checkTint,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -958,6 +968,7 @@ private fun AgentIdentityPickerSheet(
             ) {
                 AgentShapeId.entries.forEach { shape ->
                     val isSelected = selectedShape == shape
+                    val selectedFg = if (Color(selectedSeed).luminance() > 0.35f) Color.Black else Color.White
                     AgentPolygonAvatar(
                         shapeId = shape,
                         contentDescription = shape.name,
@@ -969,7 +980,7 @@ private fun AgentIdentityPickerSheet(
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHigh
                         },
-                        contentColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                        contentColor = if (isSelected) selectedFg else MaterialTheme.colorScheme.onSurface,
                         onClick = { selectedShape = shape },
                         modifier = Modifier.testTag("${AgentsStudioTestTags.AGENT_SHAPE_OPTION_PREFIX}${shape.name}"),
                     )
@@ -1011,7 +1022,10 @@ private fun CreateAgentDialog(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         shape = HyloShapeTokens.ExtraLarge,
     ) {
         Column(

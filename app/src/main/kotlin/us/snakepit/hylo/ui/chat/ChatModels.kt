@@ -10,10 +10,17 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.protocol.CanonicalAttachment
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
+import us.snakepit.hylo.core.protocol.ModelCapabilities
 import us.snakepit.hylo.core.protocol.ModelOptionProvider
+import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
+import us.snakepit.hylo.core.protocol.RollbackListResult
+import us.snakepit.hylo.core.protocol.SessionContextBreakdownResult
+import us.snakepit.hylo.core.protocol.SessionExportResult
+import us.snakepit.hylo.core.protocol.SlashCompletionItem
 
 object ChatTestTags {
     const val CHATS_ROSTER_PANE = "chats_roster_pane"
+    const val CHATS_STATUS_BANNER = "chats_status_banner"
     const val CHATS_SEARCH_INPUT = "chats_search_input"
     const val CHATS_SEARCH_CLEAR = "chats_search_clear"
     const val CHATS_FILTER_CRON = "chats_filter_cron"
@@ -39,6 +46,16 @@ object ChatTestTags {
     const val CHAT_MODEL_PICKER_SHEET = "chat_model_picker_sheet"
     const val CHAT_MODEL_PICKER_SEARCH = "chat_model_picker_search"
     const val CHAT_MODEL_OPTION_PREFIX = "chat_model_option_"
+    const val CHAT_REASONING_SECTION = "chat_reasoning_section"
+    const val CHAT_REASONING_CHIP_PREFIX = "chat_reasoning_chip_"
+    const val CHAT_CONTEXT_BREAKDOWN_SHEET = "chat_context_breakdown_sheet"
+    const val CHAT_COMPACT_BUTTON = "chat_compact_button"
+    const val CHAT_CHECKPOINTS_SHEET = "chat_checkpoints_sheet"
+    const val CHAT_SLASH_AUTOCOMPLETE_LIST = "chat_slash_autocomplete_list"
+    const val CHAT_JUMP_TO_BOTTOM_BUTTON = "chat_jump_to_bottom_button"
+    const val CHAT_COPY_MESSAGE_PREFIX = "chat_copy_message_"
+    const val CHAT_REWIND_MESSAGE_PREFIX = "chat_rewind_message_"
+    const val CHAT_REGENERATE_BUTTON = "chat_regenerate_button"
     const val CHAT_USAGE_CHIP = "chat_usage_chip"
     const val CHAT_AGENT_OVERFLOW_AVATAR = "chat_agent_overflow_avatar"
 
@@ -296,11 +313,24 @@ data class ChatThreadUiState(
     val activeSecretRequest: PendingServerRequest? = null,
     val statusCaption: String? = null,
     val statusNotice: String? = null,
+    val statusNoticeIsError: Boolean = true,
     val modelProviders: List<ModelOptionProvider> = emptyList(),
     val activeProviderSlug: String = "",
+    val reasoningEffort: String = "",
+    val reasoningEffortWire: String = "",
     val isLoadingModels: Boolean = false,
     val isSwitchingModel: Boolean = false,
+    val isSwitchingReasoning: Boolean = false,
     val pendingExpensiveModelConfirmation: PendingModelSwitchConfirmation? = null,
+    val slashSuggestions: List<SlashCompletionItem> = emptyList(),
+    val slashReplaceFrom: Int? = null,
+    val contextBreakdown: SessionContextBreakdownResult? = null,
+    val isLoadingContextBreakdown: Boolean = false,
+    val isCompactingContext: Boolean = false,
+    val rollbackState: RollbackListResult? = null,
+    val isLoadingCheckpoints: Boolean = false,
+    val isRestoringCheckpoint: Boolean = false,
+    val exportedMarkdownEvent: SessionExportResult? = null,
 ) {
     val hasActiveSession: Boolean
         get() = !activeSessionId.isNullOrBlank()
@@ -316,6 +346,41 @@ data class ChatThreadUiState(
 
     val modelShortLabel: String
         get() = modelLabel.substringAfterLast('/').ifBlank { "default" }
+
+    val currentModelCapabilities: ModelCapabilities?
+        get() {
+            val normalizedModel = modelLabel.trim()
+            if (normalizedModel.isEmpty()) return null
+            val preferredProvider = modelProviders.firstOrNull {
+                activeProviderSlug.isNotBlank() && it.slug.equals(activeProviderSlug, ignoreCase = true)
+            }
+            val orderedProviders = if (preferredProvider != null) {
+                listOf(preferredProvider) + modelProviders.filterNot { it === preferredProvider }
+            } else {
+                modelProviders
+            }
+            val bareModel = normalizedModel.substringAfterLast('/')
+            for (provider in orderedProviders) {
+                provider.capabilities[normalizedModel]?.let { return it }
+                provider.capabilities[bareModel]?.let { return it }
+                provider.capabilities.entries.firstOrNull { (key, _) ->
+                    key.equals(normalizedModel, ignoreCase = true) ||
+                        key.equals(bareModel, ignoreCase = true) ||
+                        key.substringAfterLast('/').equals(bareModel, ignoreCase = true)
+                }?.let { return it.value }
+            }
+            return null
+        }
+
+    val availableReasoningEfforts: List<String>?
+        get() = ReasoningEffortLadder.availableLevelsFor(currentModelCapabilities)
+
+    val reasoningBadgeLabel: String?
+        get() {
+            val norm = ReasoningEffortLadder.normalizeForDisplay(reasoningEffort)
+            if (norm.isEmpty()) return null
+            return ReasoningEffortLadder.badgeLabel(norm, reasoningEffortWire)
+        }
 }
 
 @Immutable
