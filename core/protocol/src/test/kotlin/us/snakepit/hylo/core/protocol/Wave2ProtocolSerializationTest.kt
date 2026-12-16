@@ -731,4 +731,144 @@ class Wave2ProtocolSerializationTest {
         )
         assertEquals("chat.md", exported.filename)
     }
+
+    @Test
+    fun canonicalApprovalAndClarifyEvents_decodeAndProjectToSharedPayloadsAndRespondParams() {
+        val approvalFrame = parseIncomingRpcFrame(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "event",
+              "params": {
+                "type": "approval.request",
+                "session_id": "sess-9",
+                "seq": 21,
+                "execution_generation": 4,
+                "payload": {
+                  "kind": "approval",
+                  "prompt_id": "ap-canonical-1",
+                  "execution_generation": 4,
+                  "command": "rm -rf /tmp/demo",
+                  "description": "Recursive deletion",
+                  "choices": ["once", "deny", "session", "always"],
+                  "timeout_s": 300
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as IncomingRpcFrame.EventNotification
+
+        assertTrue(approvalFrame.event is GatewayEvent.ApprovalRequest)
+        val approvalPrompt = (approvalFrame.event as GatewayEvent.ApprovalRequest).payload
+        assertEquals("ap-canonical-1", approvalPrompt.resolvedPromptId())
+        assertEquals(4L, approvalPrompt.executionGeneration)
+        val projectedApproval = approvalPrompt.toServerRequestPayload(sessionId = "sess-9")
+        assertTrue(projectedApproval is ServerRequestPayload.Approval)
+        val approvalParams = (projectedApproval as ServerRequestPayload.Approval).params
+        assertEquals("sess-9", approvalParams.sessionId)
+        assertEquals("ap-canonical-1", approvalParams.requestId)
+        assertEquals(ApprovalKind.COMMAND, approvalParams.kind)
+        assertEquals("rm -rf /tmp/demo", approvalParams.command)
+        assertEquals("Recursive deletion", approvalParams.description)
+        assertEquals(
+            listOf(ApprovalChoice.ONCE, ApprovalChoice.SESSION, ApprovalChoice.ALWAYS, ApprovalChoice.DENY),
+            approvalParams.choices,
+        )
+        assertEquals(true, approvalParams.allowSession)
+        assertEquals(true, approvalParams.allowPermanent)
+
+        // Restricted choices + edit approval payload
+        val editPrompt = HyloJson.decodeFromString<CanonicalPendingPrompt>(
+            """{"kind":"approval","prompt_id":"ap-edit-2","execution_generation":5,"command":"","description":"Apply file patch","choices":["once","deny"],"edit":{"tool_name":"write_file","path":"/tmp/hello.kt"}}""",
+        )
+        val projectedEdit = editPrompt.toServerRequestPayload(sessionId = "sess-9") as ServerRequestPayload.Approval
+        assertEquals("write_file: /tmp/hello.kt", projectedEdit.params.command)
+        assertEquals("write_file", projectedEdit.params.toolName)
+        assertEquals(listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY), projectedEdit.params.choices)
+        assertEquals(false, projectedEdit.params.allowSession)
+        assertEquals(false, projectedEdit.params.allowPermanent)
+
+        // Clarify event projection
+        val clarifyFrame = parseIncomingRpcFrame(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "event",
+              "params": {
+                "type": "clarify.request",
+                "session_id": "sess-9",
+                "seq": 22,
+                "execution_generation": 4,
+                "payload": {
+                  "kind": "clarify",
+                  "prompt_id": "cl-1",
+                  "execution_generation": 4,
+                  "question": "Which target?",
+                  "choices": ["Android", "Desktop"],
+                  "multi_select": false
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as IncomingRpcFrame.EventNotification
+        assertTrue(clarifyFrame.event is GatewayEvent.ClarifyRequest)
+        val projectedClarify = (clarifyFrame.event as GatewayEvent.ClarifyRequest)
+            .payload
+            .toServerRequestPayload(sessionId = "sess-9") as ServerRequestPayload.Clarify
+        assertEquals(1, projectedClarify.params.questions.size)
+        assertEquals("cl-1", projectedClarify.params.questions.single().qid)
+        assertEquals("Which target?", projectedClarify.params.questions.single().question)
+        assertEquals(listOf("Android", "Desktop"), projectedClarify.params.questions.single().choices)
+
+        // Settled events
+        val settledApproval = decodeGatewayEvent(
+            GatewayEvent.EVENT_APPROVAL_SETTLED,
+            buildJsonObject {
+                put("prompt_id", "ap-canonical-1")
+                put("execution_generation", 4)
+            },
+        )
+        assertTrue(settledApproval is GatewayEvent.ApprovalSettled)
+        assertEquals("ap-canonical-1", (settledApproval as GatewayEvent.ApprovalSettled).payload.promptId)
+
+        val settledClarify = decodeGatewayEvent(
+            GatewayEvent.EVENT_CLARIFY_SETTLED,
+            buildJsonObject {
+                put("prompt_id", "cl-1")
+                put("execution_generation", 4)
+            },
+        )
+        assertTrue(settledClarify is GatewayEvent.ClarifySettled)
+        assertEquals("cl-1", (settledClarify as GatewayEvent.ClarifySettled).payload.promptId)
+
+        // Canonical respond params exact wire key set (omits null profile via explicitNulls=false)
+        val respondApprovalJson = HyloJson.encodeToJsonElement(
+            CanonicalApprovalRespondParams.serializer(),
+            CanonicalApprovalRespondParams(
+                sessionId = "sess-9",
+                executionGeneration = 4L,
+                promptId = "ap-canonical-1",
+                choice = "once",
+            ),
+        ).jsonObject
+        assertEquals(
+            setOf("session_id", "execution_generation", "prompt_id", "choice"),
+            respondApprovalJson.keys,
+        )
+
+        val respondClarifyJson = HyloJson.encodeToJsonElement(
+            CanonicalClarifyRespondParams.serializer(),
+            CanonicalClarifyRespondParams(
+                sessionId = "sess-9",
+                executionGeneration = 4L,
+                promptId = "cl-1",
+                answer = "Android",
+                profile = "research",
+            ),
+        ).jsonObject
+        assertEquals(
+            setOf("session_id", "execution_generation", "prompt_id", "answer", "profile"),
+            respondClarifyJson.keys,
+        )
+    }
 }

@@ -293,6 +293,12 @@ data class RequestCancelPayload(
 )
 
 @Serializable
+data class CanonicalPromptSettledPayload(
+    @SerialName("prompt_id") val promptId: String = "",
+    @SerialName("execution_generation") val executionGeneration: Long? = null,
+)
+
+@Serializable
 data class ProfileSessionsChangePayload(
     val profile: String = "",
     val seq: Long = 0L,
@@ -495,6 +501,30 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_REQUEST_CANCEL
     }
 
+    data class ApprovalRequest(
+        val payload: CanonicalPendingPrompt,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_APPROVAL_REQUEST
+    }
+
+    data class ApprovalSettled(
+        val payload: CanonicalPromptSettledPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_APPROVAL_SETTLED
+    }
+
+    data class ClarifyRequest(
+        val payload: CanonicalPendingPrompt,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_CLARIFY_REQUEST
+    }
+
+    data class ClarifySettled(
+        val payload: CanonicalPromptSettledPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_CLARIFY_SETTLED
+    }
+
     data class SessionsChanged(
         val payload: SessionsChangedPayload,
     ) : GatewayEvent {
@@ -584,6 +614,10 @@ sealed interface GatewayEvent {
         const val EVENT_STATUS_UPDATE: String = "status.update"
         const val EVENT_PLUGIN_CARD: String = "plugin.card"
         const val EVENT_REQUEST_CANCEL: String = "request.cancel"
+        const val EVENT_APPROVAL_REQUEST: String = "approval.request"
+        const val EVENT_APPROVAL_SETTLED: String = "approval.settled"
+        const val EVENT_CLARIFY_REQUEST: String = "clarify.request"
+        const val EVENT_CLARIFY_SETTLED: String = "clarify.settled"
         const val EVENT_SESSIONS_CHANGED: String = "sessions.changed"
         const val EVENT_GROUPS_CHANGED: String = "groups.changed"
         const val EVENT_CRON_CHANGED: String = "cron.changed"
@@ -661,6 +695,18 @@ fun decodeGatewayEvent(
         )
         GatewayEvent.EVENT_REQUEST_CANCEL -> GatewayEvent.RequestCancel(
             payload = json.decodeFromJsonElement(RequestCancelPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_APPROVAL_REQUEST -> GatewayEvent.ApprovalRequest(
+            payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_APPROVAL_SETTLED -> GatewayEvent.ApprovalSettled(
+            payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_CLARIFY_REQUEST -> GatewayEvent.ClarifyRequest(
+            payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_CLARIFY_SETTLED -> GatewayEvent.ClarifySettled(
+            payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), payloadElement),
         )
         GatewayEvent.EVENT_SESSIONS_CHANGED -> GatewayEvent.SessionsChanged(
             payload = json.decodeFromJsonElement(SessionsChangedPayload.serializer(), payloadElement),

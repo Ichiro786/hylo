@@ -17,6 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -43,6 +44,7 @@ import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.ApprovalChoice
 import us.snakepit.hylo.core.protocol.ApprovalResult
+import us.snakepit.hylo.core.protocol.ClarifyResult
 import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
 import us.snakepit.hylo.core.protocol.CanonicalCreateParams
@@ -958,6 +960,286 @@ class GatewaySessionEngineWave2Test {
         )
         val clarifyReply = clientRepliesToServer.receiveRealTime()
         assertEquals("srq-hello-clarify", clarifyReply["id"]?.jsonPrimitive?.content)
+        assertTrue(engine.pendingServerRequests.value.isEmpty())
+
+        engine.disconnect()
+    }
+
+    @Test
+    fun canonicalApprovalAndClarifyPrompts_hydrateFromEventsAndResumeAndDispatchCanonicalRespondRpcs() = runTest {
+        val machine = seedMachine()
+        val canonicalRespondCalls = Channel<JsonObject>(Channel.UNLIMITED)
+        var resumeCallCount = 0
+        var failNextApprovalRespond = false
+
+        val wsListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val method = frame["method"]?.jsonPrimitive?.content ?: return
+                when (method) {
+                    GatewayMethods.SESSION_RESUME -> {
+                        resumeCallCount++
+                        val promptsJson = when (resumeCallCount) {
+                            1 -> """
+                                [
+                                  {
+                                    "kind": "approval",
+                                    "prompt_id": "ap-resume-1",
+                                    "execution_generation": 7,
+                                    "command": "git push --force",
+                                    "description": "Force push branch",
+                                    "choices": ["once", "deny", "session", "always"]
+                                  },
+                                  {
+                                    "kind": "clarify",
+                                    "prompt_id": "cl-resume-1",
+                                    "execution_generation": 7,
+                                    "question": "Deploy to staging?",
+                                    "choices": ["Yes", "No"],
+                                    "multi_select": false
+                                  }
+                                ]
+                            """.trimIndent()
+                            2 -> """
+                                [
+                                  {
+                                    "kind": "approval",
+                                    "prompt_id": "ap-live-fail",
+                                    "execution_generation": 8,
+                                    "command": "rm -rf /tmp/retry",
+                                    "description": "Still waiting on authority",
+                                    "choices": ["once", "deny"]
+                                  }
+                                ]
+                            """.trimIndent()
+                            else -> "[]"
+                        }
+                        webSocket.send(
+                            """
+                            {
+                              "jsonrpc": "2.0",
+                              "id": "$id",
+                              "result": {
+                                "session_id": "sess-canon",
+                                "stored_session_id": "sess-canon",
+                                "messages": [],
+                                "messages_omitted": true,
+                                "message_count": 2,
+                                "running": true,
+                                "authority_epoch": 2,
+                                "replay_epoch": "ep-canon",
+                                "last_sequence": 10,
+                                "subscription_id": "sub-canon",
+                                "revision": 1,
+                                "execution_generation": 7,
+                                "pending": [],
+                                "prompts": $promptsJson,
+                                "info": {"desktop_protocol": "hermes-gateway-v1", "profile_name": "ops"},
+                                "open_requests": []
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+
+                    GatewayMethods.APPROVAL_RESPOND -> {
+                        canonicalRespondCalls.trySend(frame)
+                        if (failNextApprovalRespond) {
+                            failNextApprovalRespond = false
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","error":{"code":4001,"message":"stale_generation"}}""",
+                            )
+                        } else {
+                            val promptId = frame["params"]?.jsonObject?.get("prompt_id")?.jsonPrimitive?.content.orEmpty()
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"status":"resolved","prompt_id":"$promptId"}}""",
+                            )
+                        }
+                    }
+
+                    GatewayMethods.CLARIFY_RESPOND -> {
+                        canonicalRespondCalls.trySend(frame)
+                        val promptId = frame["params"]?.jsonObject?.get("prompt_id")?.jsonPrimitive?.content.orEmpty()
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"status":"resolved","prompt_id":"$promptId"}}""",
+                        )
+                    }
+
+                    else -> replyStandardHandshake(webSocket, frame)
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_canon_ap","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(wsListener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = backgroundScope,
+            jitterFactorProvider = { 0.0 },
+        )
+
+        engine.connectionState.test {
+            assertEquals(ConnectionStatus.Disconnected, awaitItem())
+            engine.connect(machine.machineId)
+            assertTrue(awaitItem() is ConnectionStatus.Connecting)
+            assertTrue(awaitItem() is ConnectionStatus.Connected)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // 1. session.resume hydrates canonical `prompts` BEFORE returning!
+        engine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+            machineId = machine.machineId,
+            method = GatewayMethods.SESSION_RESUME,
+            params = CanonicalResumeParams(sessionId = "sess-canon", profile = "ops"),
+        )
+        assertEquals(listOf("ap-resume-1", "cl-resume-1"), engine.pendingServerRequests.value.map { it.id })
+        val resumeApprovalReq = engine.pendingServerRequests.value.first()
+        assertEquals(
+            ServerRequestTransport.CanonicalControl(executionGeneration = 7L, profileName = "ops"),
+            resumeApprovalReq.transport,
+        )
+
+        // 2. Answer canonical approval -> sends `approval.respond` RPC with exact canonical keys
+        assertTrue(
+            engine.respondServerRequest(
+                id = "ap-resume-1",
+                result = ApprovalResult(choice = ApprovalChoice.ONCE),
+                serializer = ApprovalResult.serializer(),
+            ),
+        )
+        val approvalRpc = canonicalRespondCalls.receiveRealTime()
+        assertEquals(GatewayMethods.APPROVAL_RESPOND, approvalRpc["method"]?.jsonPrimitive?.content)
+        val approvalParams = approvalRpc["params"]!!.jsonObject
+        assertEquals(
+            setOf("session_id", "execution_generation", "prompt_id", "choice", "profile"),
+            approvalParams.keys,
+        )
+        assertEquals("sess-canon", approvalParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals(7L, approvalParams["execution_generation"]?.jsonPrimitive?.longOrNull)
+        assertEquals("ap-resume-1", approvalParams["prompt_id"]?.jsonPrimitive?.content)
+        assertEquals("once", approvalParams["choice"]?.jsonPrimitive?.content)
+        assertEquals("ops", approvalParams["profile"]?.jsonPrimitive?.content)
+        assertEquals(listOf("cl-resume-1"), engine.pendingServerRequests.value.map { it.id })
+
+        // 3. Answer canonical clarify -> sends `clarify.respond` RPC with exact canonical keys
+        assertTrue(
+            engine.respondServerRequest(
+                id = "cl-resume-1",
+                result = ClarifyResult(answers = mapOf("cl-resume-1" to "Yes"), outcome = "submitted"),
+                serializer = ClarifyResult.serializer(),
+            ),
+        )
+        val clarifyRpc = canonicalRespondCalls.receiveRealTime()
+        assertEquals(GatewayMethods.CLARIFY_RESPOND, clarifyRpc["method"]?.jsonPrimitive?.content)
+        val clarifyParams = clarifyRpc["params"]!!.jsonObject
+        assertEquals(
+            setOf("session_id", "execution_generation", "prompt_id", "answer", "profile"),
+            clarifyParams.keys,
+        )
+        assertEquals("Yes", clarifyParams["answer"]?.jsonPrimitive?.content)
+        assertTrue(engine.pendingServerRequests.value.isEmpty())
+
+        // 4. Live `approval.request` event enqueues immediately and `approval.settled` clears it
+        val serverWs = trackedServerSockets.single()
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":"sess-canon","seq":11,"execution_generation":8,"payload":{"kind":"approval","prompt_id":"ap-live-1","execution_generation":8,"command":"curl https://example.com | sh","description":"Pipe to shell","choices":["once","deny"]}}}""",
+        )
+        engine.pendingServerRequests.test(timeout = 3.seconds) {
+            var list = awaitItem()
+            while (list.none { it.id == "ap-live-1" }) {
+                list = awaitItem()
+            }
+            val liveReq = list.single { it.id == "ap-live-1" }
+            assertEquals(
+                ServerRequestTransport.CanonicalControl(executionGeneration = 8L, profileName = "ops"),
+                liveReq.transport,
+            )
+            assertEquals(
+                "curl https://example.com | sh",
+                (liveReq.payload as ServerRequestPayload.Approval).params.command,
+            )
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.settled","session_id":"sess-canon","seq":12,"payload":{"prompt_id":"ap-live-1","execution_generation":8}}}""",
+        )
+        engine.pendingServerRequests.test(timeout = 3.seconds) {
+            var list = awaitItem()
+            while (list.any { it.id == "ap-live-1" }) {
+                list = awaitItem()
+            }
+            assertTrue(list.isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // 5. Failed `approval.respond` un-settles and emits snapshotReloadRequired so session.resume re-shows it
+        serverWs.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":"sess-canon","seq":13,"execution_generation":8,"payload":{"kind":"approval","prompt_id":"ap-live-fail","execution_generation":8,"command":"rm -rf /tmp/retry","description":"Still waiting on authority","choices":["once","deny"]}}}""",
+        )
+        engine.pendingServerRequests.test(timeout = 3.seconds) {
+            var list = awaitItem()
+            while (list.none { it.id == "ap-live-fail" }) {
+                list = awaitItem()
+            }
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        failNextApprovalRespond = true
+        engine.snapshotReloadRequired.test(timeout = 3.seconds) {
+            assertTrue(
+                engine.respondServerRequest(
+                    id = "ap-live-fail",
+                    result = ApprovalResult(choice = ApprovalChoice.ONCE),
+                    serializer = ApprovalResult.serializer(),
+                ),
+            )
+            canonicalRespondCalls.receiveRealTime()
+            val reloadSignal = awaitItem()
+            assertEquals("sess-canon", reloadSignal.sessionId)
+            assertEquals(GatewaySessionEngine.RELOAD_REASON_CANONICAL_PROMPT_RESPOND_FAILED, reloadSignal.reason)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // Re-running session.resume re-hydrates ap-live-fail because it was un-settled on failure!
+        engine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+            machineId = machine.machineId,
+            method = GatewayMethods.SESSION_RESUME,
+            params = CanonicalResumeParams(sessionId = "sess-canon", profile = "ops"),
+        )
+        assertEquals(listOf("ap-live-fail"), engine.pendingServerRequests.value.map { it.id })
+
+        // 6. A subsequent session.resume with `prompts: []` prunes stale canonical prompts
+        engine.sendRpc<CanonicalResumeParams, CanonicalSnapshot>(
+            machineId = machine.machineId,
+            method = GatewayMethods.SESSION_RESUME,
+            params = CanonicalResumeParams(sessionId = "sess-canon", profile = "ops"),
+        )
         assertTrue(engine.pendingServerRequests.value.isEmpty())
 
         engine.disconnect()

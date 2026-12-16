@@ -230,6 +230,7 @@ fun ApprovalCard(
             .testTag(ChatTestTags.SERVER_REQ_APPROVAL_CARD),
         shape = HyloShapeTokens.LargeIncreased,
         color = colorScheme.surfaceContainerHigh,
+        contentColor = colorScheme.onSurface,
         border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
@@ -596,6 +597,7 @@ fun ClarifyCard(
             .testTag(ChatTestTags.SERVER_REQ_CLARIFY_CARD),
         shape = HyloShapeTokens.LargeIncreased,
         color = colorScheme.surfaceContainerHigh,
+        contentColor = colorScheme.onSurface,
         border = BorderStroke(1.dp, colorScheme.outlineVariant),
     ) {
         Column(

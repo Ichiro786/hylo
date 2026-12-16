@@ -40,9 +40,15 @@ import okhttp3.WebSocketListener
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.protocol.ApprovalChoice
+import us.snakepit.hylo.core.protocol.ApprovalResult
+import us.snakepit.hylo.core.protocol.CanonicalApprovalRespondParams
+import us.snakepit.hylo.core.protocol.CanonicalClarifyRespondParams
 import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
 import us.snakepit.hylo.core.protocol.CanonicalEventsParams
 import us.snakepit.hylo.core.protocol.CanonicalEventsResult
+import us.snakepit.hylo.core.protocol.CanonicalPendingPrompt
+import us.snakepit.hylo.core.protocol.ClarifyResult
 import us.snakepit.hylo.core.protocol.ClientCapabilitiesParams
 import us.snakepit.hylo.core.protocol.ClientCapabilitiesResult
 import us.snakepit.hylo.core.protocol.ClientHelloParams
@@ -61,6 +67,7 @@ import us.snakepit.hylo.core.protocol.ProfilesListParams
 import us.snakepit.hylo.core.protocol.ProfilesListResult
 import us.snakepit.hylo.core.protocol.RuntimeDescribeResult
 import us.snakepit.hylo.core.protocol.ServerRequestFrame
+import us.snakepit.hylo.core.protocol.ServerRequestMethods
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionResumedResult
 import us.snakepit.hylo.core.protocol.buildJsonRpcErrorResponse
@@ -100,6 +107,20 @@ data class SessionCatchUpOutcome(
     val transcriptReloadRequired: Boolean,
 )
 
+sealed interface ServerRequestTransport {
+    /** Server-to-client JSON-RPC request frame (`id: "srq-..."`) answered with a JSON-RPC response frame. */
+    data object JsonRpcResponse : ServerRequestTransport
+
+    /**
+     * Canonical shared prompt (`approval.request` / `clarify.request` event or `session.resume.prompts`)
+     * answered via `approval.respond` / `clarify.respond` JSON-RPC request.
+     */
+    data class CanonicalControl(
+        val executionGeneration: Long,
+        val profileName: String? = null,
+    ) : ServerRequestTransport
+}
+
 data class PendingServerRequest(
     val id: String,
     val rawId: JsonPrimitive,
@@ -109,6 +130,7 @@ data class PendingServerRequest(
     val payload: ServerRequestPayload,
     val isReplayed: Boolean = false,
     val receivedAtEpochMs: Long,
+    val transport: ServerRequestTransport = ServerRequestTransport.JsonRpcResponse,
 )
 
 /**
@@ -311,8 +333,9 @@ class GatewaySessionEngine(
     }
 
     /**
-     * Answers an open `server_request` (`approval`, `clarify`, `sudo`, `secret`, `vault.*`) over the active
-     * WebSocket (`W2-D8`) and removes it from [pendingServerRequests]. Returns `false` without dropping the
+     * Answers an open `server_request` (`approval`, `clarify`, `sudo`, `secret`, `vault.*`) or
+     * canonical shared prompt (`approval.request` / `clarify.request`) over the active WebSocket
+     * (`W2-D8`) and removes it from [pendingServerRequests]. Returns `false` without dropping the
      * card if no live socket is currently bound.
      */
     fun respondServerRequest(
@@ -328,6 +351,16 @@ class GatewaySessionEngine(
             return true
         }
 
+        val canonicalTransport = existingEntry?.transport as? ServerRequestTransport.CanonicalControl
+        if (canonicalTransport != null) {
+            return respondCanonicalControlPrompt(
+                activeSession = activeSession,
+                entry = existingEntry,
+                transport = canonicalTransport,
+                resultJson = resultJson,
+            )
+        }
+
         val encoded = buildJsonRpcSuccessResponse(
             id = rawId,
             result = resultJson,
@@ -338,6 +371,101 @@ class GatewaySessionEngine(
         }
         activeSession.socketContext.markServerRequestSettled(id)
         _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
+        return true
+    }
+
+    private fun respondCanonicalControlPrompt(
+        activeSession: ConnectedSocketSession,
+        entry: PendingServerRequest,
+        transport: ServerRequestTransport.CanonicalControl,
+        resultJson: JsonElement,
+    ): Boolean {
+        val resolvedProfile = transport.profileName?.takeIf { it.isNotBlank() }
+            ?: entry.sessionId.takeIf { it.isNotBlank() }
+                ?.let { getSessionWatermark(activeSession.machineId, it)?.profileName }
+                ?.takeIf { it.isNotBlank() }
+        val rpcId = "hylo-${requestIdCounter.incrementAndGet()}"
+        val encodedFrame = when (entry.payload) {
+            is ServerRequestPayload.Approval -> {
+                val approvalResult = runCatching {
+                    json.decodeFromJsonElement(ApprovalResult.serializer(), resultJson)
+                }.getOrNull() ?: return false
+                json.encodeToString(
+                    JsonRpcRequest.serializer(CanonicalApprovalRespondParams.serializer()),
+                    JsonRpcRequest(
+                        id = rpcId,
+                        method = GatewayMethods.APPROVAL_RESPOND,
+                        params = CanonicalApprovalRespondParams(
+                            sessionId = entry.sessionId,
+                            executionGeneration = transport.executionGeneration,
+                            promptId = entry.id,
+                            choice = approvalResult.choice.wireValue,
+                            profile = resolvedProfile,
+                        ),
+                    ),
+                )
+            }
+
+            is ServerRequestPayload.Clarify -> {
+                val clarifyResult = runCatching {
+                    json.decodeFromJsonElement(ClarifyResult.serializer(), resultJson)
+                }.getOrNull() ?: return false
+                val answer = clarifyResult.answers
+                    ?.values
+                    ?.firstOrNull { !it.isNullOrBlank() }
+                    .orEmpty()
+                json.encodeToString(
+                    JsonRpcRequest.serializer(CanonicalClarifyRespondParams.serializer()),
+                    JsonRpcRequest(
+                        id = rpcId,
+                        method = GatewayMethods.CLARIFY_RESPOND,
+                        params = CanonicalClarifyRespondParams(
+                            sessionId = entry.sessionId,
+                            executionGeneration = transport.executionGeneration,
+                            promptId = entry.id,
+                            answer = answer,
+                            profile = resolvedProfile,
+                        ),
+                    ),
+                )
+            }
+
+            else -> return false
+        }
+
+        val responseDeferred = CompletableDeferred<IncomingRpcFrame.Response>()
+        activeSession.socketContext.registerPendingRpc(rpcId, responseDeferred)
+        if (!activeSession.webSocket.send(encodedFrame)) {
+            activeSession.socketContext.removePendingRpc(rpcId)
+            return false
+        }
+
+        activeSession.socketContext.markServerRequestSettled(entry.id)
+        _pendingServerRequests.update { list -> list.filterNot { it.id == entry.id } }
+
+        scope.launch {
+            val response = try {
+                awaitOnIo(rpcTimeoutMs) { responseDeferred.await() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            } finally {
+                activeSession.socketContext.removePendingRpc(rpcId)
+            }
+            val failedWhileOpen = activeSession.socketContext.currentDisconnectOrNull() == null &&
+                (response == null || response.error != null)
+            if (failedWhileOpen) {
+                activeSession.socketContext.unmarkServerRequestSettled(entry.id)
+                if (entry.sessionId.isNotBlank()) {
+                    requestSnapshotReload(
+                        machineId = activeSession.machineId,
+                        sessionId = entry.sessionId,
+                        reason = RELOAD_REASON_CANONICAL_PROMPT_RESPOND_FAILED,
+                    )
+                }
+            }
+        }
         return true
     }
 
@@ -365,6 +493,22 @@ class GatewaySessionEngine(
         if (activeSession.socketContext.isServerRequestSettled(id)) {
             _pendingServerRequests.update { list -> list.filterNot { it.id == id } }
             return true
+        }
+
+        if (existingEntry?.transport is ServerRequestTransport.CanonicalControl) {
+            return when (existingEntry.payload) {
+                is ServerRequestPayload.Approval -> respondServerRequest(
+                    id = id,
+                    result = ApprovalResult(choice = ApprovalChoice.DENY),
+                    serializer = ApprovalResult.serializer(),
+                )
+                is ServerRequestPayload.Clarify -> respondServerRequest(
+                    id = id,
+                    result = ClarifyResult(answers = emptyMap(), outcome = "cancelled"),
+                    serializer = ClarifyResult.serializer(),
+                )
+                else -> false
+            }
         }
 
         val encoded = buildJsonRpcErrorResponse(
@@ -934,7 +1078,11 @@ class GatewaySessionEngine(
     ) {
         val activeOpenIds = resumed.openRequests.map { it.id }.toSet()
         _pendingServerRequests.update { existing ->
-            existing.filter { req -> req.machineId != machineId || req.id in activeOpenIds }
+            existing.filter { req ->
+                req.machineId != machineId ||
+                    req.transport is ServerRequestTransport.CanonicalControl ||
+                    req.id in activeOpenIds
+            }
         }
 
         for (openReq in resumed.openRequests) {
@@ -1124,6 +1272,44 @@ class GatewaySessionEngine(
                     _pendingServerRequests.update { list -> list.filterNot { it.id == cancelledId } }
                 }
             }
+            is GatewayEvent.ApprovalRequest -> {
+                handleCanonicalPendingPrompt(
+                    machineId = machineId,
+                    socketContext = socketContext,
+                    sessionId = sessionId.orEmpty(),
+                    prompt = filteredEvent.payload,
+                    fallbackKind = ServerRequestMethods.APPROVAL,
+                    fallbackExecutionGeneration = envelope.executionGeneration,
+                    profileName = sessionId?.let { getSessionWatermark(machineId, it)?.profileName },
+                    isReplayed = envelope.isReplay,
+                )
+            }
+            is GatewayEvent.ClarifyRequest -> {
+                handleCanonicalPendingPrompt(
+                    machineId = machineId,
+                    socketContext = socketContext,
+                    sessionId = sessionId.orEmpty(),
+                    prompt = filteredEvent.payload,
+                    fallbackKind = ServerRequestMethods.CLARIFY,
+                    fallbackExecutionGeneration = envelope.executionGeneration,
+                    profileName = sessionId?.let { getSessionWatermark(machineId, it)?.profileName },
+                    isReplayed = envelope.isReplay,
+                )
+            }
+            is GatewayEvent.ApprovalSettled -> {
+                val settledId = filteredEvent.payload.promptId
+                if (settledId.isNotBlank()) {
+                    socketContext?.markServerRequestSettled(settledId)
+                    _pendingServerRequests.update { list -> list.filterNot { it.id == settledId } }
+                }
+            }
+            is GatewayEvent.ClarifySettled -> {
+                val settledId = filteredEvent.payload.promptId
+                if (settledId.isNotBlank()) {
+                    socketContext?.markServerRequestSettled(settledId)
+                    _pendingServerRequests.update { list -> list.filterNot { it.id == settledId } }
+                }
+            }
             else -> Unit
         }
 
@@ -1216,6 +1402,44 @@ class GatewaySessionEngine(
         }
     }
 
+    private fun handleCanonicalPendingPrompt(
+        machineId: String,
+        socketContext: ActiveSocketContext?,
+        sessionId: String,
+        prompt: CanonicalPendingPrompt,
+        fallbackKind: String?,
+        fallbackExecutionGeneration: Long?,
+        profileName: String?,
+        isReplayed: Boolean,
+    ) {
+        val promptId = prompt.resolvedPromptId()
+        if (promptId.isBlank() || socketContext?.isServerRequestSettled(promptId) == true) {
+            return
+        }
+        val payload = prompt.toServerRequestPayload(
+            sessionId = sessionId,
+            fallbackKind = fallbackKind,
+        ) ?: return
+        if (payload is ServerRequestPayload.Approval && !payload.params.hasRequiredTarget()) {
+            return
+        }
+        val resolvedGeneration = prompt.executionGeneration ?: fallbackExecutionGeneration ?: 0L
+        val resolvedProfile = profileName?.takeIf { it.isNotBlank() }
+            ?: sessionId.takeIf { it.isNotBlank() }?.let { getSessionWatermark(machineId, it)?.profileName }
+        enqueuePendingServerRequest(
+            machineId = machineId,
+            id = promptId,
+            rawId = JsonPrimitive(promptId),
+            method = payload.method,
+            payload = payload,
+            isReplayed = isReplayed,
+            transport = ServerRequestTransport.CanonicalControl(
+                executionGeneration = resolvedGeneration,
+                profileName = resolvedProfile,
+            ),
+        )
+    }
+
     private fun enqueuePendingServerRequest(
         machineId: String,
         id: String,
@@ -1223,6 +1447,7 @@ class GatewaySessionEngine(
         method: String,
         payload: ServerRequestPayload,
         isReplayed: Boolean,
+        transport: ServerRequestTransport = ServerRequestTransport.JsonRpcResponse,
     ) {
         val candidate = PendingServerRequest(
             id = id,
@@ -1233,6 +1458,7 @@ class GatewaySessionEngine(
             payload = payload,
             isReplayed = isReplayed,
             receivedAtEpochMs = clockEpochMs(),
+            transport = transport,
         )
         _pendingServerRequests.update { current ->
             val existingIndex = current.indexOfFirst { it.id == id }
@@ -1245,6 +1471,61 @@ class GatewaySessionEngine(
             } else {
                 current + candidate
             }
+        }
+    }
+
+    private fun hydrateCanonicalPromptsFromJson(
+        machineId: String,
+        socketContext: ActiveSocketContext,
+        resultElement: JsonElement,
+        fallbackProfileName: String? = null,
+    ) {
+        val resultObj = resultElement as? JsonObject ?: return
+        val promptsArray = resultObj["prompts"] as? JsonArray ?: return
+        val runtimeSessionId = (resultObj["session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val storedSessionId = (resultObj["stored_session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val primarySessionId = runtimeSessionId.ifBlank { storedSessionId }
+        val fallbackGeneration = (resultObj["execution_generation"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val infoProfile = ((resultObj["info"] as? JsonObject)?.get("profile_name") as? JsonPrimitive)?.contentOrNull
+        val resolvedProfile = infoProfile?.takeIf { it.isNotBlank() }
+            ?: fallbackProfileName?.takeIf { it.isNotBlank() }
+            ?: primarySessionId.takeIf { it.isNotBlank() }?.let { getSessionWatermark(machineId, it)?.profileName }
+
+        val decodedPrompts = promptsArray.mapNotNull { entryElement ->
+            runCatching {
+                json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), entryElement)
+            }.getOrNull()
+        }
+        val activePromptIds = decodedPrompts
+            .map { it.resolvedPromptId() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val matchingSessionIds = setOf(runtimeSessionId, storedSessionId)
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        if (matchingSessionIds.isNotEmpty()) {
+            _pendingServerRequests.update { existing ->
+                existing.filter { req ->
+                    val sameSessionCanonical = req.machineId == machineId &&
+                        req.transport is ServerRequestTransport.CanonicalControl &&
+                        req.sessionId in matchingSessionIds
+                    !sameSessionCanonical || req.id in activePromptIds
+                }
+            }
+        }
+
+        for (prompt in decodedPrompts) {
+            handleCanonicalPendingPrompt(
+                machineId = machineId,
+                socketContext = socketContext,
+                sessionId = primarySessionId,
+                prompt = prompt,
+                fallbackKind = null,
+                fallbackExecutionGeneration = fallbackGeneration,
+                profileName = resolvedProfile,
+                isReplayed = true,
+            )
         }
     }
 
@@ -1277,6 +1558,7 @@ class GatewaySessionEngine(
         machineId: String,
         method: String,
         resultElement: JsonElement,
+        fallbackProfileName: String? = null,
     ) {
         if (method != GatewayMethods.SESSION_CREATE && method != GatewayMethods.SESSION_RESUME) {
             return
@@ -1291,8 +1573,10 @@ class GatewaySessionEngine(
         val replayEpoch = (obj["replay_epoch"] as? JsonPrimitive)?.contentOrNull
         val authorityEpoch = (obj["authority_epoch"] as? JsonPrimitive)?.longOrNull
         val profileName = ((obj["info"] as? JsonObject)?.get("profile_name") as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackProfileName?.takeIf { it.isNotBlank() }
 
-        if (lastSeq > 0L || !replayEpoch.isNullOrBlank()) {
+        if (lastSeq > 0L || !replayEpoch.isNullOrBlank() || !profileName.isNullOrBlank()) {
             updateSessionCursor(
                 machineId = machineId,
                 sessionId = primaryId,
@@ -1379,17 +1663,34 @@ class GatewaySessionEngine(
         val resultElement = response.result
             ?: throw IOException("JSON-RPC response for '$method' omitted result.")
 
-        // Re-deliver open_requests and update watermarks BEFORE returning result to caller (W2-D4, W2-D8)
+        val requestProfile = if (method == GatewayMethods.SESSION_CREATE || method == GatewayMethods.SESSION_RESUME) {
+            runCatching {
+                ((json.encodeToJsonElement(paramsSerializer, params) as? JsonObject)?.get("profile") as? JsonPrimitive)
+                    ?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        // Update watermarks and re-deliver open_requests + canonical prompts BEFORE returning result (W2-D4, W2-D8)
+        hydrateSnapshotWatermarkIfPresent(
+            machineId = machineId,
+            method = method,
+            resultElement = resultElement,
+            fallbackProfileName = requestProfile,
+        )
         hydrateOpenRequestsFromJson(
             machineId = machineId,
             webSocket = webSocket,
             socketContext = socketContext,
             resultElement = resultElement,
         )
-        hydrateSnapshotWatermarkIfPresent(
+        hydrateCanonicalPromptsFromJson(
             machineId = machineId,
-            method = method,
+            socketContext = socketContext,
             resultElement = resultElement,
+            fallbackProfileName = requestProfile,
         )
 
         return json.decodeFromJsonElement(resultSerializer, resultElement)
@@ -1528,6 +1829,12 @@ class GatewaySessionEngine(
         fun isServerRequestSettled(idString: String): Boolean =
             synchronized(settledServerRequestIds) { idString in settledServerRequestIds }
 
+        fun unmarkServerRequestSettled(idString: String) {
+            synchronized(settledServerRequestIds) {
+                settledServerRequestIds.remove(idString)
+            }
+        }
+
         fun markServerRequestSettled(idString: String): Boolean =
             synchronized(settledServerRequestIds) {
                 if (!settledServerRequestIds.add(idString)) {
@@ -1628,6 +1935,7 @@ class GatewaySessionEngine(
         const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L
         const val DEFAULT_EVENT_BUFFER_CAPACITY: Int = 256
         const val RELOAD_REASON_EVENT_BUFFER_OVERFLOW: String = "event_buffer_overflow"
+        const val RELOAD_REASON_CANONICAL_PROMPT_RESPOND_FAILED: String = "canonical_prompt_respond_failed"
         const val DEFAULT_INITIAL_BACKOFF_MS: Long = 500L
         const val DEFAULT_MAX_BACKOFF_MS: Long = 30_000L
         const val DEFAULT_JITTER_RATIO: Double = 0.20

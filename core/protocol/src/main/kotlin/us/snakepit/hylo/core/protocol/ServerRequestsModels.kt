@@ -28,18 +28,30 @@ object ServerRequestMethods {
 }
 
 @Serializable
-enum class ApprovalChoice {
+enum class ApprovalChoice(val wireValue: String) {
     @SerialName("once")
-    ONCE,
+    ONCE("once"),
 
     @SerialName("session")
-    SESSION,
+    SESSION("session"),
 
     @SerialName("always")
-    ALWAYS,
+    ALWAYS("always"),
 
     @SerialName("deny")
-    DENY,
+    DENY("deny");
+
+    companion object {
+        val DISPLAY_ORDER: List<ApprovalChoice> = listOf(ONCE, SESSION, ALWAYS, DENY)
+
+        fun fromWireOrNull(raw: String): ApprovalChoice? = when (raw.trim().lowercase()) {
+            "once" -> ONCE
+            "session" -> SESSION
+            "always" -> ALWAYS
+            "deny" -> DENY
+            else -> null
+        }
+    }
 }
 
 @Serializable
@@ -110,6 +122,39 @@ data class ApprovalResult(
     val choice: ApprovalChoice,
     val all: Boolean? = null,
     val reason: String? = null,
+)
+
+/**
+ * Canonical gateway `approval.respond` RPC params (`gateway/session_controls.py::respond`).
+ * Exact key set required by the server: `{session_id, execution_generation, prompt_id, choice}`
+ * plus optional `profile` for sibling-profile routing (stripped server-side for `_PROFILE_IMPLICIT`).
+ */
+@Serializable
+data class CanonicalApprovalRespondParams(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("execution_generation") val executionGeneration: Long,
+    @SerialName("prompt_id") val promptId: String,
+    val choice: String,
+    val profile: String? = null,
+)
+
+/**
+ * Canonical gateway `clarify.respond` RPC params (`gateway/session_controls.py::respond_clarify`).
+ * Empty string `answer` is the documented skip.
+ */
+@Serializable
+data class CanonicalClarifyRespondParams(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("execution_generation") val executionGeneration: Long,
+    @SerialName("prompt_id") val promptId: String,
+    val answer: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class PromptResponseResult(
+    val status: String = "resolved",
+    @SerialName("prompt_id") val promptId: String = "",
 )
 
 @Serializable

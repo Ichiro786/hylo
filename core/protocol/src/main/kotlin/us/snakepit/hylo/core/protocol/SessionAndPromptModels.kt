@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 // ── Shared Session, Usage & Transcript Value Models ─────────────────────────────────────────────
 
@@ -140,15 +142,125 @@ data class CanonicalPendingAdmission(
 data class CanonicalPendingPrompt(
     val kind: String = "",
     @SerialName("prompt_id") val promptId: String = "",
-    @SerialName("execution_generation") val executionGeneration: Long = 0L,
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("execution_generation") val executionGeneration: Long? = null,
     val choices: List<String> = emptyList(),
     val command: String? = null,
     val description: String? = null,
     val edit: JsonObject? = null,
     val question: String? = null,
+    val questions: List<ClarifyQuestion>? = null,
+    val answers: Map<String, String?>? = null,
+    val owner: String? = null,
     @SerialName("multi_select") val multiSelect: Boolean? = null,
     @SerialName("timeout_s") val timeoutSeconds: Int? = null,
-)
+    @SerialName("allow_permanent") val allowPermanent: Boolean? = null,
+    @SerialName("allow_session") val allowSession: Boolean? = null,
+    @SerialName("smart_denied") val smartDenied: Boolean? = null,
+    @SerialName("tool_name") val toolName: String? = null,
+    val path: String? = null,
+    val access: ApprovalAccessLevel? = null,
+    val host: String? = null,
+    val label: String? = null,
+    val risk: String? = null,
+) {
+    fun resolvedPromptId(): String = promptId.ifBlank { requestId.orEmpty() }
+
+    /**
+     * Projects a canonical gateway `approval.request` / `clarify.request` event payload or
+     * `session.resume.prompts` entry into the shared [ServerRequestPayload] model rendered by
+     * `ServerRequestDeck`, Chats Hub attention triage, and system notifications.
+     */
+    fun toServerRequestPayload(
+        sessionId: String,
+        fallbackKind: String? = null,
+    ): ServerRequestPayload? {
+        val id = resolvedPromptId()
+        if (id.isBlank()) return null
+        val normalizedKind = kind.trim().lowercase().ifBlank {
+            fallbackKind?.trim()?.lowercase().orEmpty()
+        }
+        return when (normalizedKind) {
+            "clarify" -> {
+                val resolvedQuestions = if (!questions.isNullOrEmpty()) {
+                    questions
+                } else {
+                    listOf(
+                        ClarifyQuestion(
+                            qid = id,
+                            question = question?.takeIf { it.isNotBlank() } ?: "Additional detail needed",
+                            choices = choices.takeIf { it.isNotEmpty() },
+                            multiSelect = multiSelect == true,
+                        ),
+                    )
+                }
+                ServerRequestPayload.Clarify(
+                    params = ClarifyRequestParams(
+                        sessionId = sessionId,
+                        questions = resolvedQuestions,
+                        answers = answers,
+                        owner = owner,
+                    ),
+                )
+            }
+
+            "approval", "command", "access", "network" -> {
+                val parsedChoices = choices.mapNotNull { ApprovalChoice.fromWireOrNull(it) }.toSet()
+                val orderedChoices = ApprovalChoice.DISPLAY_ORDER.filter { it in parsedChoices }
+                val mappedKind = when (normalizedKind) {
+                    "access" -> ApprovalKind.ACCESS
+                    "network" -> ApprovalKind.NETWORK
+                    else -> ApprovalKind.COMMAND
+                }
+                val resolvedCommand = command?.takeIf { it.isNotBlank() }
+                    ?: summarizeEditApproval(edit).orEmpty()
+                val resolvedToolName = toolName?.takeIf { it.isNotBlank() }
+                    ?: (edit?.get("tool_name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ServerRequestPayload.Approval(
+                    params = ApprovalRequestParams(
+                        sessionId = sessionId,
+                        requestId = id,
+                        command = resolvedCommand,
+                        description = description.orEmpty(),
+                        choices = orderedChoices,
+                        allowPermanent = allowPermanent ?: if (orderedChoices.isNotEmpty()) {
+                            ApprovalChoice.ALWAYS in orderedChoices
+                        } else {
+                            null
+                        },
+                        allowSession = allowSession ?: if (orderedChoices.isNotEmpty()) {
+                            ApprovalChoice.SESSION in orderedChoices
+                        } else {
+                            null
+                        },
+                        smartDenied = smartDenied,
+                        toolName = resolvedToolName,
+                        kind = mappedKind,
+                        path = path,
+                        access = access,
+                        host = host,
+                        label = label,
+                        risk = risk,
+                    ),
+                )
+            }
+
+            else -> null
+        }
+    }
+
+    private fun summarizeEditApproval(editObj: JsonObject?): String? {
+        if (editObj == null || editObj.isEmpty()) return null
+        val editPath = (editObj["path"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val editTool = (editObj["tool_name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        return when {
+            editTool != null && editPath != null -> "$editTool: $editPath"
+            editPath != null -> "Edit $editPath"
+            editTool != null -> editTool
+            else -> null
+        }
+    }
+}
 
 @Serializable
 data class CanonicalSessionHandle(
