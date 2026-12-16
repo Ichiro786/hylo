@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/hylo-logo.svg" width="120" height="120" alt="Hylo logo" />
+
 # Hylo
 
 **Native Android Material 3 Expressive client and control plane for [Hermes Agent](https://github.com/NousResearch/hermes-agent)**
@@ -8,7 +10,7 @@
 [![Compose M3E](https://img.shields.io/badge/Compose%20M3E-1.5.0-6750A4?logo=jetpackcompose&logoColor=white)](gradle/libs.versions.toml)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.20-7F52FF?logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.3.0-purple)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v1.4.0-purple)](CHANGELOG.md)
 
 </div>
 

@@ -2,6 +2,22 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.4.0] - 2026-12-16
+
+### Added
+- **Bot Mode & Classic Mode (`AppExperienceMode`)**:
+  - Upgraded Room schema to v5 (`MIGRATION_4_5` adding `isPinnedInBotMode` and `isHiddenInBotMode` on `AgentProfileEntity` plus `cwd`, `workspace`, and `projectName` on `SessionSummaryEntity`).
+  - Added **Bot Mode** (`BotModeChatsContent`) alongside **Classic Mode** (default), selectable from **Host > Config > Settings**: tree view grouped by bot profile showing recent sessions, collapse/expand toggles, pin and hide controls, a hidden-bots sheet, single-bot drilldown for all sessions, and a long-press action sheet (**New session**, **All sessions**, **View routines**, **Pin**, **Hide**).
+- **Chat Settings & Per-Chat Display Controls**:
+  - Added `ChatSettingsSubScreen` under **Host > Config > Settings > Chat** featuring **Standard** vs **Bubbles** preview cards, **Dismiss keyboard after sending**, **Workspace location** header subtitle toggle (`~` path collapse vs. project name), **Stream replies** buffering toggle (`"Writing reply..."` pill until complete when off), **In New Chats** defaults (**Tool calls**, **Thinking**, **Fold finished turns**, **Link previews**, **Memory updates**), **Open links in Hylo** (Chrome Custom Tabs via `ChatUrlOpener` with default browser fallback), and Group Room **Activity emoji** (`resolveRoomActivityEmoji`).
+  - Added a per-chat **Chat display** sheet in active chats' top-right avatar overflow menu with **Reset to defaults** and 200-entry capped DataStore persistence (`ChatDisplayOverrides`).
+
+### Changed
+- **At-a-Glance Active Agent Visibility**:
+  - Added an active agent subtitle indicator in top bars (`StudioDeckShell`), pinned the active teammate chip first in the Chats Hub `TEAMMATES` strip, and replaced the generic empty-state Chats Hub emblem with the active agent's emblem and host context.
+- **Host Control Plane Polish**:
+  - Hid dotfiles by default in **Host > Workspace > Files** with a `Show hidden` toggle; upgraded **Host > Runtime > Memory** with `All | Memory | Skills` filters, formatted usage counts, and an inline live Curator output panel; improved **Host > Config** acronym formatting (`LSP`, `MoA`) and recategorized `Other` entries; refined **Host > Ops** analytics with formatted counts, singular/plural fixes, expandable `Top Tools`, active host details, and a confirmation dialog before switching update channels.
+
 ## [1.3.0] - 2026-12-16
 
 ### Added
