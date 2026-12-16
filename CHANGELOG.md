@@ -2,6 +2,16 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.2.3] - 2026-12-16
+
+### Fixed
+- **Notification Rate-Limiting & Alert Cooldowns**:
+  - Added 500 ms per-ID leading+trailing burst throttling and duplicate-snapshot deduplication to `HyloLiveUpdateManager` so parallel tool/subagent bursts coalesce cleanly without triggering Android notification rate violations, and canceled pending trailing flushes immediately when turns complete.
+  - Suppressed `CronChanged` and `BackgroundComplete` alerts while Hylo is in the foreground, added a 2-second cooldown on `CronChanged`, and enabled `setOnlyAlertOnce(true)` across approval, background reply, and cron/background notifications to prevent Android alert cooldown violations.
+- **UI Polish & Warning Cleanups**:
+  - Added explicit `contentColor` to the reasoning-effort `Dialog` surface in `ChatThreadScreen` for consistent dark-mode contrast.
+  - Cleaned up remaining Kotlin compiler warnings in `AgentsStudioViewModel`, `ChatThreadScreen`, `StudioDeckShell`, and `WorkspaceFilesGitPane` (migrating `Icons.Rounded.Undo` to `Icons.AutoMirrored.Rounded.Undo`).
+
 ## [1.2.2] - 2026-12-15
 
 ### Fixed
