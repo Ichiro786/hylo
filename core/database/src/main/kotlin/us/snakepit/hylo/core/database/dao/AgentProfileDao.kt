@@ -48,6 +48,33 @@ interface AgentProfileDao {
         updatedAtEpochMs: Long = System.currentTimeMillis(),
     )
 
+    @Query(
+        "UPDATE agent_profiles " +
+            "SET canonicalSessionId = :sessionId, canonicalSessionTitle = :title, " +
+            "canonicalSessionLastActiveMs = :lastActiveMs, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName",
+    )
+    suspend fun updateCanonicalSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String?,
+        title: String?,
+        lastActiveMs: Long? = null,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE agent_profiles " +
+            "SET pinnedBoardId = :pinnedBoardId, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName",
+    )
+    suspend fun updatePinnedBoard(
+        machineId: String,
+        profileName: String,
+        pinnedBoardId: String?,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
     @Query("DELETE FROM agent_profiles WHERE machineId = :machineId")
     suspend fun deleteAllForMachine(machineId: String)
 
@@ -56,7 +83,9 @@ interface AgentProfileDao {
 
     /**
      * Atomically replaces cached profiles for [machineId] from a host roster refresh while preserving
-     * any existing per-profile `seedColorArgb` and `shapeId` customizations (`Task 8`).
+     * any existing per-profile `seedColorArgb`, `shapeId`, and `pinnedBoardId` customizations (`Task 8`,
+     * Teammate Mode Phase 1). Also preserves cached canonical session pointers if a partial refresh
+     * omitted `include_sessions = true`.
      *
      * Guards against an empty remote list so transient host startup or misconfiguration never wipes
      * cached user-customized agent identities.
@@ -77,6 +106,12 @@ interface AgentProfileDao {
                     machineId = machineId,
                     seedColorArgb = previous.seedColorArgb,
                     shapeId = previous.shapeId,
+                    pinnedBoardId = fresh.pinnedBoardId ?: previous.pinnedBoardId,
+                    canonicalSessionId = fresh.canonicalSessionId ?: previous.canonicalSessionId,
+                    canonicalSessionTitle = fresh.canonicalSessionTitle ?: previous.canonicalSessionTitle,
+                    canonicalSessionLastActiveMs = fresh.canonicalSessionLastActiveMs
+                        ?: previous.canonicalSessionLastActiveMs,
+                    botTitle = fresh.botTitle ?: previous.botTitle,
                 )
             } else {
                 fresh.copy(machineId = machineId)

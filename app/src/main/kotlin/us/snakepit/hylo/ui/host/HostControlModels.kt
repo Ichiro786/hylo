@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.AnalyticsUsageResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStatusResponse
+import us.snakepit.hylo.core.protocol.BrowserSessionDescriptor
 import us.snakepit.hylo.core.protocol.ConfigIssueItem
 import us.snakepit.hylo.core.protocol.ConfigSchemaField
 import us.snakepit.hylo.core.protocol.CuratorStatusResponse
@@ -42,6 +43,7 @@ enum class RuntimeSubMode(val label: String) {
     SUBAGENTS("Subagents"),
     PROCESSES("Processes"),
     MEMORY("Memory"),
+    BROWSERS("Browsers"),
 }
 
 enum class ConfigSubMode(val label: String) {
@@ -98,6 +100,9 @@ data class HostControlUiState(
     val curatorStatus: CuratorStatusResponse? = null,
     val learningSearchQuery: String = "",
     val openedLearningNode: LearningNodeReadResponse? = null,
+    // Runtime: Live Browser Sessions
+    val browserSessions: List<BrowserSessionDescriptor> = emptyList(),
+    val browsersUnavailableReason: String? = null,
     // Config & .env
     val configSchemaFields: Map<String, ConfigSchemaField> = emptyMap(),
     val configCategoryOrder: List<String> = emptyList(),
@@ -135,6 +140,7 @@ object HostControlTestTags {
     const val SUBAGENT_CARD_PREFIX = "host_subagent_"
     const val PROCESS_CARD_PREFIX = "host_process_"
     const val MEMORY_NODE_PREFIX = "host_memory_node_"
+    const val BROWSER_SESSION_CARD_PREFIX = "host_browser_session_"
     const val CONFIG_RAW_INPUT = "host_config_raw_input"
     const val CONFIG_RAW_SAVE = "host_config_raw_save"
     const val CONFIG_SEARCH_INPUT = "host_config_search_input"

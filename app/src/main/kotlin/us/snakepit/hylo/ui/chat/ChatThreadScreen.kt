@@ -99,6 +99,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
@@ -199,14 +200,20 @@ import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.genui.ui.GenUiBoardHost
 import us.snakepit.hylo.core.genui.ui.GenUiStreamingPlaceholderCard
+import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.protocol.ApprovalResult
+import us.snakepit.hylo.core.protocol.BrowserHandoffRequestParams
+import us.snakepit.hylo.core.protocol.BrowserHandoffResult
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
 import us.snakepit.hylo.core.protocol.ClarifyResult
+import us.snakepit.hylo.core.protocol.InboxItem
 import us.snakepit.hylo.core.protocol.ModelCapabilities
 import us.snakepit.hylo.core.protocol.ModelOptionProvider
 import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
 import us.snakepit.hylo.core.protocol.RollbackListResult
+import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionContextBreakdownResult
 import us.snakepit.hylo.core.protocol.SlashCompletionItem
 import us.snakepit.hylo.core.protocol.ValueResult
@@ -274,6 +281,11 @@ fun ChatThreadScreen(
     onDismissExpensiveModelSwitch: () -> Unit = {},
     onAttachCameraPhoto: (File) -> Unit = {},
     onAttachFiles: (List<Uri>) -> Unit = {},
+    onOpenRoutineDeliverySession: (sessionId: String, title: String) -> Unit = { _, _ -> },
+    onMarkRoutineDeliveryRead: (sessionId: String) -> Unit = {},
+    onMarkAllRoutineDeliveriesRead: () -> Unit = {},
+    onRespondBrowserHandoff: (String, BrowserHandoffResult) -> Unit = { _, _ -> },
+    browserStreamClientFactory: BrowserStreamClientFactory? = null,
     linkPreviewsEnabled: Boolean = true,
     connectionBannerContent: (@Composable () -> Unit)? = null,
 ) {
@@ -292,6 +304,9 @@ fun ChatThreadScreen(
     var showAttachSheet by rememberSaveable { mutableStateOf(false) }
     var pendingCameraCapturePath by rememberSaveable { mutableStateOf<String?>(null) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
+    var routineDeliveriesExpanded by rememberSaveable(uiState.activeSessionId) { mutableStateOf(false) }
+    var previewingRoutineDelivery by remember { mutableStateOf<InboxItem?>(null) }
+    var activeBrowserHandoffId by rememberSaveable(uiState.activeSessionId) { mutableStateOf<String?>(null) }
     var dockHeightPx by remember { mutableIntStateOf(0) }
     var topHeaderHeightPx by remember { mutableIntStateOf(0) }
     val chatBackdropState = rememberHyloBackdropState()
@@ -708,6 +723,31 @@ fun ChatThreadScreen(
                     connectionBannerContent()
                 }
 
+                if (uiState.isCanonicalTeammateThread && uiState.routineDeliveries.isNotEmpty()) {
+                    RoutineDeliveriesHeaderStrip(
+                        deliveries = uiState.routineDeliveries,
+                        unreadCount = uiState.unreadRoutineCount,
+                        expanded = routineDeliveriesExpanded,
+                        onToggleExpanded = { routineDeliveriesExpanded = !routineDeliveriesExpanded },
+                        onOpenDelivery = { item ->
+                            if (item.unread) {
+                                onMarkRoutineDeliveryRead(item.sessionId)
+                            }
+                            val canOpenChat = item.sessionId.isNotBlank() &&
+                                !item.sessionId.startsWith("cron_output:", ignoreCase = true)
+                            if (canOpenChat) {
+                                onOpenRoutineDeliverySession(
+                                    item.sessionId,
+                                    item.jobName.ifBlank { "Routine run" },
+                                )
+                            } else {
+                                previewingRoutineDelivery = item
+                            }
+                        },
+                        onMarkAllRead = onMarkAllRoutineDeliveriesRead,
+                    )
+                }
+
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -831,6 +871,15 @@ fun ChatThreadScreen(
                         inlineRequests = uiState.inlineServerRequests,
                         onRespondApproval = onRespondApproval,
                         onRespondClarify = onRespondClarify,
+                        onTakeBrowserControl = { req, _ ->
+                            activeBrowserHandoffId = req.id
+                        },
+                        onCancelBrowserHandoff = { reqId ->
+                            onRespondBrowserHandoff(
+                                reqId,
+                                BrowserHandoffResult(outcome = BrowserHandoffResult.OUTCOME_CANCELLED),
+                            )
+                        },
                     )
 
                     if (uiState.pendingAdmissions.isNotEmpty() || uiState.queueHeld == true) {
@@ -875,6 +924,52 @@ fun ChatThreadScreen(
             request = activeSecretReq,
             onSubmitValue = onRespondSecret,
             onCancelRequest = onRejectSecret,
+        )
+    }
+
+    val previewItem = previewingRoutineDelivery
+    if (previewItem != null) {
+        RoutineDeliveryPreviewSheet(
+            item = previewItem,
+            onDismiss = { previewingRoutineDelivery = null },
+        )
+    }
+
+    val openHandoffRequest: PendingServerRequest? = activeBrowserHandoffId?.let { handoffId ->
+        uiState.inlineServerRequests.firstOrNull { it.id == handoffId }
+    }
+    LaunchedEffect(activeBrowserHandoffId, openHandoffRequest) {
+        if (activeBrowserHandoffId != null && openHandoffRequest == null) {
+            activeBrowserHandoffId = null
+        }
+    }
+    val handoffPayload = openHandoffRequest?.payload as? ServerRequestPayload.BrowserHandoff
+    val handoffMachine = uiState.activeMachine
+    if (openHandoffRequest != null && handoffPayload != null && handoffMachine != null) {
+        val params: BrowserHandoffRequestParams = handoffPayload.params
+        LiveBrowserSheet(
+            machine = handoffMachine,
+            browserSessionId = params.browserSessionId,
+            initialOrigin = params.displayOrigin,
+            initialReason = params.reason.takeIf { it.isNotBlank() },
+            initialInteractive = true,
+            expiresAtEpochSeconds = params.expiresAtEpochSeconds,
+            streamClientFactory = browserStreamClientFactory,
+            onHandBackToBot = {
+                activeBrowserHandoffId = null
+                onRespondBrowserHandoff(
+                    openHandoffRequest.id,
+                    BrowserHandoffResult(outcome = BrowserHandoffResult.OUTCOME_COMPLETED),
+                )
+            },
+            onCancelHandoff = {
+                activeBrowserHandoffId = null
+                onRespondBrowserHandoff(
+                    openHandoffRequest.id,
+                    BrowserHandoffResult(outcome = BrowserHandoffResult.OUTCOME_CANCELLED),
+                )
+            },
+            onDismiss = { activeBrowserHandoffId = null },
         )
     }
 
@@ -3838,6 +3933,235 @@ private fun ChatAttachOptionRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun RoutineDeliveriesHeaderStrip(
+    deliveries: List<InboxItem>,
+    unreadCount: Int,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onOpenDelivery: (InboxItem) -> Unit,
+    onMarkAllRead: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptics = rememberHyloHaptics()
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = HyloMotion.spatialFast(),
+        label = "routine_deliveries_chevron",
+    )
+    val summaryLabel = if (unreadCount > 0) {
+        "Routine deliveries · $unreadCount unread"
+    } else {
+        "Routine deliveries (${deliveries.size})"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag(ChatTestTags.CHAT_ROUTINE_DELIVERIES_STRIP),
+    ) {
+        Surface(
+            shape = HyloShapeTokens.Large,
+            color = if (unreadCount > 0) {
+                colorScheme.secondaryContainer.copy(alpha = 0.78f)
+            } else {
+                colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+            },
+            contentColor = if (unreadCount > 0) {
+                colorScheme.onSecondaryContainer
+            } else {
+                colorScheme.onSurface
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .clickable(role = Role.Button) {
+                            haptics(HyloHapticEvent.TICK)
+                            onToggleExpanded()
+                        }
+                        .semantics {
+                            stateDescription = if (expanded) "Expanded" else "Collapsed"
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = summaryLabel,
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (unreadCount > 0 && expanded) {
+                        TextButton(
+                            onClick = {
+                                haptics(HyloHapticEvent.TICK)
+                                onMarkAllRead()
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(ChatTestTags.CHAT_ROUTINE_DELIVERIES_MARK_ALL_READ),
+                        ) {
+                            Text(
+                                text = "Mark all read",
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = expandVertically(animationSpec = HyloMotion.spatialDefault()) +
+                        fadeIn(animationSpec = HyloMotion.effectsFast()),
+                    exit = shrinkVertically(animationSpec = HyloMotion.spatialDefault()) +
+                        fadeOut(animationSpec = HyloMotion.effectsFast()),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        deliveries.take(5).forEach { item ->
+                            val titleText = item.jobName.ifBlank { item.jobId.ifBlank { "Scheduled routine" } }
+                            Surface(
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    onOpenDelivery(item)
+                                },
+                                shape = HyloShapeTokens.Medium,
+                                color = colorScheme.surface.copy(alpha = 0.86f),
+                                contentColor = colorScheme.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                    .testTag("${ChatTestTags.CHAT_ROUTINE_DELIVERY_ITEM_PREFIX}${item.sessionId}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (item.unread) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(colorScheme.primary),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = titleText,
+                                            style = if (item.unread) {
+                                                MaterialTheme.typography.labelLargeEmphasized
+                                            } else {
+                                                MaterialTheme.typography.labelLarge
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (item.preview.isNotBlank()) {
+                                            Text(
+                                                text = item.preview.trim(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineDeliveryPreviewSheet(
+    item: InboxItem,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    HyloBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .testTag(ChatTestTags.CHAT_ROUTINE_PREVIEW_SHEET),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = item.jobName.ifBlank { "Routine output" },
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+            )
+            Surface(
+                shape = HyloShapeTokens.Medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = item.preview.ifBlank { "No output text recorded for this run." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FilledTonalButton(
+                    onClick = onDismiss,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Close", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

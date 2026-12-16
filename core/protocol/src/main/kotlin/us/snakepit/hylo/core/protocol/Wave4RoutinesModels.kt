@@ -1,7 +1,13 @@
 package us.snakepit.hylo.core.protocol
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -254,22 +260,148 @@ data class InboxReadResult(
 
 // ── Wave 4 Pillar 2: Native Kanban Task Board (`/api/plugins/kanban/*`) ──────────────────────────
 
+private fun <T> decodeFlexibleObjectArray(
+    element: JsonElement,
+    itemSerializer: KSerializer<T>,
+): List<T> {
+    val arr = element as? JsonArray ?: return emptyList()
+    return arr.mapNotNull { item ->
+        if (item is JsonObject) {
+            HyloJson.decodeFromJsonElement(itemSerializer, item)
+        } else {
+            null
+        }
+    }
+}
+
+private fun <T> createObjectListSerializer(
+    itemSerializer: KSerializer<T>,
+): KSerializer<List<T>> = object : KSerializer<List<T>> {
+    private val delegate = ListSerializer(itemSerializer)
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<T>) {
+        delegate.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): List<T> =
+        decodeFlexibleObjectArray(decodeJsonElement(decoder), itemSerializer)
+}
+
+object FlexibleKanbanTaskListSerializer : KSerializer<List<KanbanTaskCard>>
+    by createObjectListSerializer(KanbanTaskCard.serializer())
+
+object FlexibleKanbanCommentListSerializer : KSerializer<List<KanbanCommentItem>>
+    by createObjectListSerializer(KanbanCommentItem.serializer())
+
+object FlexibleKanbanEventListSerializer : KSerializer<List<KanbanEventItem>>
+    by createObjectListSerializer(KanbanEventItem.serializer())
+
+object FlexibleKanbanRunListSerializer : KSerializer<List<KanbanRunItem>>
+    by createObjectListSerializer(KanbanRunItem.serializer())
+
+object FlexibleKanbanColumnsSerializer : KSerializer<List<KanbanColumnSnapshot>> {
+    private val delegate = ListSerializer(KanbanColumnSnapshot.serializer())
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<KanbanColumnSnapshot>) {
+        delegate.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): List<KanbanColumnSnapshot> {
+        return when (val element = decodeJsonElement(decoder)) {
+            is JsonArray -> element.mapNotNull { item ->
+                if (item !is JsonObject) return@mapNotNull null
+                val decoded = HyloJson.decodeFromJsonElement(KanbanColumnSnapshot.serializer(), item)
+                if (decoded.name.isBlank()) {
+                    val fallbackName = item["key"]?.let(::decodeFlexibleNullableString)
+                        ?: item["column"]?.let(::decodeFlexibleNullableString)
+                        ?: item["status"]?.let(::decodeFlexibleNullableString)
+                    if (!fallbackName.isNullOrBlank()) decoded.copy(name = fallbackName) else decoded
+                } else {
+                    decoded
+                }
+            }
+            is JsonObject -> element.entries.mapNotNull { (colName, value) ->
+                when (value) {
+                    is JsonArray -> KanbanColumnSnapshot(
+                        name = colName,
+                        tasks = decodeFlexibleObjectArray(value, KanbanTaskCard.serializer()),
+                    )
+                    is JsonObject -> {
+                        val decoded = HyloJson.decodeFromJsonElement(KanbanColumnSnapshot.serializer(), value)
+                        if (decoded.name.isBlank()) decoded.copy(name = colName) else decoded
+                    }
+                    else -> null
+                }
+            }
+            else -> emptyList()
+        }
+    }
+}
+
+object FlexibleKanbanTaskLinksSerializer : KSerializer<KanbanTaskLinks?> {
+    private val delegate = KanbanTaskLinks.serializer().nullable
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: KanbanTaskLinks?) {
+        delegate.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): KanbanTaskLinks? {
+        val obj = decodeJsonElement(decoder) as? JsonObject ?: return null
+        return KanbanTaskLinks(
+            parents = obj["parents"]?.let(::decodeFlexibleStringList).orEmpty(),
+            children = obj["children"]?.let(::decodeFlexibleStringList).orEmpty(),
+        )
+    }
+}
+
+object FlexibleKanbanLinkTaskListSerializer : KSerializer<List<KanbanLinkTaskSummary>> {
+    private val delegate = ListSerializer(KanbanLinkTaskSummary.serializer())
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<KanbanLinkTaskSummary>) {
+        delegate.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): List<KanbanLinkTaskSummary> {
+        return when (val element = decodeJsonElement(decoder)) {
+            is JsonArray -> decodeFlexibleObjectArray(element, KanbanLinkTaskSummary.serializer())
+            is JsonObject -> element.entries.mapNotNull { (taskId, value) ->
+                when (value) {
+                    is JsonObject -> {
+                        val decoded = HyloJson.decodeFromJsonElement(KanbanLinkTaskSummary.serializer(), value)
+                        if (decoded.id.isBlank()) decoded.copy(id = taskId) else decoded
+                    }
+                    is JsonPrimitive -> KanbanLinkTaskSummary(
+                        id = taskId,
+                        title = value.contentOrNull.orEmpty(),
+                    )
+                    else -> null
+                }
+            }
+            else -> emptyList()
+        }
+    }
+}
+
 @Serializable
 data class KanbanBoardMeta(
-    val slug: String = "",
-    val name: String = "",
-    val description: String? = null,
-    val icon: String? = null,
-    val color: String? = null,
-    @SerialName("default_workdir") val defaultWorkdir: String? = null,
-    @SerialName("project_id") val projectId: String? = null,
-    @SerialName("project_name") val projectName: String? = null,
-    @SerialName("default_workspace_kind") val defaultWorkspaceKind: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val slug: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val name: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val description: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val icon: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val color: String? = null,
+    @SerialName("default_workdir") @Serializable(with = FlexibleNullableStringSerializer::class) val defaultWorkdir: String? = null,
+    @SerialName("project_id") @Serializable(with = FlexibleNullableStringSerializer::class) val projectId: String? = null,
+    @SerialName("project_name") @Serializable(with = FlexibleNullableStringSerializer::class) val projectName: String? = null,
+    @SerialName("default_workspace_kind") @Serializable(with = FlexibleNullableStringSerializer::class) val defaultWorkspaceKind: String? = null,
     @SerialName("created_at") val createdAt: JsonElement? = null,
-    val archived: Boolean = false,
-    @SerialName("is_current") val isCurrent: Boolean = false,
-    val counts: Map<String, Int> = emptyMap(),
-    val total: Int = 0,
+    @Serializable(with = FlexibleBooleanSerializer::class) val archived: Boolean = false,
+    @SerialName("is_current") @Serializable(with = FlexibleBooleanSerializer::class) val isCurrent: Boolean = false,
+    @Serializable(with = FlexibleStringIntMapSerializer::class) val counts: Map<String, Int> = emptyMap(),
+    @Serializable(with = FlexibleIntSerializer::class) val total: Int = 0,
 ) {
     val displayTitle: String
         get() = name.trim().ifBlank { slug.ifBlank { "default" } }
@@ -278,7 +410,7 @@ data class KanbanBoardMeta(
 @Serializable
 data class KanbanBoardsResponse(
     val boards: List<KanbanBoardMeta> = emptyList(),
-    val current: String = "default",
+    @Serializable(with = FlexibleStringSerializer::class) val current: String = "default",
 )
 
 @Serializable
@@ -293,27 +425,27 @@ data class KanbanCreateBoardRequest(
 @Serializable
 data class KanbanCreateBoardResponse(
     val board: KanbanBoardMeta? = null,
-    val current: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val current: String = "",
 )
 
 @Serializable
 data class KanbanSwitchBoardResponse(
-    val current: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val current: String = "",
 )
 
 @Serializable
 data class KanbanWorkflowColumn(
-    val key: String = "",
-    val label: String = "",
-    val icon: String? = null,
-    @SerialName("drag_target") val dragTarget: Boolean = true,
+    @Serializable(with = FlexibleStringSerializer::class) val key: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val label: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val icon: String? = null,
+    @SerialName("drag_target") @Serializable(with = FlexibleBooleanSerializer::class) val dragTarget: Boolean = true,
 )
 
 @Serializable
 data class KanbanWorkflowResponse(
     val columns: List<KanbanWorkflowColumn> = emptyList(),
-    val manual: Map<String, List<String>> = emptyMap(),
-    val archived: String = "archived",
+    @Serializable(with = FlexibleStringListMapSerializer::class) val manual: Map<String, List<String>> = emptyMap(),
+    @Serializable(with = FlexibleStringSerializer::class) val archived: String = "archived",
 )
 
 @Serializable
@@ -330,100 +462,100 @@ data class KanbanTaskProgress(
 
 @Serializable
 data class KanbanTaskCard(
-    val id: String = "",
-    val title: String = "",
-    val body: String? = null,
-    val assignee: String? = null,
-    val status: String = "todo",
-    val priority: Int = 0,
-    @SerialName("created_by") val createdBy: String? = null,
-    @SerialName("created_at") val createdAt: Long? = null,
-    @SerialName("started_at") val startedAt: Long? = null,
-    @SerialName("completed_at") val completedAt: Long? = null,
-    @SerialName("workspace_kind") val workspaceKind: String? = null,
-    @SerialName("workspace_path") val workspacePath: String? = null,
-    @SerialName("branch_name") val branchName: String? = null,
-    val result: String? = null,
-    @SerialName("last_failure_error") val lastFailureError: String? = null,
-    @SerialName("latest_summary") val latestSummary: String? = null,
-    @SerialName("session_id") val sessionId: String? = null,
-    @SerialName("model_override") val modelOverride: String? = null,
-    @SerialName("provider_override") val providerOverride: String? = null,
-    @SerialName("comment_count") val commentCount: Int = 0,
-    @SerialName("link_counts") val linkCounts: KanbanLinkCounts? = null,
-    val progress: KanbanTaskProgress? = null,
-    val skills: List<String> = emptyList(),
+    @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val title: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val body: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val assignee: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val status: String = "todo",
+    @Serializable(with = FlexibleIntSerializer::class) val priority: Int = 0,
+    @SerialName("created_by") @Serializable(with = FlexibleNullableStringSerializer::class) val createdBy: String? = null,
+    @SerialName("created_at") val createdAt: JsonElement? = null,
+    @SerialName("started_at") val startedAt: JsonElement? = null,
+    @SerialName("completed_at") val completedAt: JsonElement? = null,
+    @SerialName("workspace_kind") @Serializable(with = FlexibleNullableStringSerializer::class) val workspaceKind: String? = null,
+    @SerialName("workspace_path") @Serializable(with = FlexibleNullableStringSerializer::class) val workspacePath: String? = null,
+    @SerialName("branch_name") @Serializable(with = FlexibleNullableStringSerializer::class) val branchName: String? = null,
+    val result: JsonElement? = null,
+    @SerialName("last_failure_error") @Serializable(with = FlexibleNullableStringSerializer::class) val lastFailureError: String? = null,
+    @SerialName("latest_summary") @Serializable(with = FlexibleNullableStringSerializer::class) val latestSummary: String? = null,
+    @SerialName("session_id") @Serializable(with = FlexibleNullableStringSerializer::class) val sessionId: String? = null,
+    @SerialName("model_override") @Serializable(with = FlexibleNullableStringSerializer::class) val modelOverride: String? = null,
+    @SerialName("provider_override") @Serializable(with = FlexibleNullableStringSerializer::class) val providerOverride: String? = null,
+    @SerialName("comment_count") @Serializable(with = FlexibleIntSerializer::class) val commentCount: Int = 0,
+    @SerialName("link_counts") val linkCounts: JsonElement? = null,
+    val progress: JsonElement? = null,
+    @Serializable(with = FlexibleStringListSerializer::class) val skills: List<String> = emptyList(),
 )
 
 @Serializable
 data class KanbanColumnSnapshot(
-    val name: String = "",
-    val tasks: List<KanbanTaskCard> = emptyList(),
+    @Serializable(with = FlexibleStringSerializer::class) val name: String = "",
+    @Serializable(with = FlexibleKanbanTaskListSerializer::class) val tasks: List<KanbanTaskCard> = emptyList(),
 )
 
 @Serializable
 data class KanbanBoardSnapshotResponse(
-    val columns: List<KanbanColumnSnapshot> = emptyList(),
-    val tenants: List<String> = emptyList(),
-    val assignees: List<String> = emptyList(),
-    @SerialName("latest_event_id") val latestEventId: Long = 0L,
-    val now: Long = 0L,
+    @Serializable(with = FlexibleKanbanColumnsSerializer::class) val columns: List<KanbanColumnSnapshot> = emptyList(),
+    @Serializable(with = FlexibleStringListSerializer::class) val tenants: List<String> = emptyList(),
+    @Serializable(with = FlexibleStringListSerializer::class) val assignees: List<String> = emptyList(),
+    @SerialName("latest_event_id") @Serializable(with = FlexibleLongSerializer::class) val latestEventId: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class) val now: Long = 0L,
 )
 
 @Serializable
 data class KanbanCommentItem(
-    val id: Long = 0L,
-    @SerialName("task_id") val taskId: String = "",
-    val author: String = "",
-    val body: String = "",
-    @SerialName("created_at") val createdAt: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class) val id: Long = 0L,
+    @SerialName("task_id") @Serializable(with = FlexibleStringSerializer::class) val taskId: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val author: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val body: String = "",
+    @SerialName("created_at") val createdAt: JsonElement? = null,
 )
 
 @Serializable
 data class KanbanEventItem(
-    val id: Long = 0L,
-    @SerialName("task_id") val taskId: String = "",
-    val kind: String = "",
+    @Serializable(with = FlexibleLongSerializer::class) val id: Long = 0L,
+    @SerialName("task_id") @Serializable(with = FlexibleStringSerializer::class) val taskId: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val kind: String = "",
     val payload: JsonElement? = null,
-    @SerialName("created_at") val createdAt: Long = 0L,
-    @SerialName("run_id") val runId: Long? = null,
+    @SerialName("created_at") val createdAt: JsonElement? = null,
+    @SerialName("run_id") val runId: JsonElement? = null,
 )
 
 @Serializable
 data class KanbanRunItem(
-    val id: Long = 0L,
-    @SerialName("task_id") val taskId: String = "",
-    val profile: String? = null,
-    @SerialName("step_key") val stepKey: String? = null,
-    val status: String = "",
-    val outcome: String? = null,
-    val summary: String? = null,
-    val error: String? = null,
-    @SerialName("started_at") val startedAt: Long? = null,
-    @SerialName("ended_at") val endedAt: Long? = null,
+    @Serializable(with = FlexibleLongSerializer::class) val id: Long = 0L,
+    @SerialName("task_id") @Serializable(with = FlexibleStringSerializer::class) val taskId: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val profile: String? = null,
+    @SerialName("step_key") @Serializable(with = FlexibleNullableStringSerializer::class) val stepKey: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class) val status: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val outcome: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val summary: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val error: String? = null,
+    @SerialName("started_at") val startedAt: JsonElement? = null,
+    @SerialName("ended_at") val endedAt: JsonElement? = null,
 )
 
 @Serializable
 data class KanbanLinkTaskSummary(
-    val id: String = "",
-    val title: String = "",
-    val status: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val title: String = "",
+    @Serializable(with = FlexibleStringSerializer::class) val status: String = "",
 )
 
 @Serializable
 data class KanbanTaskLinks(
-    val parents: List<String> = emptyList(),
-    val children: List<String> = emptyList(),
+    @Serializable(with = FlexibleStringListSerializer::class) val parents: List<String> = emptyList(),
+    @Serializable(with = FlexibleStringListSerializer::class) val children: List<String> = emptyList(),
 )
 
 @Serializable
 data class KanbanTaskDetailResponse(
     val task: KanbanTaskCard? = null,
-    val comments: List<KanbanCommentItem> = emptyList(),
-    val events: List<KanbanEventItem> = emptyList(),
-    val links: KanbanTaskLinks? = null,
-    @SerialName("link_tasks") val linkTasks: List<KanbanLinkTaskSummary> = emptyList(),
-    val runs: List<KanbanRunItem> = emptyList(),
+    @Serializable(with = FlexibleKanbanCommentListSerializer::class) val comments: List<KanbanCommentItem> = emptyList(),
+    @Serializable(with = FlexibleKanbanEventListSerializer::class) val events: List<KanbanEventItem> = emptyList(),
+    @Serializable(with = FlexibleKanbanTaskLinksSerializer::class) val links: KanbanTaskLinks? = null,
+    @SerialName("link_tasks") @Serializable(with = FlexibleKanbanLinkTaskListSerializer::class) val linkTasks: List<KanbanLinkTaskSummary> = emptyList(),
+    @Serializable(with = FlexibleKanbanRunListSerializer::class) val runs: List<KanbanRunItem> = emptyList(),
 )
 
 @Serializable
@@ -453,13 +585,13 @@ data class KanbanUpdateTaskRequest(
 @Serializable
 data class KanbanTaskMutationResponse(
     val task: KanbanTaskCard? = null,
-    val warning: String? = null,
+    @Serializable(with = FlexibleNullableStringSerializer::class) val warning: String? = null,
 )
 
 @Serializable
 data class KanbanDeleteTaskResponse(
-    val deleted: Boolean = true,
-    @SerialName("task_id") val taskId: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class) val deleted: Boolean = true,
+    @SerialName("task_id") @Serializable(with = FlexibleStringSerializer::class) val taskId: String = "",
 )
 
 @Serializable
@@ -470,20 +602,22 @@ data class KanbanAddCommentRequest(
 
 @Serializable
 data class KanbanTaskLogResponse(
-    @SerialName("task_id") val taskId: String = "",
-    val path: String? = null,
-    val exists: Boolean = false,
-    @SerialName("size_bytes") val sizeBytes: Long = 0L,
-    val content: String = "",
-    val truncated: Boolean = false,
+    @SerialName("task_id") @Serializable(with = FlexibleStringSerializer::class) val taskId: String = "",
+    @Serializable(with = FlexibleNullableStringSerializer::class) val path: String? = null,
+    @Serializable(with = FlexibleBooleanSerializer::class) val exists: Boolean = false,
+    @SerialName("size_bytes") @Serializable(with = FlexibleLongSerializer::class) val sizeBytes: Long = 0L,
+    @Serializable(with = FlexibleStringSerializer::class) val content: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class) val truncated: Boolean = false,
 )
 
 @Serializable
 data class KanbanDispatchResponse(
-    val spawned: JsonArray = JsonArray(emptyList()),
+    val spawned: JsonElement? = null,
     val promoted: JsonElement? = null,
     val reclaimed: JsonElement? = null,
 ) {
     val spawnedCount: Int
-        get() = spawned.size
+        get() = (spawned as? JsonArray)?.size
+            ?: (spawned as? JsonPrimitive)?.let(::decodeFlexibleInt)
+            ?: 0
 }

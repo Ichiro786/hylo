@@ -15,6 +15,7 @@ object ServerRequestMethods {
     const val VAULT_CODE: String = "vault.code"
     const val VAULT_UNLOCK: String = "vault.unlock_prompt"
     const val VAULT_SAVE_LOGIN: String = "vault.save_login"
+    const val BROWSER_HANDOFF: String = "browser.handoff"
 
     val SUPPORTED_WAVE2_METHODS: Set<String> = setOf(
         APPROVAL,
@@ -24,7 +25,11 @@ object ServerRequestMethods {
         VAULT_CODE,
         VAULT_UNLOCK,
         VAULT_SAVE_LOGIN,
+        BROWSER_HANDOFF,
     )
+
+    val SUPPORTED_SERVER_REQUEST_METHODS: Set<String>
+        get() = SUPPORTED_WAVE2_METHODS
 }
 
 @Serializable
@@ -214,6 +219,36 @@ data class VaultSaveLoginRequestParams(
     val site: String = "",
 )
 
+@Serializable
+data class BrowserHandoffRequestParams(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("browser_session_id") val browserSessionId: String = "",
+    val profile: String? = null,
+    val reason: String = "",
+    val category: String = "auth",
+    val url: String = "",
+    val origin: String = "",
+    @SerialName("viewport_width") val viewportWidth: Int = 1280,
+    @SerialName("viewport_height") val viewportHeight: Int = 800,
+    @SerialName("expires_at_epoch_s") val expiresAtEpochSeconds: Long? = null,
+) {
+    val displayOrigin: String
+        get() = origin.trim().ifBlank { url.trim().ifBlank { browserSessionId.trim() } }
+}
+
+@Serializable
+data class BrowserHandoffResult(
+    val outcome: String = OUTCOME_COMPLETED,
+    val note: String? = null,
+    @SerialName("save_to_vault") val saveToVault: Boolean = false,
+) {
+    companion object {
+        const val OUTCOME_COMPLETED: String = "completed"
+        const val OUTCOME_CANCELLED: String = "cancelled"
+        const val OUTCOME_TIMED_OUT: String = "timed_out"
+    }
+}
+
 /**
  * Answer payload for one-string `sudo`, `secret`, and `vault.*` prompts (`W2-D8`, `W2-D10`).
  * `toString()` always masks `value` to `[REDACTED]`.
@@ -313,6 +348,14 @@ sealed interface ServerRequestPayload {
             get() = params.sessionId
     }
 
+    data class BrowserHandoff(
+        val params: BrowserHandoffRequestParams,
+    ) : ServerRequestPayload {
+        override val method: String = ServerRequestMethods.BROWSER_HANDOFF
+        override val sessionId: String
+            get() = params.sessionId
+    }
+
     data class Unsupported(
         override val method: String,
         override val sessionId: String = "",
@@ -348,6 +391,9 @@ fun decodeServerRequestPayload(
             )
             ServerRequestMethods.VAULT_SAVE_LOGIN -> ServerRequestPayload.VaultSaveLogin(
                 params = json.decodeFromJsonElement(VaultSaveLoginRequestParams.serializer(), params),
+            )
+            ServerRequestMethods.BROWSER_HANDOFF -> ServerRequestPayload.BrowserHandoff(
+                params = json.decodeFromJsonElement(BrowserHandoffRequestParams.serializer(), params),
             )
             else -> ServerRequestPayload.Unsupported(
                 method = method,

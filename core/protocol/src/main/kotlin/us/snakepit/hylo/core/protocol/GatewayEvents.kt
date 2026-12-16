@@ -329,6 +329,12 @@ data class CronChangedPayload(
 )
 
 @Serializable
+data class TriggersChangedPayload(
+    val profiles: List<String>? = null,
+    @SerialName("broadcast_id") val broadcastId: String? = null,
+)
+
+@Serializable
 data class SubagentEventPayload(
     val goal: String = "",
     @SerialName("task_count") val taskCount: Int = 0,
@@ -543,6 +549,12 @@ sealed interface GatewayEvent {
         override val eventName: String = EVENT_CRON_CHANGED
     }
 
+    data class TriggersChanged(
+        val payload: TriggersChangedPayload,
+    ) : GatewayEvent {
+        override val eventName: String = EVENT_TRIGGERS_CHANGED
+    }
+
     data class SubagentActivity(
         val kind: String,
         val payload: SubagentEventPayload,
@@ -621,6 +633,7 @@ sealed interface GatewayEvent {
         const val EVENT_SESSIONS_CHANGED: String = "sessions.changed"
         const val EVENT_GROUPS_CHANGED: String = "groups.changed"
         const val EVENT_CRON_CHANGED: String = "cron.changed"
+        const val EVENT_TRIGGERS_CHANGED: String = "triggers.changed"
         const val EVENT_SUBAGENT_SPAWN_REQUESTED: String = "subagent.spawn_requested"
         const val EVENT_SUBAGENT_START: String = "subagent.start"
         const val EVENT_SUBAGENT_PROGRESS: String = "subagent.progress"
@@ -716,6 +729,9 @@ fun decodeGatewayEvent(
         )
         GatewayEvent.EVENT_CRON_CHANGED -> GatewayEvent.CronChanged(
             payload = json.decodeFromJsonElement(CronChangedPayload.serializer(), payloadElement),
+        )
+        GatewayEvent.EVENT_TRIGGERS_CHANGED -> GatewayEvent.TriggersChanged(
+            payload = json.decodeFromJsonElement(TriggersChangedPayload.serializer(), payloadElement),
         )
         GatewayEvent.EVENT_SUBAGENT_SPAWN_REQUESTED,
         GatewayEvent.EVENT_SUBAGENT_START,

@@ -11,6 +11,13 @@ import us.snakepit.hylo.core.protocol.CronJobCreateRequest
 import us.snakepit.hylo.core.protocol.CronJobItem
 import us.snakepit.hylo.core.protocol.CronJobUpdateRequest
 import us.snakepit.hylo.core.protocol.CronRunsResponse
+import us.snakepit.hylo.core.protocol.EventTriggerDeliveriesResponse
+import us.snakepit.hylo.core.protocol.EventTriggerItem
+import us.snakepit.hylo.core.protocol.EventTriggerRotateSecretResponse
+import us.snakepit.hylo.core.protocol.EventTriggerTestRequest
+import us.snakepit.hylo.core.protocol.EventTriggerTestResponse
+import us.snakepit.hylo.core.protocol.EventTriggerUpsertRequest
+import us.snakepit.hylo.core.protocol.EventTriggersListResponse
 import us.snakepit.hylo.core.protocol.GatewayOkResponse
 import us.snakepit.hylo.core.protocol.KanbanAddCommentRequest
 import us.snakepit.hylo.core.protocol.KanbanBoardSnapshotResponse
@@ -428,4 +435,129 @@ suspend fun HermesGatewayRestClient.dispatchKanbanBoard(
     method = "POST",
     bodyFactory = { emptyRequestBody() },
     serializer = KanbanDispatchResponse.serializer(),
+)
+
+// ── Teammate Mode Phase 3A: Event-Driven Triggers (`/api/triggers/*`) ────────────────────────────
+
+suspend fun HermesGatewayRestClient.listEventTriggers(
+    machine: MachineEntity,
+    profile: String = "all",
+): EventTriggersListResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers"), listOf("profile" to profile)),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = EventTriggersListResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.createEventTrigger(
+    machine: MachineEntity,
+    request: EventTriggerUpsertRequest,
+): EventTriggerItem = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers")),
+    method = "POST",
+    bodyFactory = { encodeJsonBody(EventTriggerUpsertRequest.serializer(), request) },
+    serializer = EventTriggerItem.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.updateEventTrigger(
+    machine: MachineEntity,
+    triggerId: String,
+    request: EventTriggerUpsertRequest,
+): EventTriggerItem = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId)),
+    method = "PUT",
+    bodyFactory = { encodeJsonBody(EventTriggerUpsertRequest.serializer(), request) },
+    serializer = EventTriggerItem.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.deleteEventTrigger(
+    machine: MachineEntity,
+    triggerId: String,
+): GatewayOkResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId)),
+    method = "DELETE",
+    bodyFactory = { null },
+    serializer = GatewayOkResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.pauseEventTrigger(
+    machine: MachineEntity,
+    triggerId: String,
+): EventTriggerItem = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId, "pause")),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = EventTriggerItem.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.resumeEventTrigger(
+    machine: MachineEntity,
+    triggerId: String,
+): EventTriggerItem = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId, "resume")),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = EventTriggerItem.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.testEventTrigger(
+    machine: MachineEntity,
+    triggerId: String,
+    request: EventTriggerTestRequest,
+): EventTriggerTestResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId, "test")),
+    method = "POST",
+    bodyFactory = { encodeJsonBody(EventTriggerTestRequest.serializer(), request) },
+    serializer = EventTriggerTestResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.listEventTriggerDeliveries(
+    machine: MachineEntity,
+    triggerId: String,
+    limit: Int = 25,
+): EventTriggerDeliveriesResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(
+        listOf("api", "triggers", triggerId, "deliveries"),
+        listOf("limit" to limit.coerceIn(1, 100).toString()),
+    ),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = EventTriggerDeliveriesResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.rotateEventTriggerSecret(
+    machine: MachineEntity,
+    triggerId: String,
+): EventTriggerRotateSecretResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "triggers", triggerId, "rotate-secret")),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = EventTriggerRotateSecretResponse.serializer(),
 )

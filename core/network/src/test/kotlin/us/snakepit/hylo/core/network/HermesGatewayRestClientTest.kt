@@ -949,4 +949,32 @@ class HermesGatewayRestClientTest {
             assertTrue(expected.error is GatewayNetworkError.RedirectRefused)
         }
     }
+
+    @Test
+    fun malformedResponse_includesSafeStructuralPathWithoutLeakingPayloadSecrets() = runTest {
+        val secretToken = "sk-secret-token-never-leak-98765"
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/status" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"gateway_running":true,"active_sessions":"$secretToken"}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        try {
+            restClient.probeStatus(
+                baseUrl = baseUrl(),
+                allowPrivateCleartext = true,
+            )
+            fail("Expected MalformedResponse for non-integer active_sessions")
+        } catch (expected: GatewayNetworkException) {
+            val err = expected.error as? GatewayNetworkError.MalformedResponse
+            assertNotNull("Expected MalformedResponse, got ${expected.error}", err)
+            val msg = err!!.message
+            assertTrue("Expected safe field path in '$msg'", msg.contains("at $.active_sessions"))
+            assertTrue("Expected structural message not to leak secret: '$msg'", !msg.contains(secretToken))
+        }
+    }
 }

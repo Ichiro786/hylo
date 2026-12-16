@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -47,7 +49,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -215,7 +220,7 @@ fun ModelRoutingStudioPane(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Default Profile Model", style = MaterialTheme.typography.titleSmallEmphasized)
@@ -243,7 +248,7 @@ fun ModelRoutingStudioPane(
                     val info = uiState.modelInfo
                     if (info != null && info.effectiveContextLength > 0L) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CapabilityPill("ctx ${info.effectiveContextLength / 1000}k")
+                            CapabilityPill(formatContextWindowLabel(info.effectiveContextLength))
                             if (info.capabilities.supportsTools == true) CapabilityPill("tools")
                             if (info.capabilities.supportsVision == true) CapabilityPill("vision")
                             if (info.capabilities.supportsReasoning == true) CapabilityPill("reasoning")
@@ -255,6 +260,28 @@ fun ModelRoutingStudioPane(
 
         // Auxiliary Model Slots Card
         item(key = "auxiliary_models_card") {
+            var showAllAuxTasks by rememberSaveable { mutableStateOf(false) }
+            val allSlots = uiState.auxiliaryTasks
+            val customSlots = remember(allSlots) {
+                allSlots.filter { slot ->
+                    formatAuxiliarySlotTarget(
+                        provider = slot.provider,
+                        model = slot.model,
+                        effectiveProvider = slot.effective?.provider,
+                        effectiveModel = slot.effective?.model,
+                    ).second
+                }
+            }
+            val collapsedSlots = remember(allSlots, customSlots) {
+                if (customSlots.isNotEmpty() && customSlots.size < allSlots.size) {
+                    customSlots
+                } else {
+                    allSlots.take(6)
+                }
+            }
+            val canCollapse = allSlots.size > 6 && collapsedSlots.size < allSlots.size
+            val visibleSlots = if (!canCollapse || showAllAuxTasks) allSlots else collapsedSlots
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = HyloShapeTokens.LargeIncreased,
@@ -266,34 +293,72 @@ fun ModelRoutingStudioPane(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Auxiliary Task Models", style = MaterialTheme.typography.titleSmallEmphasized)
-                    if (uiState.auxiliaryTasks.isEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Auxiliary Task Models",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (canCollapse) {
+                            TextButton(
+                                onClick = { showAllAuxTasks = !showAllAuxTasks },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = if (showAllAuxTasks) {
+                                        if (customSlots.isNotEmpty() && customSlots.size < allSlots.size) {
+                                            "Custom only (${customSlots.size})"
+                                        } else {
+                                            "Show less"
+                                        }
+                                    } else {
+                                        "Show all (${allSlots.size})"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (allSlots.isEmpty()) {
                         Text(
                             text = "All auxiliary tasks inherit the main profile model.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        uiState.auxiliaryTasks.forEachIndexed { idx, slot ->
+                        visibleSlots.forEachIndexed { idx, slot ->
                             if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            val (targetDisplay, isCustomized) = formatAuxiliarySlotTarget(
+                                provider = slot.provider,
+                                model = slot.model,
+                                effectiveProvider = slot.effective?.provider,
+                                effectiveModel = slot.effective?.model,
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = slot.label?.ifBlank { slot.task } ?: slot.task,
+                                        text = formatAuxiliaryTaskTitle(slot.label, slot.task),
                                         style = MaterialTheme.typography.bodyMediumEmphasized,
                                     )
-                                    val resolvedModel = slot.model.ifBlank { slot.effective?.model ?: "auto" }
-                                    val resolvedProvider = slot.provider.ifBlank { slot.effective?.provider ?: "auto" }
                                     Text(
-                                        text = "$resolvedProvider / $resolvedModel",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = targetDisplay,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = if (isCustomized) HyloMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                                        ),
+                                        color = if (isCustomized) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -365,21 +430,62 @@ fun ModelRoutingStudioPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Degraded policy:", style = MaterialTheme.typography.labelMedium)
-                        listOf("loud", "silent").forEach { policy ->
+                        listOf("loud" to "Loud", "silent" to "Silent").forEach { (policy, label) ->
                             FilterChip(
                                 selected = moaDegradedPolicy == policy,
                                 onClick = { moaDegradedPolicy = policy },
-                                label = { Text(policy) },
+                                label = { Text(label) },
                             )
                         }
                     }
 
-                    val refCount = moa?.referenceModels?.size ?: 0
+                    val referenceModels = moa?.referenceModels.orEmpty()
                     Text(
-                        text = "$refCount configured reference model(s)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        text = "Reference models (${referenceModels.size})",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (referenceModels.isEmpty()) {
+                        Text(
+                            text = "No reference models configured.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            referenceModels.forEach { ref ->
+                                val modelLabel = when {
+                                    ref.provider.isBlank() -> ref.model
+                                    ref.model.startsWith("${ref.provider}/", ignoreCase = true) -> ref.model
+                                    else -> "${ref.provider} / ${ref.model}"
+                                }
+                                Surface(
+                                    shape = HyloShapeTokens.ExtraSmall,
+                                    color = if (ref.enabled) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = if (ref.enabled) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    },
+                                ) {
+                                    Text(
+                                        text = if (ref.enabled) modelLabel else "$modelLabel (off)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Button(
                         onClick = {
@@ -440,16 +546,38 @@ fun ModelRoutingStudioPane(
                     } else {
                         var fallbackPendingRemoval by remember { mutableStateOf<Pair<Int, String>?>(null) }
                         uiState.fallbackProviders.forEachIndexed { idx, entry ->
+                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = "${idx + 1}. ${entry.provider} / ${entry.model}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.provider.ifBlank { "auto" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = entry.model,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         fallbackPendingRemoval = idx to "${entry.provider} / ${entry.model}"
@@ -539,28 +667,54 @@ fun ModelRoutingStudioPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        uiState.credentialPool.forEach { poolProvider ->
+                        uiState.credentialPool.forEachIndexed { providerIdx, poolProvider ->
+                            if (providerIdx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            }
                             Text(
                                 text = poolProvider.provider,
                                 style = MaterialTheme.typography.labelLargeEmphasized,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             poolProvider.entries.forEach { entry ->
+                                val statusRaw = entry.lastStatus.ifBlank { "ready" }
+                                val (statusBg, statusFg) = credentialPoolStatusColors(statusRaw)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
                                         Text(
                                             text = "#${entry.index} ${entry.label.ifBlank { entry.tokenPreview }}",
                                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = "${entry.lastStatus.ifBlank { "ready" }} · ${entry.requestCount} reqs",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = statusBg,
+                                                contentColor = statusFg,
+                                            ) {
+                                                Text(
+                                                    text = statusRaw.lowercase(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = "${entry.requestCount} reqs",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = { pendingDeleteCredential = poolProvider.provider to entry.index },
@@ -637,6 +791,10 @@ fun ModelRoutingStudioPane(
                         pendingDeleteCredential = null
                         viewModel.deleteCredentialPoolKey(credToDelete.first, credToDelete.second)
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Text("Remove")
@@ -670,6 +828,74 @@ fun ModelRoutingStudioPane(
                 }
             },
         )
+    }
+}
+
+private val AUX_TASK_ACRONYMS = setOf(
+    "MCP", "QA", "UI", "UX", "AI", "ML", "API", "DB", "CI", "CD", "JSON", "SQL", "LLM", "MOA",
+)
+
+internal fun formatContextWindowLabel(contextLength: Long): String {
+    if (contextLength >= 1_000_000L) {
+        val binaryMegs = (contextLength / 1_048_576.0).roundToInt()
+        val nearestMillion = (contextLength / 1_000_000.0).roundToInt()
+        return when {
+            binaryMegs > 0 && abs(contextLength - binaryMegs * 1_048_576L) <= 65_536L ->
+                "ctx ${binaryMegs}M"
+            contextLength % 1_000_000L == 0L ->
+                "ctx ${nearestMillion}M"
+            else -> {
+                val tenths = ((contextLength / 1_000_000.0) * 10.0).roundToInt()
+                if (tenths % 10 == 0) "ctx ${tenths / 10}M" else "ctx ${tenths / 10}.${tenths % 10}M"
+            }
+        }
+    }
+    return "ctx ${contextLength / 1000}k"
+}
+
+internal fun formatAuxiliaryTaskTitle(label: String?, taskKey: String): String {
+    val trimmedLabel = label?.trim().orEmpty()
+    if (trimmedLabel.isNotEmpty() && !trimmedLabel.contains('_') && trimmedLabel.any { it.isUpperCase() || it == ' ' }) {
+        return trimmedLabel
+    }
+    val raw = trimmedLabel.ifBlank { taskKey.trim() }
+    if (raw.isEmpty()) return "Auxiliary"
+    return raw.split(Regex("[_\\-\\s]+"))
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { token ->
+            val upper = token.uppercase()
+            if (upper in AUX_TASK_ACRONYMS) upper else token.lowercase().replaceFirstChar { it.uppercase() }
+        }
+}
+
+internal fun formatAuxiliarySlotTarget(
+    provider: String,
+    model: String,
+    effectiveProvider: String?,
+    effectiveModel: String?,
+): Pair<String, Boolean> {
+    val p = provider.trim().ifBlank { effectiveProvider?.trim().orEmpty() }
+    val m = model.trim().ifBlank { effectiveModel?.trim().orEmpty() }
+    val pAuto = p.isBlank() || p.equals("auto", ignoreCase = true)
+    val mAuto = m.isBlank() || m.equals("auto", ignoreCase = true)
+    return when {
+        pAuto && mAuto -> "Auto (inherits default)" to false
+        pAuto -> m to true
+        mAuto -> "$p · auto" to true
+        m.startsWith("$p/", ignoreCase = true) -> m to true
+        else -> "$p / $m" to true
+    }
+}
+
+@Composable
+private fun credentialPoolStatusColors(status: String): Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color> {
+    return when (status.trim().lowercase()) {
+        "dead", "error", "failed", "invalid" ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        "exhausted", "rate_limited", "cooldown", "throttled" ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        else ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
 }
 

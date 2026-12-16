@@ -25,6 +25,7 @@ object StudioDeckTestTags {
     const val BANNER_REAUTH_BUTTON = "banner_reauth_button"
     const val AGENT_SWITCHER_SHEET_HEADER = "agent_switcher_sheet_header"
     const val AGENT_ROW_PREFIX = "agent_row_"
+    const val AGENT_ROW_DM_PREFIX = "agent_row_dm_"
     const val PALETTE_OPTION_PREFIX = "palette_source_option_"
     const val THEME_OPTION_PREFIX = "theme_mode_option_"
     const val AMOLED_SWITCH = "amoled_black_switch"

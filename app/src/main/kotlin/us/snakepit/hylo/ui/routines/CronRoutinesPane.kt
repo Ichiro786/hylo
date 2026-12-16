@@ -3,6 +3,7 @@
 package us.snakepit.hylo.ui.routines
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,14 +30,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,7 +49,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,8 +70,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
@@ -77,10 +85,19 @@ import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.CronBlueprintEntry
 import us.snakepit.hylo.core.protocol.CronJobItem
+import us.snakepit.hylo.core.protocol.EventTriggerItem
 import us.snakepit.hylo.core.protocol.InboxItem
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 // ── Cron Routines Tab ────────────────────────────────────────────────────────────────────────────
 
@@ -91,9 +108,31 @@ internal fun CronRoutinesPane(
     onOpenSession: (String, String, String, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var isCreateSheetOpen by remember { mutableStateOf(false) }
+    var isCreateSheetOpen by rememberSaveable { mutableStateOf(false) }
     var editingJob by remember { mutableStateOf<CronJobItem?>(null) }
     var pendingDeleteJob by remember { mutableStateOf<CronJobItem?>(null) }
+    var isCreateTriggerOpen by rememberSaveable { mutableStateOf(false) }
+    var editingTrigger by remember { mutableStateOf<EventTriggerItem?>(null) }
+    var pendingDeleteTrigger by remember { mutableStateOf<EventTriggerItem?>(null) }
+    var cronStatusFilterName by rememberSaveable { mutableStateOf(CronStatusFilter.ALL.name) }
+    val cronStatusFilter = CronStatusFilter.entries.firstOrNull { it.name == cronStatusFilterName }
+        ?: CronStatusFilter.ALL
+
+    val triggersSupported = uiState.eventTriggersUnavailableReason == null
+    val showEventsSection = (uiState.routineFilter == RoutineListFilter.ALL ||
+        uiState.routineFilter == RoutineListFilter.EVENTS) && triggersSupported
+    val showCronSection = uiState.routineFilter == RoutineListFilter.ALL ||
+        uiState.routineFilter == RoutineListFilter.SCHEDULED
+    val filteredTriggers = if (showEventsSection) uiState.filteredEventTriggers else emptyList()
+    val filteredJobs = if (showCronSection) {
+        filterCronJobsByStatus(uiState.filteredCronJobs, cronStatusFilter)
+    } else {
+        emptyList()
+    }
+    val totalAllItems = uiState.cronJobs.size + uiState.eventTriggers.size
+    val hasActiveFilters = uiState.routineSearchQuery.isNotBlank() ||
+        uiState.routineProfileFilter != null ||
+        (showCronSection && cronStatusFilter != CronStatusFilter.ALL)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -106,38 +145,273 @@ internal fun CronRoutinesPane(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "cron_header_actions") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Scheduled Routines (${uiState.cronJobs.size})",
-                        style = MaterialTheme.typography.titleMediumEmphasized,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Automated prompts & monitors across your Hermes profiles",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            val headerTitle = when (uiState.routineFilter) {
+                RoutineListFilter.EVENTS -> "Event Triggers (${filteredTriggers.size})"
+                RoutineListFilter.SCHEDULED -> "Scheduled Routines (${filteredJobs.size})"
+                RoutineListFilter.ALL -> if (uiState.eventTriggers.isNotEmpty()) {
+                    "Routines & Triggers (${filteredJobs.size + filteredTriggers.size})"
+                } else {
+                    "Scheduled Routines (${filteredJobs.size})"
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Button(
-                    onClick = { isCreateSheetOpen = true },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                        .testTag(RoutinesTestTags.NEW_CRON_BUTTON),
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("New Routine")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = headerTitle,
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (triggersSupported) {
+                                "Schedules, webhook triggers & monitors across your Hermes profiles"
+                            } else {
+                                "Recurring schedules across your Hermes profiles"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (uiState.routineFilter == RoutineListFilter.EVENTS && triggersSupported) {
+                        Button(
+                            onClick = { isCreateTriggerOpen = true },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(RoutinesTestTags.NEW_TRIGGER_BUTTON),
+                        ) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Trigger")
+                        }
+                    } else {
+                        Button(
+                            onClick = { isCreateSheetOpen = true },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(RoutinesTestTags.NEW_CRON_BUTTON),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Routine")
+                        }
+                    }
+                }
+                if (uiState.routineFilter == RoutineListFilter.ALL && triggersSupported) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        FilledTonalButton(
+                            onClick = { isCreateTriggerOpen = true },
+                            shape = HyloShapeTokens.Full,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(RoutinesTestTags.NEW_TRIGGER_BUTTON),
+                        ) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Trigger", style = MaterialTheme.typography.labelLargeEmphasized)
+                        }
+                    }
                 }
             }
         }
 
-        if (uiState.cronJobs.isEmpty()) {
+        item(key = "routine_filters_bar") {
+            val primaryFilters = if (triggersSupported) {
+                RoutineListFilter.entries
+            } else {
+                listOf(RoutineListFilter.ALL, RoutineListFilter.EVENTS)
+            }
+            val activeCount = uiState.cronJobs.count {
+                it.enabled && !it.state.equals("paused", ignoreCase = true) && !it.state.equals("error", ignoreCase = true)
+            }
+            val pausedCount = uiState.cronJobs.count {
+                !it.enabled || it.state.equals("paused", ignoreCase = true)
+            }
+            val errorCount = uiState.cronJobs.count {
+                it.state.equals("error", ignoreCase = true) || !it.lastError.isNullOrBlank()
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                primaryFilters.forEach { filter ->
+                    val countSuffix = when (filter) {
+                        RoutineListFilter.ALL -> if (totalAllItems > 0) " ($totalAllItems)" else ""
+                        RoutineListFilter.SCHEDULED -> if (uiState.cronJobs.isNotEmpty()) " (${uiState.cronJobs.size})" else ""
+                        RoutineListFilter.EVENTS -> if (uiState.eventTriggers.isNotEmpty()) " (${uiState.eventTriggers.size})" else ""
+                    }
+                    FilterChip(
+                        selected = uiState.routineFilter == filter &&
+                            (filter != RoutineListFilter.ALL || cronStatusFilter == CronStatusFilter.ALL),
+                        onClick = {
+                            viewModel.setRoutineFilter(filter)
+                            if (filter == RoutineListFilter.ALL) {
+                                cronStatusFilterName = CronStatusFilter.ALL.name
+                            }
+                        },
+                        shape = HyloShapeTokens.Full,
+                        label = {
+                            Text(
+                                text = "${filter.label}$countSuffix",
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .testTag("${RoutinesTestTags.ROUTINE_FILTER_PREFIX}${filter.name}"),
+                    )
+                }
+                if (showCronSection && uiState.cronJobs.size >= 2) {
+                    listOf(
+                        CronStatusFilter.ACTIVE to activeCount,
+                        CronStatusFilter.PAUSED to pausedCount,
+                        CronStatusFilter.ERRORS to errorCount,
+                    ).forEach { (statusOption, count) ->
+                        val isSelected = cronStatusFilter == statusOption
+                        val label = if (count > 0) "${statusOption.label} ($count)" else statusOption.label
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                cronStatusFilterName = if (isSelected) {
+                                    CronStatusFilter.ALL.name
+                                } else {
+                                    statusOption.name
+                                }
+                            },
+                            shape = HyloShapeTokens.Full,
+                            label = {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (totalAllItems >= 2 || uiState.routineSearchQuery.isNotBlank()) {
+            item(key = "routine_search_bar") {
+                OutlinedTextField(
+                    value = uiState.routineSearchQuery,
+                    onValueChange = viewModel::setRoutineSearchQuery,
+                    placeholder = {
+                        Text(
+                            text = "Search routines…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        if (uiState.routineSearchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { viewModel.setRoutineSearchQuery("") },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = "Clear routine search",
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(RoutinesTestTags.ROUTINE_SEARCH_INPUT),
+                )
+            }
+        }
+
+        if (uiState.availableRoutineProfiles.size > 1) {
+            item(key = "routine_profile_chips") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = uiState.routineProfileFilter == null,
+                        onClick = { viewModel.setRoutineProfileFilter(null) },
+                        shape = HyloShapeTokens.Full,
+                        label = { Text("All profiles", style = MaterialTheme.typography.labelMediumEmphasized) },
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    )
+                    uiState.availableRoutineProfiles.forEach { profileName ->
+                        FilterChip(
+                            selected = uiState.routineProfileFilter.equals(profileName, ignoreCase = true),
+                            onClick = { viewModel.setRoutineProfileFilter(profileName) },
+                            shape = HyloShapeTokens.Full,
+                            label = { Text("@$profileName", style = MaterialTheme.typography.labelMediumEmphasized) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag("${RoutinesTestTags.ROUTINE_PROFILE_FILTER_PREFIX}$profileName"),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (uiState.routineFilter == RoutineListFilter.EVENTS && uiState.eventTriggersUnavailableReason != null) {
+            item(key = "triggers_unavailable") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Text("Event triggers unavailable", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = uiState.eventTriggersUnavailableReason.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else if (filteredTriggers.isEmpty() && filteredJobs.isEmpty()) {
             item(key = "cron_empty") {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -151,40 +425,108 @@ internal fun CronRoutinesPane(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Schedule,
+                            imageVector = if (uiState.routineFilter == RoutineListFilter.EVENTS) {
+                                Icons.Rounded.Bolt
+                            } else {
+                                Icons.Rounded.Schedule
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(32.dp),
                         )
                         Text(
-                            text = "No scheduled routines yet",
+                            text = when {
+                                hasActiveFilters -> "No matching routines"
+                                uiState.routineFilter == RoutineListFilter.EVENTS -> "No event triggers yet"
+                                else -> "No scheduled routines yet"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            text = "Create a custom schedule or pick a ready-made template from Blueprints.",
+                            text = when {
+                                hasActiveFilters -> "Try clearing your search or profile filter."
+                                uiState.routineFilter == RoutineListFilter.EVENTS ->
+                                    "Create a webhook, email, or GitHub trigger to wake a teammate automatically."
+                                else -> "Create a custom schedule or pick a ready-made template from Blueprints."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
+                        if (hasActiveFilters) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.setRoutineSearchQuery("")
+                                    viewModel.setRoutineProfileFilter(null)
+                                    cronStatusFilterName = CronStatusFilter.ALL.name
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) {
+                                Text("Clear filters")
+                            }
+                        }
                     }
                 }
             }
         } else {
-            itemsIndexed(
-                items = uiState.cronJobs,
-                key = { _, job -> job.id.ifBlank { job.name } },
-            ) { idx, job ->
-                CronJobCard(
-                    job = job,
-                    index = idx,
-                    count = uiState.cronJobs.size,
-                    isBusy = uiState.isBusy,
-                    onTrigger = { viewModel.triggerCronRoutine(job) },
-                    onPauseOrResume = { viewModel.pauseOrResumeCronRoutine(job) },
-                    onOpenRuns = { viewModel.openCronJobRuns(job) },
-                    onEdit = { editingJob = job },
-                    onCancel = { viewModel.cancelCronRoutine(job) },
-                    onDelete = { pendingDeleteJob = job },
-                )
+            if (filteredTriggers.isNotEmpty()) {
+                if (uiState.routineFilter == RoutineListFilter.ALL && filteredJobs.isNotEmpty()) {
+                    item(key = "section_triggers_header") {
+                        Text(
+                            text = "Event Triggers (${filteredTriggers.size})",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                itemsIndexed(
+                    items = filteredTriggers,
+                    key = { _, trigger -> "trigger_${trigger.id.ifBlank { trigger.name }}" },
+                ) { idx, trigger ->
+                    EventTriggerCard(
+                        trigger = trigger,
+                        profiles = uiState.profiles,
+                        index = idx,
+                        count = filteredTriggers.size,
+                        isBusy = uiState.isBusy,
+                        onTest = { viewModel.openTriggerTestDialog(trigger) },
+                        onPauseOrResume = { viewModel.pauseOrResumeEventTrigger(trigger) },
+                        onOpenDeliveries = { viewModel.openTriggerDeliveries(trigger) },
+                        onEdit = { editingTrigger = trigger },
+                        onRotateSecret = { viewModel.rotateTriggerSecret(trigger) },
+                        onDelete = { pendingDeleteTrigger = trigger },
+                    )
+                }
+            }
+
+            if (filteredJobs.isNotEmpty()) {
+                if (uiState.routineFilter == RoutineListFilter.ALL && filteredTriggers.isNotEmpty()) {
+                    item(key = "section_cron_header") {
+                        Text(
+                            text = "Scheduled Routines (${filteredJobs.size})",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+                itemsIndexed(
+                    items = filteredJobs,
+                    key = { _, job -> "cron_${job.id.ifBlank { job.name }}" },
+                ) { idx, job ->
+                    CronJobCard(
+                        job = job,
+                        index = idx,
+                        count = filteredJobs.size,
+                        isBusy = uiState.isBusy,
+                        onTrigger = { viewModel.triggerCronRoutine(job) },
+                        onPauseOrResume = { viewModel.pauseOrResumeCronRoutine(job) },
+                        onOpenRuns = { viewModel.openCronJobRuns(job) },
+                        onEdit = { editingJob = job },
+                        onCancel = { viewModel.cancelCronRoutine(job) },
+                        onDelete = { pendingDeleteJob = job },
+                    )
+                }
             }
         }
     }
@@ -286,6 +628,132 @@ internal fun CronRoutinesPane(
             },
         )
     }
+
+    val deleteTargetTrigger = pendingDeleteTrigger
+    if (deleteTargetTrigger != null) {
+        val haptics = rememberHyloHaptics()
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTrigger = null },
+            title = { Text("Delete event trigger?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Permanently delete trigger \"${deleteTargetTrigger.displayTitle}\"?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics(HyloHapticEvent.REJECT)
+                        pendingDeleteTrigger = null
+                        viewModel.deleteEventTrigger(deleteTargetTrigger)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteTrigger = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (isCreateTriggerOpen) {
+        EventTriggerEditorSheet(
+            existingTrigger = null,
+            profiles = uiState.profiles,
+            activeProfileName = uiState.activeProfileName,
+            deliveryTargets = uiState.deliveryTargets.map { it.id },
+            isBusy = uiState.isBusy,
+            onDismiss = { isCreateTriggerOpen = false },
+            onSave = { name, source, profile, filterExpr, prompt, deliver, cooldown, maxRuns ->
+                viewModel.createEventTrigger(
+                    name = name,
+                    source = source,
+                    profile = profile,
+                    filterExpr = filterExpr,
+                    prompt = prompt,
+                    deliver = deliver,
+                    cooldownSeconds = cooldown,
+                    maxRunsPerDay = maxRuns,
+                    onComplete = { isCreateTriggerOpen = false },
+                )
+            },
+        )
+    }
+
+    editingTrigger?.let { trigger ->
+        EventTriggerEditorSheet(
+            existingTrigger = trigger,
+            profiles = uiState.profiles,
+            activeProfileName = uiState.activeProfileName,
+            deliveryTargets = uiState.deliveryTargets.map { it.id },
+            isBusy = uiState.isBusy,
+            onRotateSecret = { viewModel.rotateTriggerSecret(trigger) },
+            onDismiss = { editingTrigger = null },
+            onSave = { name, source, profile, filterExpr, prompt, deliver, cooldown, maxRuns ->
+                viewModel.updateEventTrigger(
+                    trigger = trigger,
+                    name = name,
+                    source = source,
+                    profile = profile,
+                    filterExpr = filterExpr,
+                    prompt = prompt,
+                    deliver = deliver,
+                    cooldownSeconds = cooldown,
+                    maxRunsPerDay = maxRuns,
+                    onComplete = { editingTrigger = null },
+                )
+            },
+        )
+    }
+
+    uiState.selectedTriggerForDeliveries?.let { trigger ->
+        EventTriggerDeliveriesSheet(
+            trigger = trigger,
+            deliveries = uiState.selectedTriggerDeliveries,
+            isLoading = uiState.isLoadingTriggerDeliveries,
+            onDismiss = viewModel::dismissTriggerDeliveries,
+            onOpenSession = { sessionId, title ->
+                viewModel.dismissTriggerDeliveries()
+                onOpenSession(
+                    uiState.machine?.machineId.orEmpty(),
+                    trigger.effectiveProfile,
+                    sessionId,
+                    title,
+                    "",
+                )
+            },
+        )
+    }
+
+    uiState.activeTestTrigger?.let { trigger ->
+        EventTriggerTestDialog(
+            trigger = trigger,
+            lastResult = uiState.lastTriggerTestResult,
+            isBusy = uiState.isBusy,
+            onRunTest = { jsonPayload -> viewModel.runEventTriggerTest(trigger, jsonPayload) },
+            onDismiss = viewModel::dismissTriggerTestDialog,
+        )
+    }
+
+    uiState.revealedTriggerSecret?.let { (secret, url) ->
+        EventTriggerSecretDialog(
+            secret = secret,
+            webhookUrl = url,
+            onDismiss = viewModel::clearRevealedTriggerSecret,
+        )
+    }
 }
 
 @Composable
@@ -380,15 +848,31 @@ private fun CronJobCard(
             }
 
             if (!job.nextRunAt.isNullOrBlank() || !job.lastRunAt.isNullOrBlank()) {
-                Text(
-                    text = buildString {
-                        if (!job.nextRunAt.isNullOrBlank()) append("Next: ${job.nextRunAt}")
-                        if (!job.nextRunAt.isNullOrBlank() && !job.lastRunAt.isNullOrBlank()) append("  •  ")
-                        if (!job.lastRunAt.isNullOrBlank()) append("Last: ${job.lastRunAt}")
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val nextLabel = job.nextRunAt?.takeIf { it.isNotBlank() }?.let { "Next: ${formatRoutineTimestamp(it)}" }
+                val lastLabel = job.lastRunAt?.takeIf { it.isNotBlank() }?.let { "Last: ${formatRoutineTimestamp(it)}" }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    nextLabel?.let { label ->
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    lastLabel?.let { label ->
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
 
             if (!job.lastError.isNullOrBlank()) {
@@ -514,6 +998,10 @@ private fun CronJobEditorSheet(
     var deliver by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.deliverDisplay ?: "local") }
     var model by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.model.orEmpty()) }
     var workdir by rememberSaveable(existingJob?.id) { mutableStateOf(existingJob?.workdir.orEmpty()) }
+    var showAdvanced by rememberSaveable(existingJob?.id) { mutableStateOf(false) }
+    val (channelTargets, teammateTargets) = remember(deliveryTargets) {
+        partitionDeliveryTargets(deliveryTargets)
+    }
     val haptics = rememberHyloHaptics()
 
     val sheetState = rememberBottomSheetState(
@@ -549,25 +1037,34 @@ private fun CronJobEditorSheet(
             OutlinedTextField(
                 value = schedule,
                 onValueChange = { schedule = it },
-                label = { Text("Schedule (cron expr or 'every 30m', '0 9 * * *')") },
+                label = { Text("Schedule") },
+                supportingText = { Text("Cron expression or interval like 'every 30m'") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(RoutinesTestTags.CRON_SHEET_SCHEDULE),
             )
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("every 30m", "every 2h", "0 9 * * *", "0 9 * * 1-5").forEach { preset ->
+                listOf(
+                    "Every 30m" to "every 30m",
+                    "Every 2h" to "every 2h",
+                    "Daily 9 AM" to "0 9 * * *",
+                    "Weekdays 9 AM" to "0 9 * * 1-5",
+                ).forEach { (presetLabel, presetExpr) ->
                     FilterChip(
-                        selected = schedule.trim() == preset,
-                        onClick = { schedule = preset },
+                        selected = schedule.trim() == presetExpr,
+                        onClick = { schedule = presetExpr },
                         label = {
                             Text(
-                                text = preset,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                text = presetLabel,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         },
                     )
@@ -590,34 +1087,68 @@ private fun CronJobEditorSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                (deliveryTargets + listOf("local", "inbox")).distinct().forEach { target ->
+                channelTargets.forEach { (wireValue, label) ->
                     FilterChip(
-                        selected = deliver == target,
-                        onClick = { deliver = target },
-                        label = { Text(target) },
+                        selected = deliver.equals(wireValue, ignoreCase = true),
+                        onClick = { deliver = wireValue },
+                        label = { Text(label, maxLines = 1, softWrap = false) },
                     )
                 }
             }
 
+            if (teammateTargets.isNotEmpty()) {
+                Text(
+                    text = "Teammate Chat",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    teammateTargets.forEach { (wireValue, label) ->
+                        FilterChip(
+                            selected = deliver.equals(wireValue, ignoreCase = true),
+                            onClick = { deliver = wireValue },
+                            label = { Text(label, maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
+            }
+
             if (existingJob == null) {
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("Model Override (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = workdir,
-                    onValueChange = { workdir = it },
-                    label = { Text("Working Directory (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        if (showAdvanced) "Hide advanced options" else "Advanced options (model & workdir)",
+                    )
+                }
+                if (showAdvanced) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = { Text("Model Override (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = workdir,
+                        onValueChange = { workdir = it },
+                        label = { Text("Working Directory (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             Row(
@@ -634,7 +1165,7 @@ private fun CronJobEditorSheet(
                         haptics(HyloHapticEvent.CONFIRM)
                         onSave(name, schedule, prompt, deliver, model, workdir)
                     },
-                    enabled = !isBusy && schedule.isNotBlank(),
+                    enabled = !isBusy && schedule.isNotBlank() && (existingJob != null || prompt.isNotBlank()),
                     modifier = Modifier.testTag(RoutinesTestTags.CRON_SHEET_SUBMIT),
                 ) {
                     Text(if (existingJob == null) "Create Routine" else "Save Changes")
@@ -806,20 +1337,28 @@ internal fun BlueprintsGalleryPane(
     ) {
         if (uiState.blueprintCategories.isNotEmpty()) {
             item(key = "blueprint_categories") {
-                FlowRow(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     FilterChip(
                         selected = uiState.blueprintCategoryFilter == null,
                         onClick = { viewModel.setBlueprintCategoryFilter(null) },
-                        label = { Text("All (${uiState.blueprints.size})") },
+                        label = { Text("All (${uiState.blueprints.size})", maxLines = 1, softWrap = false) },
                     )
                     uiState.blueprintCategories.forEach { category ->
                         FilterChip(
                             selected = uiState.blueprintCategoryFilter.equals(category, ignoreCase = true),
                             onClick = { viewModel.setBlueprintCategoryFilter(category) },
-                            label = { Text(category) },
+                            label = {
+                                Text(
+                                    text = formatBlueprintCategory(category),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
                         )
                     }
                 }
@@ -882,7 +1421,7 @@ internal fun BlueprintsGalleryPane(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                 ) {
                                     Text(
-                                        text = blueprint.category,
+                                        text = formatBlueprintCategory(blueprint.category),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -900,7 +1439,7 @@ internal fun BlueprintsGalleryPane(
                         val scheduleLabel = blueprint.scheduleHuman.ifBlank { blueprint.schedule }
                         if (scheduleLabel.isNotBlank()) {
                             Text(
-                                text = "Schedule: $scheduleLabel",
+                                text = "Schedule: ${scheduleLabel.trim().replaceFirstChar { it.uppercase() }}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -1084,21 +1623,34 @@ internal fun CronInboxPane(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.Inbox,
+                        AgentPolygonAvatar(
+                            shapeId = AgentShapeId.CLOVER_4,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
+                            visualSize = 56.dp,
+                            content = {
+                                Icon(
+                                    Icons.Rounded.Inbox,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            },
                         )
-                        Text("Routine Inbox is clear", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Cron runs configured with deliver=inbox appear here for review.",
+                            text = "Routine Inbox is clear",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Scheduled runs delivered to Inbox will appear here for review.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -1221,4 +1773,109 @@ private fun InboxEntryCard(
             }
         }
     }
+}
+
+internal enum class CronStatusFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    PAUSED("Paused"),
+    ERRORS("Errors"),
+}
+
+internal fun filterCronJobsByStatus(
+    jobs: List<CronJobItem>,
+    filter: CronStatusFilter,
+): List<CronJobItem> = when (filter) {
+    CronStatusFilter.ALL -> jobs
+    CronStatusFilter.ACTIVE -> jobs.filter {
+        it.enabled && !it.state.equals("paused", ignoreCase = true) && !it.state.equals("error", ignoreCase = true)
+    }
+    CronStatusFilter.PAUSED -> jobs.filter {
+        !it.enabled || it.state.equals("paused", ignoreCase = true)
+    }
+    CronStatusFilter.ERRORS -> jobs.filter {
+        it.state.equals("error", ignoreCase = true) || !it.lastError.isNullOrBlank()
+    }
+}
+
+internal fun formatBlueprintCategory(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    if (!clean.contains('_') && clean.any { it.isUpperCase() }) {
+        return clean
+    }
+    return clean.split(Regex("[_\\-\\s]+"))
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { token ->
+            token.lowercase().replaceFirstChar { it.uppercase() }
+        }
+}
+
+internal fun partitionDeliveryTargets(
+    rawTargets: List<String>,
+): Pair<List<Pair<String, String>>, List<Pair<String, String>>> {
+    val deduped = linkedMapOf<String, String>()
+    rawTargets.map { it.trim() }.filter { it.isNotEmpty() }.forEach { item ->
+        deduped.putIfAbsent(item.lowercase(Locale.ROOT), item)
+    }
+    if ("local" !in deduped) {
+        deduped["local"] = "local"
+    }
+    val hasInbox = deduped.keys.any {
+        it == "inbox" || it == "hermes_inbox" || it.startsWith("hermes_inbox:")
+    }
+    if (!hasInbox) {
+        deduped["inbox"] = "inbox"
+    }
+
+    val channels = mutableListOf<Pair<String, String>>()
+    val teammates = mutableListOf<Pair<String, String>>()
+    for (wireValue in deduped.values) {
+        val lower = wireValue.lowercase(Locale.ROOT)
+        if (lower.startsWith("bot-chat:")) {
+            val profile = wireValue.substringAfter(":").trim()
+            val label = if (profile.isEmpty()) {
+                wireValue
+            } else {
+                "@${AgentProfileEntity.formatDefaultProfileDisplayName(profile)}"
+            }
+            teammates += wireValue to label
+        } else {
+            val label = when {
+                lower == "local" -> "Local"
+                lower == "inbox" || lower == "hermes_inbox" -> "Inbox"
+                lower.startsWith("hermes_inbox:") -> {
+                    val sub = wireValue.substringAfter(":").trim()
+                    if (sub.isEmpty()) "Inbox" else "Inbox: ${formatBlueprintCategory(sub)}"
+                }
+                lower == "google_chat" -> "Google Chat"
+                lower == "matrix" -> "Matrix"
+                lower == "slack" -> "Slack"
+                else -> wireValue.split(Regex("[_\\-]+"))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ") { it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+            }
+            channels += wireValue to label
+        }
+    }
+    return channels to teammates
+}
+
+internal fun formatRoutineTimestamp(
+    raw: String,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    val zoned = runCatching { OffsetDateTime.parse(clean).atZoneSameInstant(zoneId) }.getOrNull()
+        ?: runCatching { Instant.parse(clean).atZone(zoneId) }.getOrNull()
+        ?: runCatching { LocalDateTime.parse(clean).atZone(zoneId) }.getOrNull()
+        ?: return clean
+    val currentYear = ZonedDateTime.now(zoneId).year
+    val pattern = if (zoned.year == currentYear) {
+        "EEE, MMM d, h:mm a"
+    } else {
+        "MMM d, yyyy, h:mm a"
+    }
+    return zoned.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
 }

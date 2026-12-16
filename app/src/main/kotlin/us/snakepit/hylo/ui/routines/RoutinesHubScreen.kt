@@ -112,7 +112,7 @@ fun RoutinesHubScreen(
             }
         }
 
-        if (uiState.isLoading && uiState.cronJobs.isEmpty() && uiState.blueprints.isEmpty() && uiState.kanbanColumns.isEmpty() && uiState.inboxItems.isEmpty()) {
+        if (uiState.isLoading && uiState.cronJobs.isEmpty() && uiState.eventTriggers.isEmpty() && uiState.blueprints.isEmpty() && uiState.kanbanColumns.isEmpty() && uiState.inboxItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)

@@ -47,6 +47,7 @@ import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.genui.state.LivingBoardOccurrence
 import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
+import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
@@ -55,6 +56,7 @@ import us.snakepit.hylo.core.network.sendRpc
 import us.snakepit.hylo.core.network.uploadChatFile
 import us.snakepit.hylo.core.protocol.ApprovalResult
 import us.snakepit.hylo.core.protocol.AttachedImageResult
+import us.snakepit.hylo.core.protocol.BrowserHandoffResult
 import us.snakepit.hylo.core.protocol.CanonicalAttachment
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
 import us.snakepit.hylo.core.protocol.CanonicalResumeParams
@@ -73,6 +75,11 @@ import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.ImageAttachBytesParams
 import us.snakepit.hylo.core.protocol.ImageDetachParams
 import us.snakepit.hylo.core.protocol.ImageDetachResult
+import us.snakepit.hylo.core.protocol.InboxItem
+import us.snakepit.hylo.core.protocol.InboxListParams
+import us.snakepit.hylo.core.protocol.InboxListResult
+import us.snakepit.hylo.core.protocol.InboxReadParams
+import us.snakepit.hylo.core.protocol.InboxReadResult
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.ModelOptionProvider
 import us.snakepit.hylo.core.protocol.ModelOptionsParams
@@ -175,6 +182,8 @@ private data class ActiveThreadWorkingState(
     val isLoadingCheckpoints: Boolean = false,
     val isRestoringCheckpoint: Boolean = false,
     val exportedMarkdownEvent: SessionExportResult? = null,
+    val routineDeliveries: List<InboxItem> = emptyList(),
+    val unreadRoutineCount: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -195,6 +204,7 @@ class ChatThreadViewModel internal constructor(
     private val restClient: HermesGatewayRestClient? = null,
     private val fileAttachmentReader: FileAttachmentReader? = null,
     private val cameraCaptureCleanup: (String?) -> Unit = {},
+    val browserStreamClientFactory: BrowserStreamClientFactory? = null,
 ) : ViewModel() {
 
     @Inject
@@ -208,6 +218,7 @@ class ChatThreadViewModel internal constructor(
         genUiBoardRepository: GenUiBoardRepository,
         genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
         restClient: HermesGatewayRestClient,
+        browserStreamClientFactory: BrowserStreamClientFactory,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -220,6 +231,7 @@ class ChatThreadViewModel internal constructor(
         restClient = restClient,
         fileAttachmentReader = AndroidFileAttachmentReader(context),
         cameraCaptureCleanup = { CameraCaptureStorage.deleteIfInsideCameraCaptureDir(context, it) },
+        browserStreamClientFactory = browserStreamClientFactory,
     )
 
     private val workingState = MutableStateFlow(ActiveThreadWorkingState())
@@ -318,6 +330,9 @@ class ChatThreadViewModel internal constructor(
 
         val activeSid = work.activeSessionId
         val storedSid = work.storedSessionId
+        val canonicalId = matchingProfile?.canonicalSessionId?.takeIf { it.isNotBlank() }
+        val isCanonicalTeammateThread = canonicalId != null &&
+            (canonicalId == activeSid || canonicalId == storedSid)
         val matchingRequests = if (activeSid.isNullOrBlank()) {
             emptyList()
         } else {
@@ -329,7 +344,9 @@ class ChatThreadViewModel internal constructor(
         }
 
         val inlineRequests = matchingRequests.filter { req ->
-            req.payload is ServerRequestPayload.Approval || req.payload is ServerRequestPayload.Clarify
+            req.payload is ServerRequestPayload.Approval ||
+                req.payload is ServerRequestPayload.Clarify ||
+                req.payload is ServerRequestPayload.BrowserHandoff
         }
         val firstSecretRequest = matchingRequests.firstOrNull { req ->
             req.payload is ServerRequestPayload.Sudo ||
@@ -345,6 +362,7 @@ class ChatThreadViewModel internal constructor(
 
         ChatThreadUiState(
             machineId = resolvedMachineId,
+            activeMachine = primaryMachine?.takeIf { it.machineId == resolvedMachineId } ?: primaryMachine,
             profileName = resolvedProfileName,
             activeSessionId = activeSid,
             storedSessionId = storedSid,
@@ -394,6 +412,9 @@ class ChatThreadViewModel internal constructor(
             isLoadingCheckpoints = work.isLoadingCheckpoints,
             isRestoringCheckpoint = work.isRestoringCheckpoint,
             exportedMarkdownEvent = work.exportedMarkdownEvent,
+            isCanonicalTeammateThread = isCanonicalTeammateThread,
+            routineDeliveries = if (isCanonicalTeammateThread) work.routineDeliveries else emptyList(),
+            unreadRoutineCount = if (isCanonicalTeammateThread) work.unreadRoutineCount else 0,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -419,6 +440,35 @@ class ChatThreadViewModel internal constructor(
         viewModelScope.launch {
             gatewaySessionEngine.events.collect { envelope ->
                 handleIncomingEventEnvelope(envelope)
+            }
+        }
+
+        // Load routine deliveries whenever viewing a teammate's canonical DM thread.
+        viewModelScope.launch {
+            combine(
+                uiState.map {
+                    Triple(
+                        it.machineId,
+                        it.profileName,
+                        it.isCanonicalTeammateThread,
+                    )
+                }.distinctUntilChanged(),
+                gatewaySessionEngine.connectionState.map { it is ConnectionStatus.Connected }.distinctUntilChanged(),
+            ) { target, connected ->
+                target to connected
+            }.collect { (target, connected) ->
+                val (machineId, profileName, isCanonical) = target
+                if (connected && isCanonical && machineId.isNotBlank() && profileName.isNotBlank()) {
+                    refreshRoutineDeliveries(machineId = machineId, profileName = profileName)
+                } else if (!isCanonical) {
+                    workingState.update {
+                        if (it.routineDeliveries.isEmpty() && it.unreadRoutineCount == 0) {
+                            it
+                        } else {
+                            it.copy(routineDeliveries = emptyList(), unreadRoutineCount = 0)
+                        }
+                    }
+                }
             }
         }
 
@@ -664,6 +714,92 @@ class ChatThreadViewModel internal constructor(
                 machineId = it.machineId,
                 profileName = it.profileName,
             )
+        }
+    }
+
+    fun markRoutineDeliveryRead(sessionId: String) {
+        val state = workingState.value
+        val machineId = state.machineId
+        val profileName = state.profileName
+        if (machineId.isBlank() || sessionId.isBlank()) return
+        workingState.update { cur ->
+            val updated = cur.routineDeliveries.map { item ->
+                if (item.sessionId == sessionId) item.copy(unread = false) else item
+            }
+            cur.copy(
+                routineDeliveries = updated,
+                unreadRoutineCount = updated.count { it.unread },
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                gatewaySessionEngine.sendRpc<InboxReadParams, InboxReadResult>(
+                    machineId = machineId,
+                    method = GatewayMethods.INBOX_READ,
+                    params = InboxReadParams(
+                        profile = profileName,
+                        sessionId = sessionId,
+                        read = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun markAllRoutineDeliveriesRead() {
+        val unreadIds = workingState.value.routineDeliveries
+            .filter { it.unread && it.sessionId.isNotBlank() }
+            .map { it.sessionId }
+        if (unreadIds.isEmpty()) return
+        val state = workingState.value
+        val machineId = state.machineId
+        val profileName = state.profileName
+        workingState.update { cur ->
+            cur.copy(
+                routineDeliveries = cur.routineDeliveries.map { it.copy(unread = false) },
+                unreadRoutineCount = 0,
+            )
+        }
+        viewModelScope.launch {
+            for (sid in unreadIds) {
+                runCatching {
+                    gatewaySessionEngine.sendRpc<InboxReadParams, InboxReadResult>(
+                        machineId = machineId,
+                        method = GatewayMethods.INBOX_READ,
+                        params = InboxReadParams(
+                            profile = profileName,
+                            sessionId = sid,
+                            read = true,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshRoutineDeliveries(
+        machineId: String,
+        profileName: String,
+    ) {
+        try {
+            val result = gatewaySessionEngine.sendRpc<InboxListParams, InboxListResult>(
+                machineId = machineId,
+                method = GatewayMethods.INBOX_LIST,
+                params = InboxListParams(profile = profileName, limit = 15),
+            )
+            val current = workingState.value
+            if (current.machineId == machineId && current.profileName == profileName) {
+                workingState.update {
+                    it.copy(
+                        routineDeliveries = result.items,
+                        unreadRoutineCount = result.unreadCount,
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Legacy hosts without inbox.list keep the strip cleanly hidden.
         }
     }
 
@@ -1769,6 +1905,20 @@ class ChatThreadViewModel internal constructor(
         )
     }
 
+    fun respondBrowserHandoff(
+        requestId: String,
+        result: BrowserHandoffResult,
+    ) {
+        val sent = gatewaySessionEngine.respondServerRequest(
+            id = requestId,
+            result = result,
+            serializer = BrowserHandoffResult.serializer(),
+        )
+        if (!sent) {
+            workingState.update { it.copy(dismissedRequestIds = it.dismissedRequestIds + requestId) }
+        }
+    }
+
     fun rejectSecretRequest(requestId: String) {
         val sentOverSocket = gatewaySessionEngine.rejectServerRequest(
             id = requestId,
@@ -2132,9 +2282,26 @@ class ChatThreadViewModel internal constructor(
 
     private fun handleIncomingEventEnvelope(envelope: GatewayEventEnvelope) {
         val cur = workingState.value
+        val evt = envelope.event
+        if (evt is GatewayEvent.CronChanged) {
+            val snapshotState = uiState.value
+            if (
+                snapshotState.isCanonicalTeammateThread &&
+                snapshotState.machineId.isNotBlank() &&
+                snapshotState.profileName.isNotBlank() &&
+                gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected
+            ) {
+                viewModelScope.launch {
+                    refreshRoutineDeliveries(
+                        machineId = snapshotState.machineId,
+                        profileName = snapshotState.profileName,
+                    )
+                }
+            }
+            return
+        }
         val activeSid = cur.activeSessionId ?: return
         val envSid = envelope.sessionId
-        val evt = envelope.event
         val payloadSessionIds = when (evt) {
             is GatewayEvent.SessionTitle -> evt.payload.candidateSessionIds()
             else -> emptySet()

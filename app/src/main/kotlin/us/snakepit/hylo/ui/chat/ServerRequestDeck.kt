@@ -99,6 +99,7 @@ import us.snakepit.hylo.core.protocol.ApprovalChoice
 import us.snakepit.hylo.core.protocol.ApprovalKind
 import us.snakepit.hylo.core.protocol.ApprovalRequestParams
 import us.snakepit.hylo.core.protocol.ApprovalResult
+import us.snakepit.hylo.core.protocol.BrowserHandoffRequestParams
 import us.snakepit.hylo.core.protocol.ClarifyQuestion
 import us.snakepit.hylo.core.protocol.ClarifyRequestParams
 import us.snakepit.hylo.core.protocol.ClarifyResult
@@ -116,6 +117,8 @@ fun ServerRequestDeck(
     onRespondApproval: (requestId: String, result: ApprovalResult) -> Unit,
     onRespondClarify: (requestId: String, result: ClarifyResult) -> Unit,
     modifier: Modifier = Modifier,
+    onTakeBrowserControl: (request: PendingServerRequest, params: BrowserHandoffRequestParams) -> Unit = { _, _ -> },
+    onCancelBrowserHandoff: (requestId: String) -> Unit = {},
 ) {
     val frontRequest = inlineRequests.firstOrNull() ?: return
     val totalCount = inlineRequests.size
@@ -143,7 +146,187 @@ fun ServerRequestDeck(
             )
         }
 
+        is ServerRequestPayload.BrowserHandoff -> {
+            BrowserHandoffCard(
+                requestId = frontRequest.id,
+                params = payload.params,
+                queueIndex = 0,
+                queueTotal = totalCount,
+                onTakeControl = { onTakeBrowserControl(frontRequest, payload.params) },
+                onCancel = { onCancelBrowserHandoff(frontRequest.id) },
+                modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+            )
+        }
+
         else -> Unit
+    }
+}
+
+/**
+ * Interactive M3E card for `browser.handoff` requests (`Teammate Mode Phase 2`): gives a single
+ * **Take Control** tap to open the `FLAG_SECURE` live browser sheet, or **Cancel** to decline.
+ */
+@Composable
+fun BrowserHandoffCard(
+    requestId: String,
+    params: BrowserHandoffRequestParams,
+    onTakeControl: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    queueIndex: Int = 0,
+    queueTotal: Int = 1,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptics = rememberHyloHaptics()
+    var remainingSeconds by remember(requestId, params.expiresAtEpochSeconds) {
+        mutableLongStateOf(
+            params.expiresAtEpochSeconds?.let { (it - (System.currentTimeMillis() / 1_000L)).coerceAtLeast(0L) } ?: -1L,
+        )
+    }
+
+    LaunchedEffect(requestId, params.expiresAtEpochSeconds) {
+        val expiresAt = params.expiresAtEpochSeconds ?: return@LaunchedEffect
+        while (true) {
+            val left = (expiresAt - (System.currentTimeMillis() / 1_000L)).coerceAtLeast(0L)
+            remainingSeconds = left
+            if (left <= 0L) break
+            delay(1_000L)
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(ChatTestTags.SERVER_REQ_BROWSER_HANDOFF_CARD),
+        shape = HyloShapeTokens.LargeIncreased,
+        color = colorScheme.surfaceContainerHigh,
+        contentColor = colorScheme.onSurface,
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = null,
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Browser handoff",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (queueTotal > 1) {
+                    QueueCounterBadge(index = queueIndex, total = queueTotal)
+                }
+                if (remainingSeconds >= 0L) {
+                    val mins = remainingSeconds / 60L
+                    val secs = remainingSeconds % 60L
+                    Surface(
+                        shape = HyloShapeTokens.ExtraSmall,
+                        color = colorScheme.secondaryContainer,
+                        contentColor = colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%d:%02d", mins, secs),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Surface(
+                    shape = HyloShapeTokens.ExtraSmall,
+                    color = colorScheme.primaryContainer,
+                    contentColor = colorScheme.onPrimaryContainer,
+                ) {
+                    Text(
+                        text = params.category.ifBlank { "BROWSER" }.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            if (params.reason.isNotBlank()) {
+                Text(
+                    text = params.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (params.displayOrigin.isNotBlank()) {
+                Surface(
+                    shape = HyloShapeTokens.Small,
+                    color = colorScheme.surfaceContainerLowest,
+                    contentColor = colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = params.displayOrigin,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        haptics(HyloHapticEvent.TICK)
+                        onCancel()
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(ChatTestTags.BROWSER_HANDOFF_CANCEL_BUTTON),
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+                Button(
+                    onClick = {
+                        haptics(HyloHapticEvent.TAP)
+                        onTakeControl()
+                    },
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(ChatTestTags.BROWSER_HANDOFF_TAKE_CONTROL_BUTTON),
+                ) {
+                    Text("Take Control", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            }
+        }
     }
 }
 

@@ -351,7 +351,13 @@ class GatewaySessionEngineTest {
                                 "model": "gemini-4-carbon",
                                 "provider": "google",
                                 "is_default": false,
-                                "gateway_running": true
+                                "gateway_running": true,
+                                "bot_title": "Coder DM",
+                                "canonical_session": {
+                                  "id": "sess-canon-coder",
+                                  "title": "Coder DM",
+                                  "last_active": 1797250000.0
+                                }
                               }
                             ],
                             "bot_mode_protocol": true,
@@ -426,6 +432,14 @@ class GatewaySessionEngineTest {
                 thirdFrame["method"]?.jsonPrimitive?.content,
             ),
         )
+        val profilesListFrame = listOf(secondFrame, thirdFrame)
+            .first { it["method"]?.jsonPrimitive?.content == GatewayMethods.PROFILES_LIST }
+        assertEquals(
+            true,
+            profilesListFrame["params"]?.jsonObject?.get("include_sessions")?.jsonPrimitive?.booleanOrNull,
+        )
+        assertTrue(engine.hasServerCapability("sessions-v1"))
+        assertEquals(setOf("sessions-v1"), engine.serverCapabilities.value)
 
         val profiles = agentProfileDao.getProfilesForMachine(machine.machineId).associateBy { it.profileName }
         assertEquals(2, profiles.size)
@@ -433,10 +447,13 @@ class GatewaySessionEngineTest {
         val coder = profiles.getValue("coder")
         assertEquals("Software Engineer", coder.displayName)
         assertEquals("gemini-4-carbon", coder.modelName)
+        assertEquals("sess-canon-coder", coder.canonicalSessionId)
+        assertEquals("Coder DM", coder.botTitle)
         assertEquals(AgentIdentityDefaults.PLUM_EDITORIAL_ARGB, coder.seedColorArgb)
         assertEquals("GEM", coder.shapeId)
 
         engine.disconnect()
+        assertTrue(engine.serverCapabilities.value.isEmpty())
     }
 
     @Test

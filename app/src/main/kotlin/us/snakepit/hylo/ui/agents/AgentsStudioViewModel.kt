@@ -84,9 +84,6 @@ import us.snakepit.hylo.core.network.updateSkillContent
 import us.snakepit.hylo.core.network.lockSkill
 import us.snakepit.hylo.core.protocol.AgentPluginHubItem
 import us.snakepit.hylo.core.protocol.AuxiliaryTaskSlot
-import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
-import us.snakepit.hylo.core.protocol.CanonicalCreateParams
-import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.CredentialPoolAddRequest
 import us.snakepit.hylo.core.protocol.CredentialPoolProvider
 import us.snakepit.hylo.core.protocol.GatewayEvent
@@ -147,6 +144,7 @@ import us.snakepit.hylo.core.protocol.SkillHubUpdateEntry
 import us.snakepit.hylo.core.protocol.ToolsetSummaryItem
 import us.snakepit.hylo.core.protocol.UsageBarsParams
 import us.snakepit.hylo.core.protocol.UsageBarsResult
+import us.snakepit.hylo.ui.chat.CanonicalTeammateCoordinator
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -221,6 +219,11 @@ class AgentsStudioViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val working = MutableStateFlow(StudioWorkingState())
+    private val teammateCoordinator = CanonicalTeammateCoordinator(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+    )
     private var currentMachine: MachineEntity? = null
     private var mcpOAuthPollJob: Job? = null
     private var bgActionPollJob: Job? = null
@@ -807,7 +810,7 @@ class AgentsStudioViewModel @Inject constructor(
 
     /**
      * Resolves an agent's canonical Bot Chat session from `profiles.list(include_sessions = true)`
-     * or creates one cleanly via `session.create(title = "Bot Chat")`, then invokes [onOpenBotChat].
+     * or Room cache, or creates one cleanly via [CanonicalTeammateCoordinator], then invokes [onOpenBotChat].
      */
     fun openCanonicalBotChat(
         profile: AgentProfileEntity,
@@ -816,40 +819,25 @@ class AgentsStudioViewModel @Inject constructor(
         viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val existingCanonical = working.value.canonicalSessionsByProfile[profile.profileName]
-            val existingId = existingCanonical?.resolvedId?.takeIf { it.isNotBlank() }
-                ?: existingCanonical?.id?.takeIf { it.isNotBlank() }
-            if (existingId != null) {
-                machineDao.updateActiveProfile(machine.machineId, profile.profileName)
-                onOpenBotChat(
-                    machine.machineId,
-                    profile.profileName,
-                    existingId,
-                    existingCanonical?.title?.ifBlank { "Bot Chat" } ?: "Bot Chat",
-                    profile.modelName,
-                )
-                return@launch
+            val hasFastId = existingCanonical?.resolvedId?.isNotBlank() == true ||
+                existingCanonical?.id?.isNotBlank() == true ||
+                !profile.canonicalSessionId.isNullOrBlank()
+            if (!hasFastId) {
+                working.update { it.copy(isMutatingProfile = true) }
             }
-            working.update { it.copy(isMutatingProfile = true) }
             try {
-                val created = gatewaySessionEngine.sendRpc<CanonicalCreateParams, CanonicalSnapshot>(
+                val target = teammateCoordinator.resolveOrCreateCanonicalThread(
                     machineId = machine.machineId,
-                    method = GatewayMethods.SESSION_CREATE,
-                    params = CanonicalCreateParams(
-                        profile = profile.profileName,
-                        requestId = UUID.randomUUID().toString(),
-                        source = CanonicalCreateParams.DEFAULT_DRAWING_SOURCE,
-                        title = "Bot Chat",
-                        client = CanonicalClientIdentity.hylo(),
-                    ),
+                    profile = profile,
+                    knownCanonical = existingCanonical,
                 )
-                machineDao.updateActiveProfile(machine.machineId, profile.profileName)
                 working.update { it.copy(isMutatingProfile = false) }
                 onOpenBotChat(
-                    machine.machineId,
-                    profile.profileName,
-                    created.sessionId,
-                    created.info.title?.ifBlank { "Bot Chat" } ?: "Bot Chat",
-                    created.info.model ?: profile.modelName,
+                    target.machineId,
+                    target.profileName,
+                    target.sessionId,
+                    target.title,
+                    target.model,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

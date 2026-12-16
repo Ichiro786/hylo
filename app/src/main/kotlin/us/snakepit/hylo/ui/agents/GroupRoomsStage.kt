@@ -181,7 +181,7 @@ private fun GroupRoomsRoster(
                     Text("New group room", style = MaterialTheme.typography.labelLargeEmphasized)
                 }
 
-                IconButton(
+                FilledTonalIconButton(
                     onClick = onRefresh,
                     modifier = Modifier.defaultMinSize(
                         minWidth = HyloMotion.MinimumTouchTarget,
@@ -194,7 +194,6 @@ private fun GroupRoomsRoster(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh rooms",
-                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }

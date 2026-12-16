@@ -28,12 +28,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
@@ -65,8 +70,11 @@ import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.core.protocol.BrowserSessionDescriptor
 import us.snakepit.hylo.core.protocol.LearningNodeReadResponse
+import us.snakepit.hylo.ui.chat.LiveBrowserSheet
 
 @Composable
 internal fun RuntimeAndMemoryPane(
@@ -88,6 +96,7 @@ internal fun RuntimeAndMemoryPane(
                     RuntimeSubMode.SUBAGENTS -> Icons.Rounded.Memory
                     RuntimeSubMode.PROCESSES -> Icons.Rounded.Terminal
                     RuntimeSubMode.MEMORY -> Icons.Rounded.Psychology
+                    RuntimeSubMode.BROWSERS -> Icons.Rounded.Language
                 }
                 HostSubModePill(
                     label = mode.label,
@@ -103,6 +112,7 @@ internal fun RuntimeAndMemoryPane(
             RuntimeSubMode.SUBAGENTS -> SubagentsSubPane(uiState = uiState, viewModel = viewModel)
             RuntimeSubMode.PROCESSES -> BackgroundProcessesSubPane(uiState = uiState, viewModel = viewModel)
             RuntimeSubMode.MEMORY -> MemoryLearningGraphSubPane(uiState = uiState, viewModel = viewModel)
+            RuntimeSubMode.BROWSERS -> BrowsersSubPane(uiState = uiState, viewModel = viewModel)
         }
     }
 }
@@ -915,6 +925,242 @@ private fun LearningNodeEditorSheet(
             dismissButton = {
                 TextButton(
                     onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BrowsersSubPane(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+) {
+    var activeStreamTarget by remember { mutableStateOf<Pair<BrowserSessionDescriptor, Boolean>?>(null) }
+    var pendingCloseSession by remember { mutableStateOf<BrowserSessionDescriptor?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 8.dp,
+            end = 16.dp,
+            bottom = 8.dp + LocalHyloFloatingBarInset.current,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val unavailable = uiState.browsersUnavailableReason
+        if (!unavailable.isNullOrBlank()) {
+            item(key = "browsers_unavailable") {
+                Surface(
+                    shape = HyloShapeTokens.LargeIncreased,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text("Live browsers unavailable", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = unavailable,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else if (uiState.browserSessions.isEmpty()) {
+            item(key = "browsers_empty") {
+                Surface(
+                    shape = HyloShapeTokens.LargeIncreased,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text("No active browser sessions", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Persistent teammate browsers started with browser_exec will appear here for live peek or takeover.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(uiState.browserSessions, key = { it.sessionId }) { browser ->
+                Surface(
+                    shape = HyloShapeTokens.Large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${HostControlTestTags.BROWSER_SESSION_CARD_PREFIX}${browser.sessionId}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = browser.title.ifBlank { browser.sessionId },
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = browser.url.ifBlank { browser.sessionId },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = HyloShapeTokens.Full,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Text(
+                                    text = "@${browser.profile}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
+                        val idleText = browser.idleSeconds?.let { " · idle ${it.toInt()}s" }.orEmpty()
+                        Text(
+                            text = "${browser.status} · ${browser.viewportWidth}×${browser.viewportHeight}$idleText",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { activeStreamTarget = browser to false },
+                                enabled = !uiState.isBusy,
+                                shape = HyloShapeTokens.Full,
+                                modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Visibility,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Peek", style = MaterialTheme.typography.labelLargeEmphasized)
+                            }
+                            FilledTonalButton(
+                                onClick = { activeStreamTarget = browser to true },
+                                enabled = !uiState.isBusy,
+                                shape = HyloShapeTokens.Full,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TouchApp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Take Control", style = MaterialTheme.typography.labelLargeEmphasized)
+                            }
+                            IconButton(
+                                onClick = { pendingCloseSession = browser },
+                                enabled = !uiState.isBusy,
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Close browser session ${browser.sessionId}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val streamTarget = activeStreamTarget
+    val machine = uiState.machine
+    if (streamTarget != null && machine != null) {
+        val (descriptor, interactive) = streamTarget
+        LiveBrowserSheet(
+            machine = machine,
+            browserSessionId = descriptor.sessionId,
+            initialOrigin = descriptor.url.ifBlank { descriptor.sessionId },
+            initialReason = null,
+            initialInteractive = interactive,
+            streamClientFactory = viewModel.browserStreamClientFactory,
+            onDismiss = { activeStreamTarget = null },
+        )
+    }
+
+    val closeTarget = pendingCloseSession
+    if (closeTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingCloseSession = null },
+            title = { Text("Close browser session?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Close remote browser '${closeTarget.sessionId}' for @${closeTarget.profile}?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCloseSession = null
+                        viewModel.closeBrowserSession(closeTarget.sessionId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingCloseSession = null },
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) { Text("Cancel") }
             },

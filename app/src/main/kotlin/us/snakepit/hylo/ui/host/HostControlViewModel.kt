@@ -32,12 +32,16 @@ import kotlinx.serialization.json.buildJsonObject
 import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewayNetworkError
+import us.snakepit.hylo.core.network.GatewayNetworkException
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.addGitWorktree
 import us.snakepit.hylo.core.network.cancelHermesUpdate
 import us.snakepit.hylo.core.network.checkHermesUpdate
+import us.snakepit.hylo.core.network.closeBrowserSession
 import us.snakepit.hylo.core.network.commitGitChanges
 import us.snakepit.hylo.core.network.createGitPr
 import us.snakepit.hylo.core.network.createManagedDirectory
@@ -61,6 +65,7 @@ import us.snakepit.hylo.core.network.getLearningGraph
 import us.snakepit.hylo.core.network.getMemoryStatus
 import us.snakepit.hylo.core.network.getRawConfigYaml
 import us.snakepit.hylo.core.network.getUsageAnalytics
+import us.snakepit.hylo.core.network.listBrowserSessions
 import us.snakepit.hylo.core.network.listEnvVars
 import us.snakepit.hylo.core.network.listFsDirectory
 import us.snakepit.hylo.core.network.listGitPrs
@@ -109,11 +114,39 @@ import us.snakepit.hylo.core.protocol.SubagentTailResult
 import javax.inject.Inject
 
 @HiltViewModel
-class HostControlViewModel @Inject constructor(
+class HostControlViewModel private constructor(
     private val machineDao: MachineDao,
     private val restClient: HermesGatewayRestClient,
     private val gatewaySessionEngine: GatewaySessionEngine,
+    val browserStreamClientFactory: BrowserStreamClientFactory?,
+    @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        machineDao: MachineDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+        browserStreamClientFactory: BrowserStreamClientFactory,
+    ) : this(
+        machineDao = machineDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        browserStreamClientFactory = browserStreamClientFactory,
+        unusedConstructorTag = false,
+    )
+
+    internal constructor(
+        machineDao: MachineDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+    ) : this(
+        machineDao = machineDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        browserStreamClientFactory = null,
+        unusedConstructorTag = true,
+    )
 
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
     private val _state = MutableStateFlow(HostControlUiState())
@@ -166,6 +199,8 @@ class HostControlViewModel @Inject constructor(
                                 revealedEnvValues = emptyMap(),
                                 liveProcessOutputs = emptyMap(),
                                 processOwnerSessions = emptyMap(),
+                                browserSessions = emptyList(),
+                                browsersUnavailableReason = null,
                                 errorMessage = null,
                                 bannerMessage = null,
                             )
@@ -822,6 +857,72 @@ class HostControlViewModel @Inject constructor(
             RuntimeSubMode.SUBAGENTS -> refreshSubagents(machine, silent)
             RuntimeSubMode.PROCESSES -> refreshProcesses(machine, silent)
             RuntimeSubMode.MEMORY -> refreshMemory(machine, silent)
+            RuntimeSubMode.BROWSERS -> refreshBrowserSessions(machine, silent)
+        }
+    }
+
+    private suspend fun refreshBrowserSessions(machine: MachineEntity, silent: Boolean = false) {
+        if (!silent) {
+            _state.update { it.copy(isLoading = true, errorMessage = null, browsersUnavailableReason = null) }
+        }
+        try {
+            val resp = restClient.listBrowserSessions(machine, profile = "all")
+            _state.update {
+                it.copy(
+                    isLoading = false,
+                    browserSessions = resp.sessions,
+                    browsersUnavailableReason = null,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            val httpStatus = (err as? GatewayNetworkException)?.error as? GatewayNetworkError.HttpStatus
+            if (httpStatus != null && (httpStatus.statusCode == 404 || httpStatus.statusCode == 501)) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        browserSessions = emptyList(),
+                        browsersUnavailableReason = "Live browser control requires a Hermes Gateway host with browser_stream_v1 enabled.",
+                        errorMessage = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = if (silent) it.errorMessage else (err.message ?: "Failed to load browser sessions."),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeBrowserSession(sessionId: String) {
+        val machine = currentMachine ?: return
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                restClient.closeBrowserSession(machine = machine, sessionId = sessionId)
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        browserSessions = it.browserSessions.filterNot { s -> s.sessionId == sessionId },
+                        bannerMessage = "Closed browser session '$sessionId'.",
+                    )
+                }
+                refreshBrowserSessions(machine, silent = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = err.message ?: "Could not close browser session.",
+                    )
+                }
+            }
         }
     }
 

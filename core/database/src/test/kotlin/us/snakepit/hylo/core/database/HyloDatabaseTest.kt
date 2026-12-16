@@ -39,6 +39,7 @@ import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.core.protocol.CanonicalSessionListRow
+import us.snakepit.hylo.core.protocol.ProfileCanonicalSession
 import us.snakepit.hylo.core.protocol.ProfileDescriptor
 import java.io.File
 
@@ -141,6 +142,11 @@ class HyloDatabaseTest {
                 "shapeId",
                 "isActiveOnHost",
                 "updatedAtEpochMs",
+                "canonicalSessionId",
+                "canonicalSessionTitle",
+                "canonicalSessionLastActiveMs",
+                "botTitle",
+                "pinnedBoardId",
             ),
             profileColumns,
         )
@@ -331,6 +337,136 @@ class HyloDatabaseTest {
         } finally {
             migratedDb.close()
         }
+    }
+
+    @Test
+    fun migration3To4_addsCanonicalTeammateAndPinnedBoardColumnsPreservingProfiles() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = File(tempFolder.newFolder("room-migration-v3"), "hylo-v3-upgrade.db")
+        val driver = HyloDatabase.defaultDriver()
+
+        driver.open(dbFile.absolutePath).use { conn ->
+            conn.execSQL("PRAGMA foreign_keys = ON")
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `machines` (`machineId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `baseUrl` TEXT NOT NULL, `authKind` TEXT NOT NULL, `authProviderName` TEXT NOT NULL, `allowPrivateCleartext` INTEGER NOT NULL, `activeProfileName` TEXT NOT NULL, `isPrimary` INTEGER NOT NULL, `lastConnectedAtEpochMs` INTEGER, `createdAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`))",
+            )
+            conn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `agent_profiles` (`machineId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `displayName` TEXT NOT NULL, `description` TEXT NOT NULL, `modelName` TEXT NOT NULL, `providerName` TEXT NOT NULL, `seedColorArgb` INTEGER NOT NULL, `shapeId` TEXT NOT NULL, `isActiveOnHost` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`machineId`, `profileName`), FOREIGN KEY(`machineId`) REFERENCES `machines`(`machineId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            conn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_agent_profiles_machineId` ON `agent_profiles` (`machineId`)",
+            )
+            HyloDatabase.MIGRATION_1_2.migrate(conn)
+            HyloDatabase.MIGRATION_2_3.migrate(conn)
+            conn.execSQL(
+                "INSERT INTO `machines` VALUES ('machine-v3', 'Aurora V3', 'https://aurora.snakepit.us', 'NATIVE_PKCE', 'nous', 0, 'research', 1, 1797200000000, 1797100000000)",
+            )
+            conn.execSQL(
+                "INSERT INTO `agent_profiles` VALUES ('machine-v3', 'research', 'Research Lead', 'Deep dives', 'gemini-4-carbon', 'google', ${AgentIdentityDefaults.PETROL_TEAL_ARGB}, 'SUNNY', 1, 1797200000000)",
+            )
+            conn.execSQL("PRAGMA user_version = 3")
+        }
+
+        val migratedDb = HyloDatabase.build(
+            context = context,
+            databaseName = dbFile.absolutePath,
+            driver = driver,
+        )
+        try {
+            val profile = migratedDb.agentProfileDao().getProfile("machine-v3", "research")
+            assertNotNull("Existing v3 profile must survive 3 -> 4 migration", profile)
+            assertEquals("Research Lead", profile?.displayName)
+            assertEquals(AgentIdentityDefaults.PETROL_TEAL_ARGB, profile?.seedColorArgb)
+            assertEquals("SUNNY", profile?.shapeId)
+            assertNull(profile?.canonicalSessionId)
+            assertNull(profile?.pinnedBoardId)
+
+            migratedDb.agentProfileDao().updateCanonicalSession(
+                machineId = "machine-v3",
+                profileName = "research",
+                sessionId = "sess-canon-research",
+                title = "Research DM",
+                lastActiveMs = 1_797_300_000_000L,
+            )
+            migratedDb.agentProfileDao().updatePinnedBoard(
+                machineId = "machine-v3",
+                profileName = "research",
+                pinnedBoardId = "7f3a09bc",
+            )
+            val updated = migratedDb.agentProfileDao().getProfile("machine-v3", "research")
+            assertEquals("sess-canon-research", updated?.canonicalSessionId)
+            assertEquals("Research DM", updated?.canonicalSessionTitle)
+            assertEquals(1_797_300_000_000L, updated?.canonicalSessionLastActiveMs)
+            assertEquals("7f3a09bc", updated?.pinnedBoardId)
+
+            // Syncing descriptors without canonicalSession must preserve cached canonicalSessionId & pinnedBoardId
+            migratedDb.agentProfileDao().syncDescriptorsForMachine(
+                machineId = "machine-v3",
+                descriptors = listOf(
+                    ProfileDescriptor(
+                        name = "research",
+                        displayName = "Research Lead",
+                        description = "Deep dives",
+                        model = "gemini-4-carbon",
+                        provider = "google",
+                        gatewayRunning = true,
+                        canonicalSession = null,
+                    ),
+                ),
+            )
+            val afterPartialSync = migratedDb.agentProfileDao().getProfile("machine-v3", "research")
+            assertEquals("sess-canon-research", afterPartialSync?.canonicalSessionId)
+            assertEquals("7f3a09bc", afterPartialSync?.pinnedBoardId)
+
+            // Syncing descriptors with fresh canonicalSession updates canonicalSessionId while keeping pinnedBoardId
+            migratedDb.agentProfileDao().syncDescriptorsForMachine(
+                machineId = "machine-v3",
+                descriptors = listOf(
+                    ProfileDescriptor(
+                        name = "research",
+                        displayName = "Research Lead",
+                        description = "Deep dives",
+                        model = "gemini-4-carbon",
+                        provider = "google",
+                        gatewayRunning = true,
+                        botTitle = "Research Desk",
+                        canonicalSession = ProfileCanonicalSession(
+                            id = "sess-canon-research-2",
+                            title = "Research Desk",
+                            lastActive = 1_797_400_000.0,
+                        ),
+                    ),
+                ),
+            )
+            val afterFullSync = migratedDb.agentProfileDao().getProfile("machine-v3", "research")
+            assertEquals("sess-canon-research-2", afterFullSync?.canonicalSessionId)
+            assertEquals("Research Desk", afterFullSync?.botTitle)
+            assertEquals("7f3a09bc", afterFullSync?.pinnedBoardId)
+        } finally {
+            migratedDb.close()
+        }
+    }
+
+    @Test
+    fun agentProfileEntity_preservesAcronymCapitalization() {
+        val qaEntity = AgentProfileEntity.fromProtocolDescriptor(
+            machineId = "m1",
+            descriptor = ProfileDescriptor(name = "qa", displayName = "Qa"),
+        )
+        assertEquals("QA", qaEntity.displayName)
+        assertEquals("QA", qaEntity.displayLabel())
+
+        val qaFromBlank = AgentProfileEntity.fromProtocolDescriptor(
+            machineId = "m1",
+            descriptor = ProfileDescriptor(name = "qa", displayName = ""),
+        )
+        assertEquals("QA", qaFromBlank.displayName)
+
+        val archEntity = AgentProfileEntity.fromProtocolDescriptor(
+            machineId = "m1",
+            descriptor = ProfileDescriptor(name = "architect", displayName = ""),
+        )
+        assertEquals("Architect", archEntity.displayName)
     }
 
     @Test

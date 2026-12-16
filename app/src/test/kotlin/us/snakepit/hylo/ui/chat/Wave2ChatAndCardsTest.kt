@@ -651,13 +651,11 @@ class Wave2ChatAndCardsTest {
             chatsHubVm.uiState.value.sessions.size == 3
         }
 
-        // Two dedicated FABs: secondary small FAB opens agent picker; primary FAB starts new chat
-        // directly passing source="gui" + client=webapp/hylo (W2-D2)
+        // Single primary FAB starts a new chat directly passing source="gui" + client=webapp/hylo (W2-D2);
+        // redundant secondary bots FAB is removed in favor of the Teammates strip & Agent Switcher.
         composeTestRule
             .onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT)
-            .assertWidthIsAtLeast(48.dp)
-            .assertHeightIsAtLeast(48.dp)
-            .assertIsDisplayed()
+            .assertDoesNotExist()
 
         composeTestRule
             .onNodeWithTag(ChatTestTags.CHATS_FAB_NEW_CHAT)

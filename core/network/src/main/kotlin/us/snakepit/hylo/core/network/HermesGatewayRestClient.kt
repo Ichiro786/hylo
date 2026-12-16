@@ -794,9 +794,11 @@ class HermesGatewayRestClient(
             try {
                 return json.decodeFromString(serializer, rawBody)
             } catch (serializationEx: SerializationException) {
+                val diagnostic = extractSafeSerializationDiagnostic(serializationEx)
+                val suffix = if (diagnostic != null) " ($diagnostic)" else ""
                 throw GatewayNetworkException(
                     GatewayNetworkError.MalformedResponse(
-                        message = "Malformed JSON response from '${endpoint.host}$path'.",
+                        message = "Malformed JSON response from '${endpoint.host}$path'$suffix.",
                     ),
                     serializationEx,
                 )
@@ -808,7 +810,25 @@ class HermesGatewayRestClient(
         const val MAX_GENUI_STATE_BYTES: Int = 20 * 1024
         const val MAX_CHAT_FILE_UPLOAD_BYTES: Long = 16L * 1024L * 1024L
         private val GENUI_BLOCK_ID_REGEX = Regex("^[0-9a-f]{8}$")
+        private val SERIALIZATION_PATH_REGEX = Regex("""at path:\s*(\$[^\s,;]+)""")
+        private val SERIALIZATION_MISSING_FIELDS_REGEX = Regex("""Fields \[([A-Za-z0-9_,\s-]+)] are required""")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_REQUEST_BODY: RequestBody = ByteArray(0).toRequestBody(null)
+
+        private fun extractSafeSerializationDiagnostic(ex: SerializationException): String? {
+            val rawMessage = ex.message ?: return null
+            val beforeNewline = rawMessage.lineSequence().firstOrNull().orEmpty()
+            val jsonInputIdx = beforeNewline.indexOf("JSON input:", ignoreCase = true)
+            val header = if (jsonInputIdx >= 0) beforeNewline.substring(0, jsonInputIdx) else beforeNewline
+            val parts = buildList {
+                SERIALIZATION_PATH_REGEX.find(header)?.groupValues?.getOrNull(1)?.let { path ->
+                    add("at $path")
+                }
+                SERIALIZATION_MISSING_FIELDS_REGEX.find(header)?.groupValues?.getOrNull(1)?.let { fields ->
+                    add("missing [$fields]")
+                }
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        }
     }
 }

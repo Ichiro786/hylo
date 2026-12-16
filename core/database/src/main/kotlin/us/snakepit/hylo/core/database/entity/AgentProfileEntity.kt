@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import us.snakepit.hylo.core.protocol.ProfileDescriptor
+import java.util.Locale
+import kotlin.math.roundToLong
 
 /**
  * Deterministic defaults for per-Agent HCT seed color and MaterialShapes polygon ID,
@@ -94,16 +96,52 @@ data class AgentProfileEntity(
     val shapeId: String,
     val isActiveOnHost: Boolean,
     val updatedAtEpochMs: Long,
+    val canonicalSessionId: String? = null,
+    val canonicalSessionTitle: String? = null,
+    val canonicalSessionLastActiveMs: Long? = null,
+    val botTitle: String? = null,
+    val pinnedBoardId: String? = null,
 ) {
+    fun displayLabel(): String = formatDefaultProfileDisplayName(profileName, displayName)
+
     companion object {
+        private val UPPERCASE_ACRONYM_PROFILES: Set<String> = setOf(
+            "qa", "ui", "ux", "ai", "ml", "sre", "ops", "api", "db", "ci", "cd", "ios",
+        )
+
+        fun formatDefaultProfileDisplayName(
+            profileName: String,
+            rawDisplayName: String = "",
+        ): String {
+            val cleanProfile = profileName.trim()
+            val cleanRaw = rawDisplayName.trim()
+            if (cleanProfile.lowercase(Locale.ROOT) in UPPERCASE_ACRONYM_PROFILES &&
+                (cleanRaw.isEmpty() || cleanRaw.equals(cleanProfile, ignoreCase = true))
+            ) {
+                return cleanProfile.uppercase(Locale.ROOT)
+            }
+            return cleanRaw.ifBlank {
+                cleanProfile.replaceFirstChar { ch -> ch.uppercase() }
+            }
+        }
+
         fun fromProtocolDescriptor(
             machineId: String,
             descriptor: ProfileDescriptor,
             updatedAtEpochMs: Long = System.currentTimeMillis(),
         ): AgentProfileEntity {
-            val resolvedDisplayName = descriptor.displayName.ifBlank {
-                descriptor.name.replaceFirstChar { ch -> ch.uppercase() }
-            }
+            val resolvedDisplayName = formatDefaultProfileDisplayName(
+                profileName = descriptor.name,
+                rawDisplayName = descriptor.displayName,
+            )
+            val canonical = descriptor.canonicalSession
+            val resolvedCanonicalId = canonical?.resolvedId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: canonical?.id?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedCanonicalTitle = canonical?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: canonical?.rootTitle?.trim()?.takeIf { it.isNotEmpty() }
+            val canonicalActiveSeconds = canonical?.lastActive ?: canonical?.startedAt
+            val resolvedCanonicalActiveMs = canonicalActiveSeconds?.let { (it * 1_000.0).roundToLong() }
+            val resolvedBotTitle = descriptor.botTitle.trim().takeIf { it.isNotEmpty() }
             return AgentProfileEntity(
                 machineId = machineId,
                 profileName = descriptor.name,
@@ -115,6 +153,10 @@ data class AgentProfileEntity(
                 shapeId = AgentIdentityDefaults.defaultShapeIdForProfile(descriptor.name),
                 isActiveOnHost = descriptor.gatewayRunning || descriptor.isDefault,
                 updatedAtEpochMs = updatedAtEpochMs,
+                canonicalSessionId = resolvedCanonicalId,
+                canonicalSessionTitle = resolvedCanonicalTitle,
+                canonicalSessionLastActiveMs = resolvedCanonicalActiveMs,
+                botTitle = resolvedBotTitle,
             )
         }
     }

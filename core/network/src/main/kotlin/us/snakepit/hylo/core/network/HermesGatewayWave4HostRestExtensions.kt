@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.AnalyticsUsageResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStartResponse
+import us.snakepit.hylo.core.protocol.BrowserSessionsResponse
 import us.snakepit.hylo.core.protocol.ConfigIssuesResponse
 import us.snakepit.hylo.core.protocol.ConfigSchemaResponse
 import us.snakepit.hylo.core.protocol.CuratorPauseRequest
@@ -889,4 +890,36 @@ suspend fun HermesGatewayRestClient.selectHermesUpdateChannel(
         )
     },
     serializer = HermesUpdateCheckResponse.serializer(),
+)
+
+// ── Teammate Mode Phase 2: Browser Sessions (`/api/browser/sessions/*`) ──────────────────────────
+
+suspend fun HermesGatewayRestClient.listBrowserSessions(
+    machine: MachineEntity,
+    profile: String = "all",
+): BrowserSessionsResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "browser", "sessions"), listOf("profile" to profile)),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = BrowserSessionsResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.closeBrowserSession(
+    machine: MachineEntity,
+    sessionId: String,
+    profile: String? = null,
+): GatewayOkResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(
+        listOf("api", "browser", "sessions", sessionId, "close"),
+        listOf("profile" to profile),
+    ),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = GatewayOkResponse.serializer(),
 )

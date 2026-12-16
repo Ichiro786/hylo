@@ -6,6 +6,9 @@ import us.snakepit.hylo.core.protocol.CronBlueprintEntry
 import us.snakepit.hylo.core.protocol.CronDeliveryTarget
 import us.snakepit.hylo.core.protocol.CronJobItem
 import us.snakepit.hylo.core.protocol.CronRunRow
+import us.snakepit.hylo.core.protocol.EventTriggerDeliveryItem
+import us.snakepit.hylo.core.protocol.EventTriggerItem
+import us.snakepit.hylo.core.protocol.EventTriggerTestResponse
 import us.snakepit.hylo.core.protocol.InboxItem
 import us.snakepit.hylo.core.protocol.KanbanBoardMeta
 import us.snakepit.hylo.core.protocol.KanbanColumnSnapshot
@@ -14,10 +17,16 @@ import us.snakepit.hylo.core.protocol.KanbanTaskLogResponse
 import us.snakepit.hylo.core.protocol.KanbanWorkflowResponse
 
 enum class RoutinesHubTab(val label: String) {
-    CRON("Cron"),
+    CRON("Routines"),
     BLUEPRINTS("Blueprints"),
     INBOX("Inbox"),
     KANBAN("Kanban"),
+}
+
+enum class RoutineListFilter(val label: String) {
+    ALL("All"),
+    SCHEDULED("Scheduled"),
+    EVENTS("Events"),
 }
 
 data class RoutinesUiState(
@@ -29,12 +38,23 @@ data class RoutinesUiState(
     val isBusy: Boolean = false,
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
-    // Cron Routines
+    // Cron Routines & Event Triggers (Phase 3A)
     val cronJobs: List<CronJobItem> = emptyList(),
     val deliveryTargets: List<CronDeliveryTarget> = emptyList(),
     val selectedJobForRuns: CronJobItem? = null,
     val selectedJobRuns: List<CronRunRow> = emptyList(),
     val isLoadingRuns: Boolean = false,
+    val routineFilter: RoutineListFilter = RoutineListFilter.ALL,
+    val routineSearchQuery: String = "",
+    val routineProfileFilter: String? = null,
+    val eventTriggers: List<EventTriggerItem> = emptyList(),
+    val eventTriggersUnavailableReason: String? = null,
+    val selectedTriggerForDeliveries: EventTriggerItem? = null,
+    val selectedTriggerDeliveries: List<EventTriggerDeliveryItem> = emptyList(),
+    val isLoadingTriggerDeliveries: Boolean = false,
+    val activeTestTrigger: EventTriggerItem? = null,
+    val lastTriggerTestResult: EventTriggerTestResponse? = null,
+    val revealedTriggerSecret: Pair<String, String?>? = null,
     // Automation Blueprints
     val blueprints: List<CronBlueprintEntry> = emptyList(),
     val blueprintCategoryFilter: String? = null,
@@ -67,6 +87,51 @@ data class RoutinesUiState(
             blueprints.filter { it.category.equals(blueprintCategoryFilter, ignoreCase = true) }
         }
 
+    val availableRoutineProfiles: List<String>
+        get() = buildList {
+            cronJobs.forEach { job ->
+                val p = job.effectiveProfile.trim()
+                if (p.isNotEmpty()) add(p)
+            }
+            eventTriggers.forEach { trigger ->
+                val p = trigger.effectiveProfile.trim()
+                if (p.isNotEmpty()) add(p)
+            }
+        }.distinct().sorted()
+
+    val filteredCronJobs: List<CronJobItem>
+        get() {
+            val q = routineSearchQuery.trim()
+            val prof = routineProfileFilter?.trim()
+            return cronJobs.filter { job ->
+                val matchesProfile = prof.isNullOrBlank() || job.effectiveProfile.equals(prof, ignoreCase = true)
+                val matchesQuery = q.isBlank() ||
+                    job.displayTitle.contains(q, ignoreCase = true) ||
+                    job.prompt.contains(q, ignoreCase = true) ||
+                    job.scheduleDisplay.contains(q, ignoreCase = true) ||
+                    job.effectiveProfile.contains(q, ignoreCase = true) ||
+                    job.deliverDisplay.contains(q, ignoreCase = true)
+                matchesProfile && matchesQuery
+            }
+        }
+
+    val filteredEventTriggers: List<EventTriggerItem>
+        get() {
+            val q = routineSearchQuery.trim()
+            val prof = routineProfileFilter?.trim()
+            return eventTriggers.filter { trigger ->
+                val matchesProfile = prof.isNullOrBlank() || trigger.effectiveProfile.equals(prof, ignoreCase = true)
+                val matchesQuery = q.isBlank() ||
+                    trigger.displayTitle.contains(q, ignoreCase = true) ||
+                    trigger.prompt.contains(q, ignoreCase = true) ||
+                    trigger.source.contains(q, ignoreCase = true) ||
+                    trigger.effectiveProfile.contains(q, ignoreCase = true) ||
+                    trigger.deliver.contains(q, ignoreCase = true) ||
+                    trigger.filterExpr.summary().contains(q, ignoreCase = true)
+                matchesProfile && matchesQuery
+            }
+        }
+
     fun allowedTransitionsFor(status: String): List<String> {
         val fromWorkflow = kanbanWorkflow?.manual?.get(status)
         if (!fromWorkflow.isNullOrEmpty()) return fromWorkflow
@@ -96,6 +161,17 @@ object RoutinesTestTags {
     const val CRON_SHEET_SCHEDULE = "routines_cron_sheet_schedule"
     const val CRON_SHEET_PROMPT = "routines_cron_sheet_prompt"
     const val CRON_SHEET_SUBMIT = "routines_cron_sheet_submit"
+    const val ROUTINE_FILTER_PREFIX = "routines_filter_"
+    const val ROUTINE_SEARCH_INPUT = "routines_search_input"
+    const val ROUTINE_PROFILE_FILTER_PREFIX = "routines_profile_filter_"
+    const val NEW_TRIGGER_BUTTON = "routines_new_trigger_button"
+    const val TRIGGER_CARD_PREFIX = "routines_trigger_card_"
+    const val TRIGGER_SHEET_NAME = "routines_trigger_sheet_name"
+    const val TRIGGER_SHEET_PROMPT = "routines_trigger_sheet_prompt"
+    const val TRIGGER_SHEET_SUBMIT = "routines_trigger_sheet_submit"
+    const val TRIGGER_SECRET_DIALOG = "routines_trigger_secret_dialog"
+    const val TRIGGER_DELIVERIES_SHEET = "routines_trigger_deliveries_sheet"
+    const val TRIGGER_TEST_DIALOG = "routines_trigger_test_dialog"
     const val BLUEPRINT_CARD_PREFIX = "routines_blueprint_card_"
     const val BLUEPRINT_INSTANTIATE_SUBMIT = "routines_blueprint_instantiate_submit"
     const val INBOX_ITEM_PREFIX = "routines_inbox_item_"

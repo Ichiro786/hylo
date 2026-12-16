@@ -2,6 +2,7 @@ package us.snakepit.hylo.ui.chat
 
 import androidx.compose.runtime.Immutable
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -10,6 +11,7 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.protocol.CanonicalAttachment
 import us.snakepit.hylo.core.protocol.CanonicalPendingAdmission
+import us.snakepit.hylo.core.protocol.InboxItem
 import us.snakepit.hylo.core.protocol.ModelCapabilities
 import us.snakepit.hylo.core.protocol.ModelOptionProvider
 import us.snakepit.hylo.core.protocol.ReasoningEffortLadder
@@ -29,6 +31,8 @@ object ChatTestTags {
     const val CHATS_FILTER_ARCHIVED = "chats_filter_archived"
     const val CHATS_PINNED_STRIP = "chats_pinned_strip"
     const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
+    const val CHATS_TEAMMATES_STRIP = "chats_teammates_strip"
+    const val CHATS_TEAMMATE_CHIP_PREFIX = "chats_teammate_chip_"
     const val CHATS_SESSION_ROW_PREFIX = "chats_session_row_"
     const val CHATS_SESSION_CONTEXT_MENU = "chats_session_context_menu"
     const val CHATS_LOAD_OLDER_BUTTON = "chats_load_older_button"
@@ -69,6 +73,10 @@ object ChatTestTags {
     const val CHAT_REGENERATE_BUTTON = "chat_regenerate_button"
     const val CHAT_USAGE_CHIP = "chat_usage_chip"
     const val CHAT_AGENT_OVERFLOW_AVATAR = "chat_agent_overflow_avatar"
+    const val CHAT_ROUTINE_DELIVERIES_STRIP = "chat_routine_deliveries_strip"
+    const val CHAT_ROUTINE_DELIVERY_ITEM_PREFIX = "chat_routine_delivery_item_"
+    const val CHAT_ROUTINE_DELIVERIES_MARK_ALL_READ = "chat_routine_deliveries_mark_all_read"
+    const val CHAT_ROUTINE_PREVIEW_SHEET = "chat_routine_preview_sheet"
 
     const val CHAT_TIMELINE_LIST = "chat_timeline_list"
     const val CHAT_LOAD_OLDER_TRANSCRIPT_BUTTON = "chat_load_older_transcript_button"
@@ -131,6 +139,20 @@ object ChatTestTags {
     const val SECRET_VAULT_SECONDARY_INPUT = "secret_vault_secondary_input"
     const val SECRET_VAULT_SUBMIT_BUTTON = "secret_vault_submit_button"
     const val SECRET_VAULT_CANCEL_BUTTON = "secret_vault_cancel_button"
+
+    const val SERVER_REQ_BROWSER_HANDOFF_CARD = "server_req_browser_handoff_card"
+    const val BROWSER_HANDOFF_TAKE_CONTROL_BUTTON = "browser_handoff_take_control_button"
+    const val BROWSER_HANDOFF_CANCEL_BUTTON = "browser_handoff_cancel_button"
+
+    const val LIVE_BROWSER_SHEET = "live_browser_sheet"
+    const val LIVE_BROWSER_ORIGIN_BAR = "live_browser_origin_bar"
+    const val LIVE_BROWSER_CANVAS = "live_browser_canvas"
+    const val LIVE_BROWSER_KEYBOARD_TOGGLE = "live_browser_keyboard_toggle"
+    const val LIVE_BROWSER_KEYBOARD_INPUT = "live_browser_keyboard_input"
+    const val LIVE_BROWSER_HAND_BACK_BUTTON = "live_browser_hand_back_button"
+    const val LIVE_BROWSER_HAND_BACK_CONFIRM_BUTTON = "live_browser_hand_back_confirm_button"
+    const val LIVE_BROWSER_CANCEL_BUTTON = "live_browser_cancel_button"
+    const val LIVE_BROWSER_FIT_TOGGLE = "live_browser_fit_toggle"
 }
 
 @Immutable
@@ -146,6 +168,18 @@ data class AttentionSessionItem(
 )
 
 @Immutable
+data class TeammateChipState(
+    val profile: AgentProfileEntity,
+    val isRunning: Boolean = false,
+    val unreadInboxCount: Int = 0,
+    val pendingAttentionCount: Int = 0,
+    val isActiveProfile: Boolean = false,
+) {
+    val totalBadgeCount: Int
+        get() = unreadInboxCount + pendingAttentionCount
+}
+
+@Immutable
 data class ChatsHubUiState(
     val machineId: String = "",
     val machineDisplayName: String = "Hermes host",
@@ -153,6 +187,8 @@ data class ChatsHubUiState(
     val activeAgentDisplayName: String = "Default",
     val activeAgentShapeId: AgentShapeId = AgentShapeId.DEFAULT,
     val profiles: List<AgentProfileEntity> = emptyList(),
+    val teammates: List<TeammateChipState> = emptyList(),
+    val openingTeammateProfile: String? = null,
     val searchQuery: String = "",
     val showCronSessions: Boolean = false,
     val showBotSessions: Boolean = false,
@@ -336,6 +372,7 @@ data class ContextUsageSummary(
 @Immutable
 data class ChatThreadUiState(
     val machineId: String = "",
+    val activeMachine: MachineEntity? = null,
     val profileName: String = "default",
     val activeSessionId: String? = null,
     val storedSessionId: String? = null,
@@ -380,6 +417,9 @@ data class ChatThreadUiState(
     val isLoadingCheckpoints: Boolean = false,
     val isRestoringCheckpoint: Boolean = false,
     val exportedMarkdownEvent: SessionExportResult? = null,
+    val isCanonicalTeammateThread: Boolean = false,
+    val routineDeliveries: List<InboxItem> = emptyList(),
+    val unreadRoutineCount: Int = 0,
 ) {
     val hasActiveSession: Boolean
         get() = !activeSessionId.isNullOrBlank()

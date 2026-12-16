@@ -91,7 +91,6 @@ import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
-import us.snakepit.hylo.core.designsystem.component.hyloMarquee
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -279,6 +278,12 @@ private fun AgentsProfilesPane(
                     onOpenBotChat = { onOpenBotChat(activeProfile) },
                     onExport = { onExportAgent(activeProfile.profileName) },
                     onEditDetails = { detailEditTarget = activeProfile },
+                    onRename = { renameTarget = activeProfile },
+                    onDelete = if (activeProfile.profileName != MachineEntity.DEFAULT_PROFILE_NAME) {
+                        { deleteTarget = activeProfile }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -334,27 +339,39 @@ private fun AgentsProfilesPane(
             }
         }
 
-        item(key = "agents_roster_header") {
-            Text(
-                text = "Profiles (${uiState.profiles.size})",
-                style = MaterialTheme.typography.titleSmallEmphasized,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+        val otherProfiles = if (activeProfile != null) {
+            uiState.profiles.filterNot { it.profileName == activeProfile.profileName }
+        } else {
+            uiState.profiles
         }
 
-        itemsIndexed(
-            items = uiState.profiles,
-            key = { _, profile -> profile.profileName },
-        ) { index, profile ->
-            val isActive = profile.profileName == uiState.activeProfileName
-            val shapeId = AgentShapeId.fromIdOrDefault(profile.shapeId)
-            val seedColor = Color(profile.seedColorArgb)
+        if (otherProfiles.isNotEmpty()) {
+            item(key = "agents_roster_header") {
+                Text(
+                    text = if (activeProfile != null) {
+                        "Other profiles (${otherProfiles.size})"
+                    } else {
+                        "Profiles (${otherProfiles.size})"
+                    },
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
 
-            SegmentedListItem(
-                selected = isActive,
-                onClick = { onSelectActive(profile.profileName) },
-                shapes = ListItemDefaults.segmentedShapes(index = index, count = uiState.profiles.size),
+            itemsIndexed(
+                items = otherProfiles,
+                key = { _, profile -> profile.profileName },
+            ) { index, profile ->
+                val isActive = profile.profileName == uiState.activeProfileName
+                val shapeId = AgentShapeId.fromIdOrDefault(profile.shapeId)
+                val seedColor = Color(profile.seedColorArgb)
+                val resolvedName = profile.displayLabel()
+
+                SegmentedListItem(
+                    selected = isActive,
+                    onClick = { onSelectActive(profile.profileName) },
+                    shapes = ListItemDefaults.segmentedShapes(index = index, count = otherProfiles.size),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -367,17 +384,17 @@ private fun AgentsProfilesPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("${AgentsStudioTestTags.AGENT_ROW_PREFIX}${profile.profileName}"),
-                leadingContent = {
-                    AgentPolygonAvatar(
-                        shapeId = shapeId,
-                        contentDescription = null,
-                        monogram = profile.displayName.take(1).uppercase(),
-                        active = isActive,
-                        visualSize = 44.dp,
-                        containerColor = seedColor.copy(alpha = 0.22f),
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                    )
-                },
+                    leadingContent = {
+                        AgentPolygonAvatar(
+                            shapeId = shapeId,
+                            contentDescription = null,
+                            monogram = resolvedName.take(1).uppercase(),
+                            active = isActive,
+                            visualSize = 44.dp,
+                            containerColor = seedColor.copy(alpha = 0.22f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        )
+                    },
                 supportingContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -424,7 +441,7 @@ private fun AgentsProfilesPane(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                             ) {
-                                Text("SOUL", style = MaterialTheme.typography.labelMediumEmphasized)
+                                Text("SOUL.md", style = MaterialTheme.typography.labelMediumEmphasized)
                             }
                             OutlinedButton(
                                 onClick = { onOpenBotChat(profile) },
@@ -447,11 +464,11 @@ private fun AgentsProfilesPane(
                                         minHeight = HyloMotion.MinimumTouchTarget,
                                     ),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "More actions for ${profile.displayName}",
-                                        tint = cardButtonContentColor,
-                                    )
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "More actions for $resolvedName",
+                                            tint = cardButtonContentColor,
+                                        )
                                 }
                                 HyloSegmentedDropdownMenu(
                                     expanded = profileActionsExpanded,
@@ -501,7 +518,7 @@ private fun AgentsProfilesPane(
                 },
                 content = {
                     Text(
-                        text = profile.displayName,
+                        text = resolvedName,
                         style = if (isActive) {
                             MaterialTheme.typography.titleMediumEmphasized
                         } else {
@@ -512,6 +529,7 @@ private fun AgentsProfilesPane(
                     )
                 },
             )
+            }
         }
     }
 
@@ -634,7 +652,11 @@ private fun ActiveAgentHeroCard(
     onOpenBotChat: () -> Unit,
     onExport: () -> Unit,
     onEditDetails: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
+    var heroMenuExpanded by remember { mutableStateOf(false) }
+    val resolvedName = profile.displayLabel()
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -655,8 +677,8 @@ private fun ActiveAgentHeroCard(
             ) {
                 AgentPolygonAvatar(
                     shapeId = AgentShapeId.fromIdOrDefault(profile.shapeId),
-                    contentDescription = "${profile.displayName} avatar",
-                    monogram = profile.displayName.take(1).uppercase(),
+                    contentDescription = "$resolvedName avatar",
+                    monogram = resolvedName.take(1).uppercase(),
                     active = true,
                     visualSize = 64.dp,
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -665,7 +687,7 @@ private fun ActiveAgentHeroCard(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = profile.displayName,
+                        text = resolvedName,
                         style = MaterialTheme.typography.headlineSmallEmphasized,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -674,11 +696,8 @@ private fun ActiveAgentHeroCard(
                         text = "@${profile.profileName} · ${profile.modelName.ifBlank { "default" }}",
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .hyloMarquee(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (profile.description.isNotBlank()) {
                         Text(
@@ -690,14 +709,54 @@ private fun ActiveAgentHeroCard(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onEditDetails,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = HyloMotion.MinimumTouchTarget,
-                        minHeight = HyloMotion.MinimumTouchTarget,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Edit agent details")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onEditDetails,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit agent details")
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { heroMenuExpanded = true },
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions for $resolvedName",
+                            )
+                        }
+                        HyloSegmentedDropdownMenu(
+                            expanded = heroMenuExpanded,
+                            onDismissRequest = { heroMenuExpanded = false },
+                        ) {
+                            HyloSegmentedMenuItem(
+                                text = "Rename",
+                                modifier = Modifier.testTag(AgentsStudioTestTags.AGENT_RENAME_BUTTON),
+                                onClick = {
+                                    heroMenuExpanded = false
+                                    onRename()
+                                },
+                            )
+                            if (onDelete != null) {
+                                HyloSegmentedMenuItem(
+                                    text = "Delete",
+                                    isDestructive = true,
+                                    modifier = Modifier.testTag("delete_${profile.profileName}"),
+                                    onClick = {
+                                        heroMenuExpanded = false
+                                        onDelete()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

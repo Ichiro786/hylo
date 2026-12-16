@@ -29,7 +29,7 @@ import kotlin.coroutines.CoroutineContext
         SessionSummaryEntity::class,
         PendingSubmissionEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class HyloDatabase : RoomDatabase() {
@@ -121,6 +121,28 @@ abstract class HyloDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `agent_profiles` ADD COLUMN `canonicalSessionId` TEXT",
+            "ALTER TABLE `agent_profiles` ADD COLUMN `canonicalSessionTitle` TEXT",
+            "ALTER TABLE `agent_profiles` ADD COLUMN `canonicalSessionLastActiveMs` INTEGER",
+            "ALTER TABLE `agent_profiles` ADD COLUMN `botTitle` TEXT",
+            "ALTER TABLE `agent_profiles` ADD COLUMN `pinnedBoardId` TEXT",
+        )
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(connection: SQLiteConnection) {
+                for (sql in MIGRATION_3_4_STATEMENTS) {
+                    connection.execSQL(sql)
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (sql in MIGRATION_3_4_STATEMENTS) {
+                    db.execSQL(sql)
+                }
+            }
+        }
+
         private val isBundledSqliteJniLoadable: Boolean by lazy {
             try {
                 System.loadLibrary("sqliteJni")
@@ -148,7 +170,7 @@ abstract class HyloDatabase : RoomDatabase() {
             HyloDatabase::class.java,
             databaseName,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()
@@ -161,7 +183,7 @@ abstract class HyloDatabase : RoomDatabase() {
             context.applicationContext,
             HyloDatabase::class.java,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()

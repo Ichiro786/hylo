@@ -34,6 +34,7 @@ import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.PendingServerRequest
+import us.snakepit.hylo.core.network.ServerRequestTransport
 import us.snakepit.hylo.core.network.di.GatewayEngineScope
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
@@ -259,8 +260,15 @@ class HyloLiveUpdateManager private constructor(
         if (isReplay) return
         val machine = primaryMachine
         val machineId = machine?.machineId.orEmpty()
-        val profile = machine?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        val fallbackProfile = machine?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
             ?: MachineEntity.DEFAULT_PROFILE_NAME
+        val profile = sessionId.takeIf { it.isNotBlank() && machineId.isNotBlank() }
+            ?.let { sid ->
+                gatewaySessionEngine.getSessionWatermark(machineId, sid)
+                    ?.profileName
+                    ?.takeIf { it.isNotBlank() }
+            }
+            ?: fallbackProfile
 
         when (event) {
             is GatewayEvent.MessageStart -> {
@@ -836,16 +844,35 @@ class HyloLiveUpdateManager private constructor(
             -> {
                 "Vault action requested" to "Tap to complete the protected vault request in Hylo."
             }
+            is ServerRequestPayload.BrowserHandoff -> {
+                val target = payload.params.displayOrigin.ifBlank { "remote browser" }
+                "Browser takeover needed" to "Tap to take control of $target in Hylo."
+            }
             is ServerRequestPayload.Unsupported -> {
                 "Action required" to "Open Hylo to respond to ${request.method}."
             }
         }
 
         val notifId = approvalNotificationId(request.id)
+        val resolvedProfile = request.sessionId.takeIf { it.isNotBlank() && request.machineId.isNotBlank() }
+            ?.let { sid ->
+                gatewaySessionEngine.getSessionWatermark(request.machineId, sid)
+                    ?.profileName
+                    ?.takeIf { it.isNotBlank() }
+            }
+            ?: (request.transport as? ServerRequestTransport.CanonicalControl)
+                ?.profileName
+                ?.takeIf { it.isNotBlank() }
+            ?: (request.payload as? ServerRequestPayload.BrowserHandoff)
+                ?.params
+                ?.profile
+                ?.takeIf { it.isNotBlank() }
+            ?: primaryMachine?.activeProfileName?.ifBlank { "default" }
+            ?: "default"
         val tapIntent = HyloSystemIntents.openSessionIntent(
             context = context,
             machineId = request.machineId,
-            profileName = primaryMachine?.activeProfileName?.ifBlank { "default" } ?: "default",
+            profileName = resolvedProfile,
             sessionId = request.sessionId,
             title = title,
         )

@@ -16,3 +16,4 @@
 -keepclasseswithmembers class us.snakepit.hylo.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class us.snakepit.hylo.** implements kotlinx.serialization.KSerializer { *; }

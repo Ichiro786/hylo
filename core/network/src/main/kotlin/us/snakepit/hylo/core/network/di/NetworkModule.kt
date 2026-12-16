@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
@@ -105,6 +106,20 @@ object NetworkModule {
         scope = scope,
         // The handshake announces the same client identity (name, kind, version) as `session.create`.
         clientIdentity = CanonicalClientIdentity.hylo(version = appVersion),
+    )
+
+    @Provides
+    @Singleton
+    fun provideBrowserStreamClientFactory(
+        okHttpClient: OkHttpClient,
+        restClient: HermesGatewayRestClient,
+        endpointSecurityValidator: EndpointSecurityValidator,
+        credentialVault: CredentialVault,
+    ): BrowserStreamClientFactory = BrowserStreamClientFactory(
+        okHttpClient = okHttpClient,
+        restClient = restClient,
+        endpointSecurityValidator = endpointSecurityValidator,
+        credentialVault = credentialVault,
     )
 }
 

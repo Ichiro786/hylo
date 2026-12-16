@@ -538,6 +538,28 @@ class Wave2ProtocolSerializationTest {
         )
         assertTrue(vaultSaveLogin is ServerRequestPayload.VaultSaveLogin)
 
+        val browserHandoff = decodeServerRequestPayload(
+            method = "browser.handoff",
+            params = HyloJson.parseToJsonElement(
+                """{"session_id":"s-1","browser_session_id":"profile-research","profile":"research","reason":"SSO required","category":"auth","url":"https://portal.example.com/login","origin":"https://portal.example.com","viewport_width":1280,"viewport_height":800,"expires_at_epoch_s":1797425500}""",
+            ).jsonObject,
+        )
+        assertTrue(browserHandoff is ServerRequestPayload.BrowserHandoff)
+        val handoffPayload = browserHandoff as ServerRequestPayload.BrowserHandoff
+        assertEquals("profile-research", handoffPayload.params.browserSessionId)
+        assertEquals("https://portal.example.com", handoffPayload.params.displayOrigin)
+        assertTrue(ServerRequestMethods.BROWSER_HANDOFF in ServerRequestMethods.SUPPORTED_SERVER_REQUEST_METHODS)
+
+        val handoffResultJson = HyloJson.encodeToString(
+            BrowserHandoffResult(outcome = BrowserHandoffResult.OUTCOME_COMPLETED, saveToVault = false),
+        )
+        assertTrue(handoffResultJson.contains("\"outcome\":\"completed\""))
+
+        val sensitiveInput = "MySuperSecretPass123!"
+        val textFrame = BrowserStreamText(value = sensitiveInput)
+        assertTrue(textFrame.toString().contains("[REDACTED]"))
+        assertFalse(textFrame.toString().contains(sensitiveInput))
+
         for (unsupportedMethod in listOf("window.read", "preview.act", "device.exec", "terminal.read", "tour", "setup_beat", "theme.pick")) {
             val unsupported = decodeServerRequestPayload(
                 method = unsupportedMethod,

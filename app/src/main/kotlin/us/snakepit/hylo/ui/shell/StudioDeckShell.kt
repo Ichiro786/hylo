@@ -483,6 +483,17 @@ fun StudioDeckShell(
                 onAttachPhotos = compactThreadVm::attachPhotos,
                 onAttachCameraPhoto = compactThreadVm::attachCameraPhoto,
                 onAttachFiles = compactThreadVm::attachFiles,
+                onOpenRoutineDeliverySession = { sid, title ->
+                    compactThreadVm.openExistingSession(
+                        machineId = chatThreadState.machineId,
+                        profileName = chatThreadState.profileName,
+                        sessionId = sid,
+                        fallbackTitle = title,
+                        fallbackModel = chatThreadState.modelLabel,
+                    )
+                },
+                onMarkRoutineDeliveryRead = compactThreadVm::markRoutineDeliveryRead,
+                onMarkAllRoutineDeliveriesRead = compactThreadVm::markAllRoutineDeliveriesRead,
                 onRemoveAttachment = compactThreadVm::removeDraftAttachment,
                 onRenameSession = { newTitle ->
                     val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
@@ -533,6 +544,8 @@ fun StudioDeckShell(
                 onRespondClarify = compactThreadVm::respondClarify,
                 onRespondSecret = compactThreadVm::respondSecretValue,
                 onRejectSecret = compactThreadVm::rejectSecretRequest,
+                onRespondBrowserHandoff = compactThreadVm::respondBrowserHandoff,
+                browserStreamClientFactory = compactThreadVm.browserStreamClientFactory,
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars),
@@ -645,6 +658,27 @@ fun StudioDeckShell(
     }
 
     if (uiState.isAgentSwitcherOpen) {
+        val openTeammateFromSwitcher: ((us.snakepit.hylo.core.database.entity.AgentProfileEntity) -> Unit)? =
+            if (chatsHubViewModel != null || agentsStudioViewModel != null) {
+                { profile ->
+                    onDismissAgentSwitcher()
+                    if (chatsHubViewModel != null) {
+                        chatsHubViewModel.openTeammateThread(profile) { target ->
+                            onOpenBotChatFromStudio(
+                                target.machineId,
+                                target.profileName,
+                                target.sessionId,
+                                target.title,
+                                target.model,
+                            )
+                        }
+                    } else {
+                        agentsStudioViewModel?.openCanonicalBotChat(profile, onOpenBotChatFromStudio)
+                    }
+                }
+            } else {
+                null
+            }
         AgentSwitcherSheet(
             machineId = uiState.primaryMachine?.machineId.orEmpty(),
             activeProfileName = uiState.activeProfileName,
@@ -656,6 +690,7 @@ fun StudioDeckShell(
             onAmoledDarkChange = onAmoledDarkChange,
             onCalmerMotionChange = onCalmerMotionChange,
             onLinkPreviewsChange = onLinkPreviewsChange,
+            onOpenTeammateDm = openTeammateFromSwitcher,
             onDismiss = onDismissAgentSwitcher,
         )
     }
@@ -976,6 +1011,17 @@ private fun StudioChatsHubWorkspace(
                             )
                         },
                         onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
+                        onOpenTeammate = { profile ->
+                            chatsHubViewModel?.openTeammateThread(profile) { target ->
+                                chatThreadViewModel?.openExistingSession(
+                                    machineId = target.machineId,
+                                    profileName = target.profileName,
+                                    sessionId = target.sessionId,
+                                    fallbackTitle = target.title,
+                                    fallbackModel = target.model,
+                                )
+                            }
+                        },
                         modifier = Modifier
                             .width(rosterPaneWidth)
                             .fillMaxHeight(),
@@ -1014,6 +1060,17 @@ private fun StudioChatsHubWorkspace(
                                 onAttachPhotos = chatThreadViewModel::attachPhotos,
                                 onAttachCameraPhoto = chatThreadViewModel::attachCameraPhoto,
                                 onAttachFiles = chatThreadViewModel::attachFiles,
+                                onOpenRoutineDeliverySession = { sid, title ->
+                                    chatThreadViewModel.openExistingSession(
+                                        machineId = chatThreadState.machineId,
+                                        profileName = chatThreadState.profileName,
+                                        sessionId = sid,
+                                        fallbackTitle = title,
+                                        fallbackModel = chatThreadState.modelLabel,
+                                    )
+                                },
+                                onMarkRoutineDeliveryRead = chatThreadViewModel::markRoutineDeliveryRead,
+                                onMarkAllRoutineDeliveriesRead = chatThreadViewModel::markAllRoutineDeliveriesRead,
                                 onRemoveAttachment = chatThreadViewModel::removeDraftAttachment,
                                 onRenameSession = { newTitle ->
                                     val sid = chatThreadState.storedSessionId ?: chatThreadState.activeSessionId
@@ -1064,6 +1121,8 @@ private fun StudioChatsHubWorkspace(
                                 onRespondClarify = chatThreadViewModel::respondClarify,
                                 onRespondSecret = chatThreadViewModel::respondSecretValue,
                                 onRejectSecret = chatThreadViewModel::rejectSecretRequest,
+                                onRespondBrowserHandoff = chatThreadViewModel::respondBrowserHandoff,
+                                browserStreamClientFactory = chatThreadViewModel.browserStreamClientFactory,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -1116,6 +1175,17 @@ private fun StudioChatsHubWorkspace(
                 )
             },
             onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
+            onOpenTeammate = { profile ->
+                chatsHubViewModel?.openTeammateThread(profile) { target ->
+                    chatThreadViewModel?.openExistingSession(
+                        machineId = target.machineId,
+                        profileName = target.profileName,
+                        sessionId = target.sessionId,
+                        fallbackTitle = target.title,
+                        fallbackModel = target.model,
+                    )
+                }
+            },
             modifier = modifier.fillMaxSize(),
         )
     }

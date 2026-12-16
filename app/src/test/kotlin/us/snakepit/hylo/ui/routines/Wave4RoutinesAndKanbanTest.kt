@@ -5,6 +5,8 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -309,7 +311,9 @@ class Wave4RoutinesAndKanbanTest {
         waitUntil { viewModel.uiState.value.selectedTaskDetail != null }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("review").performClick()
+        composeTestRule.onNode(hasText("Review") and hasClickAction())
+            .performScrollTo()
+            .performClick()
         waitUntil { taskMovedToReview.get() && !viewModel.uiState.value.isBusy }
         composeTestRule.waitForIdle()
 

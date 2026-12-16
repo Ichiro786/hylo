@@ -181,6 +181,12 @@ class GatewaySessionEngine(
     private val _pendingServerRequests = MutableStateFlow<List<PendingServerRequest>>(emptyList())
     val pendingServerRequests: StateFlow<List<PendingServerRequest>> = _pendingServerRequests.asStateFlow()
 
+    private val _serverCapabilities = MutableStateFlow<Set<String>>(emptySet())
+    val serverCapabilities: StateFlow<Set<String>> = _serverCapabilities.asStateFlow()
+
+    fun hasServerCapability(capability: String): Boolean =
+        capability.trim() in _serverCapabilities.value
+
     private val requestIdCounter = AtomicLong(0L)
     private val activeWebSocketRef = AtomicReference<WebSocket?>(null)
     private val connectedSessionRef = AtomicReference<ConnectedSocketSession?>(null)
@@ -541,6 +547,7 @@ class GatewaySessionEngine(
             val previousMachine = _activeMachineId.value
             if (previousMachine != null && previousMachine != machineId) {
                 _pendingServerRequests.update { list -> list.filterNot { it.machineId == previousMachine } }
+                _serverCapabilities.value = emptySet()
             }
 
             connectionJob?.cancel()
@@ -580,6 +587,7 @@ class GatewaySessionEngine(
             _activeMachineId.value = null
             connectedSessionRef.set(null)
             _pendingServerRequests.value = emptyList()
+            _serverCapabilities.value = emptySet()
             closeActiveSocketQuietly(NORMAL_CLOSE_CODE, "client disconnect")
             _connectionState.value = ConnectionStatus.Disconnected
         }
@@ -728,6 +736,12 @@ class GatewaySessionEngine(
                 )
                 currentSessionHandle = publishedSession
                 connectedSessionRef.set(publishedSession)
+                _serverCapabilities.value = handshakeOutcome.runtime
+                    ?.capabilities
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toSet()
+                    .orEmpty()
 
                 _connectionState.value = ConnectionStatus.Connected(
                     machineId = machineId,
@@ -938,7 +952,7 @@ class GatewaySessionEngine(
                     webSocket = webSocket,
                     socketContext = socketContext,
                     method = GatewayMethods.PROFILES_LIST,
-                    params = ProfilesListParams(),
+                    params = ProfilesListParams(includeSessions = true),
                     paramsSerializer = ProfilesListParams.serializer(),
                 )
                 val err = resp.error
@@ -1389,6 +1403,7 @@ class GatewaySessionEngine(
             is ServerRequestPayload.VaultCode,
             is ServerRequestPayload.VaultUnlock,
             is ServerRequestPayload.VaultSaveLogin,
+            is ServerRequestPayload.BrowserHandoff,
             -> {
                 enqueuePendingServerRequest(
                     machineId = machineId,

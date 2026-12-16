@@ -54,6 +54,8 @@ import us.snakepit.hylo.core.protocol.CanonicalSessionListRow
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.InboxListParams
+import us.snakepit.hylo.core.protocol.InboxListResult
 import us.snakepit.hylo.core.protocol.JsonRpcErrorCodes
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.core.protocol.SessionArchiveParams
@@ -87,6 +89,8 @@ private data class LocalRosterTransientState(
     val selectedSessionKeys: Set<String> = emptySet(),
     val isBulkOperating: Boolean = false,
     val emptySessionsCount: Int = 0,
+    val unreadInboxCountByProfile: Map<String, Int> = emptyMap(),
+    val openingTeammateProfile: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -136,6 +140,11 @@ class ChatsHubViewModel private constructor(
     )
 
     private val transientState = MutableStateFlow(LocalRosterTransientState())
+    private val teammateCoordinator = CanonicalTeammateCoordinator(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+    )
     private val primaryMachineFlow: StateFlow<MachineEntity?> = machineDao.observePrimaryMachine()
         .stateIn(
             scope = viewModelScope,
@@ -261,6 +270,20 @@ class ChatsHubViewModel private constructor(
             sessions = allActiveSessions,
         )
 
+        val attentionCountByProfile = attentionItems.groupingBy { it.profileName }.eachCount()
+        val runningProfiles = allActiveSessions
+            .filter { it.isRunning }
+            .mapTo(HashSet()) { it.profileName }
+        val teammates = profiles.map { profile ->
+            TeammateChipState(
+                profile = profile,
+                isRunning = profile.profileName in runningProfiles,
+                unreadInboxCount = transient.unreadInboxCountByProfile[profile.profileName] ?: 0,
+                pendingAttentionCount = attentionCountByProfile[profile.profileName] ?: 0,
+                isActiveProfile = profile.profileName == profileName,
+            )
+        }
+
         ChatsHubUiState(
             machineId = primaryMachine?.machineId.orEmpty(),
             machineDisplayName = primaryMachine?.displayName ?: "Hermes host",
@@ -268,6 +291,8 @@ class ChatsHubViewModel private constructor(
             activeAgentDisplayName = displayName,
             activeAgentShapeId = shapeId,
             profiles = profiles,
+            teammates = teammates,
+            openingTeammateProfile = transient.openingTeammateProfile,
             searchQuery = transient.searchQuery,
             showCronSessions = transient.showCronSessions,
             showBotSessions = transient.showBotSessions,
@@ -328,6 +353,10 @@ class ChatsHubViewModel private constructor(
                         profileName = req.target.second,
                         query = req.query.takeIf { it.isNotBlank() },
                         siblingProfiles = siblingProfiles,
+                    )
+                    refreshTeammateInboxCounts(
+                        machineId = req.target.first,
+                        profileNames = req.profileNames.ifEmpty { listOf(req.target.second) },
                     )
                 }
             }
@@ -516,6 +545,18 @@ class ChatsHubViewModel private constructor(
                         }
                     }
 
+                    is GatewayEvent.CronChanged -> {
+                        if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                            val profileNames = uiState.value.profiles
+                                .map { it.profileName }
+                                .ifEmpty { listOf(profileName) }
+                            refreshTeammateInboxCounts(
+                                machineId = machineId,
+                                profileNames = profileNames,
+                            )
+                        }
+                    }
+
                     else -> Unit
                 }
             }
@@ -546,6 +587,79 @@ class ChatsHubViewModel private constructor(
                 isSearchingRemote = false,
             )
         }
+    }
+
+    /**
+     * Opens or creates the canonical persistent DM thread for [profile] in one tap
+     * (Teammate Mode Phase 1) and invokes [onOpened] with the resolved session target.
+     */
+    fun openTeammateThread(
+        profile: AgentProfileEntity,
+        onOpened: (TeammateThreadTarget) -> Unit,
+    ) {
+        val machineId = primaryMachineFlow.value?.machineId?.takeIf { it.isNotBlank() }
+            ?: profile.machineId.takeIf { it.isNotBlank() }
+            ?: return
+        if (transientState.value.openingTeammateProfile == profile.profileName) return
+        viewModelScope.launch {
+            transientState.update {
+                it.copy(
+                    openingTeammateProfile = profile.profileName,
+                    statusNotice = null,
+                )
+            }
+            try {
+                val target = teammateCoordinator.resolveOrCreateCanonicalThread(
+                    machineId = machineId,
+                    profile = profile,
+                )
+                transientState.update { it.copy(openingTeammateProfile = null) }
+                onOpened(target)
+            } catch (cancelled: CancellationException) {
+                transientState.update { it.copy(openingTeammateProfile = null) }
+                throw cancelled
+            } catch (err: Throwable) {
+                transientState.update {
+                    it.copy(
+                        openingTeammateProfile = null,
+                        statusNotice = err.message ?: "Unable to open @${profile.profileName} chat",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshTeammateInboxCounts(
+        machineId: String,
+        profileNames: List<String>,
+    ) {
+        val targets = profileNames.distinct().take(12)
+        if (targets.isEmpty()) return
+        val counts = LinkedHashMap<String, Int>()
+        coroutineScope {
+            val jobs = targets.map { name ->
+                name to async {
+                    try {
+                        gatewaySessionEngine.sendRpc<InboxListParams, InboxListResult>(
+                            machineId = machineId,
+                            method = GatewayMethods.INBOX_LIST,
+                            params = InboxListParams(profile = name, limit = 20),
+                        ).unreadCount
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        0
+                    }
+                }
+            }
+            for ((name, deferred) in jobs) {
+                val count = deferred.await()
+                if (count > 0) {
+                    counts[name] = count
+                }
+            }
+        }
+        transientState.update { it.copy(unreadInboxCountByProfile = counts) }
     }
 
     fun toggleShowCronSessions() {
@@ -1687,6 +1801,10 @@ private fun buildAttentionItems(
                 is ServerRequestPayload.VaultUnlock,
                 is ServerRequestPayload.VaultSaveLogin,
                 -> Triple("VAULT", "Vault authentication requested", true)
+                is ServerRequestPayload.BrowserHandoff -> {
+                    val reason = payload.params.reason.ifBlank { "Take control needed" }
+                    Triple("BROWSER", "${payload.params.displayOrigin} · $reason".take(96), true)
+                }
                 is ServerRequestPayload.Unsupported -> Triple("ACTION", "Respond to ${req.method}", false)
             }
             AttentionSessionItem(

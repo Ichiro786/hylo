@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,7 +57,6 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,13 +69,9 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -86,7 +82,6 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -121,12 +116,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
-import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
-import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloCenteredSegmentedMenu
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
@@ -148,7 +141,8 @@ import us.snakepit.hylo.ui.navigation.TopLevelDestination
  *   cleanly across 40+ sessions without card clutter.
  * - Swipe-to-Pin (right) and Swipe-to-Archive (left) pill reveal; destructive Delete is strictly
  *   excluded from swipe and guarded by an `AlertDialog`.
- * - `HyloFabMenu` (`New chat` + `New chat with agent...`) anchored bottom-end.
+ * - Single primary `New chat` FAB anchored bottom-end (teammate/agent access lives in the
+ *   Teammates strip, top-right Agent Switcher, and Agents hub).
  */
 @Composable
 fun ChatsHubScreen(
@@ -181,6 +175,7 @@ fun ChatsHubScreen(
     onBulkArchiveSelected: (archive: Boolean) -> Unit = {},
     onBulkDeleteSelected: () -> Unit = {},
     onPruneEmptySessions: () -> Unit = {},
+    onOpenTeammate: (AgentProfileEntity) -> Unit = {},
 ) {
     val containerColor = if (isTwoPaneBench) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -188,7 +183,6 @@ fun ChatsHubScreen(
         MaterialTheme.colorScheme.surface
     }
 
-    var agentPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPendingRename by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<SessionSummaryEntity?>(null) }
     var showBulkDeleteConfirm by rememberSaveable { mutableStateOf(false) }
@@ -296,13 +290,29 @@ fun ChatsHubScreen(
                             )
                         }
                     } else if (uiState.sessions.isEmpty()) {
-                        ChatsEmptyRosterStage(
-                            uiState = uiState,
-                            onOpenAgentSwitcher = onOpenAgentSwitcher,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp),
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (
+                                uiState.teammates.isNotEmpty() &&
+                                !uiState.isSelectionMode &&
+                                uiState.searchQuery.isBlank()
+                            ) {
+                                TeammatesQuickStrip(
+                                    teammates = uiState.teammates,
+                                    openingProfileName = uiState.openingTeammateProfile,
+                                    onOpenTeammate = onOpenTeammate,
+                                    onStartNewChatWithProfile = onCreateNewChat,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                                )
+                            }
+                            ChatsEmptyRosterStage(
+                                uiState = uiState,
+                                onOpenAgentSwitcher = onOpenAgentSwitcher,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                            )
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -314,6 +324,22 @@ fun ChatsHubScreen(
                                     items = uiState.attentionItems,
                                     onOpenAttentionItem = onOpenAttentionItem,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+
+                        if (
+                            uiState.teammates.isNotEmpty() &&
+                            !uiState.isSelectionMode &&
+                            uiState.searchQuery.isBlank()
+                        ) {
+                            item(key = "teammates_strip") {
+                                TeammatesQuickStrip(
+                                    teammates = uiState.teammates,
+                                    openingProfileName = uiState.openingTeammateProfile,
+                                    onOpenTeammate = onOpenTeammate,
+                                    onStartNewChatWithProfile = onCreateNewChat,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
                                 )
                             }
                         }
@@ -450,53 +476,24 @@ fun ChatsHubScreen(
                         .padding(bottom = floatingBarInset),
                 )
             } else {
-                // Two dedicated FABs: secondary small FAB picks another agent; primary FAB starts a
-                // new chat immediately with the active profile.
-                Column(
+                FloatingActionButton(
+                    onClick = {
+                        fabHaptics(HyloHapticEvent.TAP)
+                        onCreateNewChat(null)
+                    },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + floatingBarInset),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + floatingBarInset)
+                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                        .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT),
                 ) {
-                    SmallFloatingActionButton(
-                        onClick = {
-                            fabHaptics(HyloHapticEvent.TAP)
-                            agentPickerOpen = true
-                        },
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = HyloMotion.MinimumTouchTarget,
-                                minHeight = HyloMotion.MinimumTouchTarget,
-                            )
-                            .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT_AGENT),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SmartToy,
-                            contentDescription = "New chat with agent",
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            fabHaptics(HyloHapticEvent.TAP)
-                            onCreateNewChat(null)
-                        },
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
-                            .testTag(ChatTestTags.CHATS_FAB_NEW_CHAT),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AddComment,
-                            contentDescription = "New chat",
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.AddComment,
+                        contentDescription = "New chat",
+                        modifier = Modifier.size(24.dp),
+                    )
                 }
             }
 
@@ -507,19 +504,6 @@ fun ChatsHubScreen(
                     .padding(start = 16.dp, end = 88.dp, bottom = 16.dp + floatingBarInset),
             )
         }
-    }
-
-    if (agentPickerOpen) {
-        NewChatAgentPickerSheet(
-            machineId = uiState.machineId,
-            activeProfileName = uiState.activeProfileName,
-            profiles = uiState.profiles,
-            onPickAgent = { profileName ->
-                agentPickerOpen = false
-                onCreateNewChat(profileName)
-            },
-            onDismiss = { agentPickerOpen = false },
-        )
     }
 
     val renameTarget = sessionPendingRename
@@ -865,7 +849,7 @@ private fun ChatsFilterChipRow(
                 ),
                 label = {
                     Text(
-                        text = "Clean up $emptySessionsCount empty",
+                        text = "Clean ($emptySessionsCount)",
                         style = MaterialTheme.typography.labelMediumEmphasized,
                     )
                 },
@@ -1107,6 +1091,184 @@ private fun ChatsBatchSelectionBar(
                     text = "Delete ($selectedCount)",
                     style = MaterialTheme.typography.labelLargeEmphasized,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeammatesQuickStrip(
+    teammates: List<TeammateChipState>,
+    openingProfileName: String?,
+    onOpenTeammate: (AgentProfileEntity) -> Unit,
+    onStartNewChatWithProfile: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "TEAMMATES",
+            style = MaterialTheme.typography.labelSmallEmphasized,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                .semantics { heading() },
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(ChatTestTags.CHATS_TEAMMATES_STRIP),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+        ) {
+            items(
+                items = teammates,
+                key = { "teammate_${it.profile.profileName}" },
+            ) { teammate ->
+                TeammateQuickChip(
+                    teammate = teammate,
+                    isOpening = openingProfileName == teammate.profile.profileName,
+                    onClick = { onOpenTeammate(teammate.profile) },
+                    onLongClick = { onStartNewChatWithProfile(teammate.profile.profileName) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeammateQuickChip(
+    teammate: TeammateChipState,
+    isOpening: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isDark = colorScheme.surface.luminance() < 0.5f || isSystemInDarkTheme()
+    val profile = teammate.profile
+    val agentScheme = remember(profile.seedColorArgb, isDark) {
+        HyloPaletteEngine.buildColorScheme(
+            seed = Color(profile.seedColorArgb),
+            darkTheme = isDark,
+            amoledBlack = false,
+        )
+    }
+    val haptics = rememberHyloHaptics()
+    val containerColor = if (teammate.isActiveProfile) {
+        colorScheme.secondaryContainer
+    } else {
+        colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (teammate.isActiveProfile) {
+        colorScheme.onSecondaryContainer
+    } else {
+        colorScheme.onSurface
+    }
+    val borderColor = when {
+        teammate.pendingAttentionCount > 0 -> colorScheme.error.copy(alpha = 0.65f)
+        teammate.isActiveProfile -> colorScheme.primary.copy(alpha = 0.35f)
+        else -> colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val profileDisplayName = profile.displayLabel()
+    val a11ySummary = buildString {
+        append("Open DM with $profileDisplayName")
+        if (teammate.isRunning) append(", active")
+        if (teammate.pendingAttentionCount > 0) {
+            append(", ${teammate.pendingAttentionCount} pending alert")
+        }
+        if (teammate.unreadInboxCount > 0) {
+            append(", ${teammate.unreadInboxCount} unread routine update")
+        }
+    }
+
+    Surface(
+        shape = HyloShapeTokens.Full,
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+            .clip(HyloShapeTokens.Full)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = {
+                    haptics(HyloHapticEvent.TICK)
+                    onClick()
+                },
+                onLongClick = {
+                    haptics(HyloHapticEvent.TICK)
+                    onLongClick()
+                },
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = a11ySummary
+                customActions = listOf(
+                    CustomAccessibilityAction("Open DM") {
+                        onClick()
+                        true
+                    },
+                    CustomAccessibilityAction("Start new chat with $profileDisplayName") {
+                        onLongClick()
+                        true
+                    },
+                )
+            }
+            .testTag("${ChatTestTags.CHATS_TEAMMATE_CHIP_PREFIX}${profile.profileName}"),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AgentPolygonAvatar(
+                shapeId = AgentShapeId.fromIdOrDefault(profile.shapeId),
+                contentDescription = null,
+                monogram = profileDisplayName.take(1).uppercase(),
+                active = teammate.isRunning,
+                visualSize = 28.dp,
+                containerColor = agentScheme.primary,
+                contentColor = agentScheme.onPrimary,
+                modifier = Modifier.size(30.dp),
+            )
+            Text(
+                text = profileDisplayName,
+                style = if (teammate.isActiveProfile) {
+                    MaterialTheme.typography.labelLargeEmphasized
+                } else {
+                    MaterialTheme.typography.labelLarge
+                },
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 128.dp),
+            )
+            if (isOpening) {
+                HyloLoadingIndicator(
+                    modifier = Modifier.size(16.dp),
+                    contentDescription = "Opening $profileDisplayName",
+                )
+            } else if (teammate.totalBadgeCount > 0) {
+                val badgeBg = if (teammate.pendingAttentionCount > 0) {
+                    colorScheme.error
+                } else {
+                    colorScheme.primary
+                }
+                val badgeFg = if (teammate.pendingAttentionCount > 0) {
+                    colorScheme.onError
+                } else {
+                    colorScheme.onPrimary
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = badgeBg,
+                    contentColor = badgeFg,
+                ) {
+                    Text(
+                        text = if (teammate.totalBadgeCount > 9) "9+" else teammate.totalBadgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
         }
     }
@@ -1806,117 +1968,6 @@ internal fun DeleteSessionConfirmDialog(
             }
         },
     )
-}
-
-@Composable
-private fun NewChatAgentPickerSheet(
-    machineId: String,
-    activeProfileName: String,
-    profiles: List<AgentProfileEntity>,
-    onPickAgent: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-    )
-    // Follows the active theme (a user Light/Dark override), not the OS dark-mode flag.
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val effectiveProfiles = remember(profiles, activeProfileName, machineId) {
-        if (profiles.isNotEmpty()) {
-            profiles
-        } else {
-            val fallback = activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
-            listOf(
-                AgentProfileEntity(
-                    machineId = machineId,
-                    profileName = fallback,
-                    displayName = fallback.replaceFirstChar { it.uppercase() },
-                    description = "Default profile",
-                    modelName = "default",
-                    providerName = "",
-                    seedColorArgb = AgentIdentityDefaults.defaultSeedArgbForProfile(fallback),
-                    shapeId = AgentIdentityDefaults.defaultShapeIdForProfile(fallback),
-                    isActiveOnHost = true,
-                    updatedAtEpochMs = 0L,
-                ),
-            )
-        }
-    }
-
-    HyloBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "New chat with agent",
-                style = MaterialTheme.typography.headlineSmallEmphasized,
-                modifier = Modifier.semantics { heading() },
-            )
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                effectiveProfiles.forEachIndexed { idx, profile ->
-                    val agentScheme = remember(profile.seedColorArgb, dark) {
-                        HyloPaletteEngine.buildColorScheme(
-                            seed = Color(profile.seedColorArgb),
-                            darkTheme = dark,
-                            amoledBlack = false,
-                        )
-                    }
-                    SegmentedListItem(
-                        onClick = { onPickAgent(profile.profileName) },
-                        shapes = ListItemDefaults.segmentedShapes(
-                            index = idx,
-                            count = effectiveProfiles.size,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 60.dp)
-                            .testTag("${ChatTestTags.CHATS_AGENT_PICKER_ROW_PREFIX}${profile.profileName}"),
-                        colors = ListItemDefaults.segmentedColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                        leadingContent = {
-                            AgentPolygonAvatar(
-                                shapeId = AgentShapeId.fromIdOrDefault(profile.shapeId),
-                                contentDescription = null,
-                                monogram = profile.displayName.take(1).uppercase(),
-                                visualSize = 40.dp,
-                                containerColor = agentScheme.primary,
-                                contentColor = agentScheme.onPrimary,
-                            )
-                        },
-                        supportingContent = {
-                            val modelLabel = profile.modelName.ifBlank { "default" }
-                            Text(
-                                text = "@${profile.profileName} · $modelLabel",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = HyloMonoFontFamily,
-                                ),
-                            )
-                        },
-                        content = {
-                            Text(
-                                text = profile.displayName,
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                            )
-                        },
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-    }
 }
 
 private fun resolveProfileShape(

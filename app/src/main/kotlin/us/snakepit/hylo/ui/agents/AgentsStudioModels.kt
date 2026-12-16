@@ -28,7 +28,7 @@ enum class AgentsStudioTab(val label: String) {
     AGENTS("Agents"),
     ROOMS("Rooms"),
     MODELS("Models"),
-    CAPABILITIES("Skills & Tools"),
+    CAPABILITIES("Tools"),
 }
 
 enum class CapabilitiesSubTab(val label: String) {

@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Terminal
@@ -42,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,14 +59,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
@@ -79,11 +83,13 @@ import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.KanbanColumnSnapshot
 import us.snakepit.hylo.core.protocol.KanbanTaskCard
 import us.snakepit.hylo.core.protocol.KanbanTaskDetailResponse
 import us.snakepit.hylo.core.protocol.KanbanTaskLogResponse
+import us.snakepit.hylo.ui.chat.MarkdownContent
 
 @Composable
 internal fun KanbanBoardPane(
@@ -130,36 +136,46 @@ internal fun KanbanBoardPane(
         return
     }
 
+    val workflowLabels = remember(uiState.kanbanWorkflow) {
+        uiState.kanbanWorkflow?.columns?.associate { it.key to it.label }.orEmpty()
+    }
+    val assigneeOptions = remember(uiState.profiles, uiState.kanbanAssignees) {
+        (uiState.profiles.map { it.profileName } + uiState.kanbanAssignees)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Board switcher + Dispatch + Create controls
+        // Row 1: Scrollable board selector
+        if (uiState.kanbanBoards.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                uiState.kanbanBoards.forEach { board ->
+                    FilterChip(
+                        selected = board.slug == uiState.activeBoardSlug,
+                        onClick = { viewModel.selectKanbanBoard(board.slug) },
+                        label = { Text("${board.displayTitle} (${board.total})", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.testTag("${RoutinesTestTags.KANBAN_BOARD_CHIP_PREFIX}${board.slug}"),
+                    )
+                }
+            }
+        }
+
+        // Row 2: Pinned board action bar (always reachable in 1 tap)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            uiState.kanbanBoards.forEach { board ->
-                FilterChip(
-                    selected = board.slug == uiState.activeBoardSlug,
-                    onClick = { viewModel.selectKanbanBoard(board.slug) },
-                    label = { Text("${board.displayTitle} (${board.total})") },
-                    modifier = Modifier.testTag("${RoutinesTestTags.KANBAN_BOARD_CHIP_PREFIX}${board.slug}"),
-                )
-            }
-
-            OutlinedButton(
-                onClick = { showCreateBoardSheet = true },
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.testTag(RoutinesTestTags.KANBAN_NEW_BOARD_BUTTON),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Board")
-            }
-
             Button(
                 onClick = { showCreateTaskSheet = true },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -167,7 +183,7 @@ internal fun KanbanBoardPane(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Task")
+                Text("Task", maxLines = 1, softWrap = false)
             }
 
             FilledTonalButton(
@@ -179,12 +195,19 @@ internal fun KanbanBoardPane(
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Dispatch")
+                Text("Dispatch", maxLines = 1, softWrap = false)
             }
-        }
 
-        val workflowLabels = remember(uiState.kanbanWorkflow) {
-            uiState.kanbanWorkflow?.columns?.associate { it.key to it.label }.orEmpty()
+            OutlinedButton(
+                onClick = { showCreateBoardSheet = true },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(RoutinesTestTags.KANBAN_NEW_BOARD_BUTTON),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Board", maxLines = 1, softWrap = false)
+            }
         }
 
         if (uiState.kanbanColumns.isEmpty()) {
@@ -195,14 +218,59 @@ internal fun KanbanBoardPane(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "No columns loaded for board '${uiState.activeBoardSlug}'.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (uiState.isLoading) {
+                    HyloLoadingIndicator(contentDescription = "Loading Kanban board")
+                } else {
+                    Text(
+                        text = "No columns loaded for board '${uiState.activeBoardSlug}'.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         } else {
             val laneListState = rememberLazyListState()
+            val coroutineScope = rememberCoroutineScope()
+            var autoScrolledBoardSlug by rememberSaveable { mutableStateOf("") }
+            LaunchedEffect(uiState.activeBoardSlug, uiState.kanbanColumns.map { it.name to it.tasks.size }) {
+                if (uiState.kanbanColumns.isNotEmpty() && autoScrolledBoardSlug != uiState.activeBoardSlug) {
+                    autoScrolledBoardSlug = uiState.activeBoardSlug
+                    val firstNonEmptyIdx = uiState.kanbanColumns.indexOfFirst { it.tasks.isNotEmpty() }
+                    if (firstNonEmptyIdx > 0 && uiState.kanbanColumns.first().tasks.isEmpty()) {
+                        laneListState.scrollToItem(firstNonEmptyIdx)
+                    }
+                }
+            }
+
+            if (uiState.kanbanColumns.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    uiState.kanbanColumns.forEachIndexed { idx, col ->
+                        val colLabel = formatKanbanColumnLabel(col.name, workflowLabels)
+                        FilterChip(
+                            selected = laneListState.firstVisibleItemIndex == idx,
+                            onClick = {
+                                coroutineScope.launch { laneListState.animateScrollToItem(idx) }
+                            },
+                            label = {
+                                Text(
+                                    text = "$colLabel (${col.tasks.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
             LazyRow(
                 state = laneListState,
                 flingBehavior = rememberSnapFlingBehavior(lazyListState = laneListState),
@@ -212,10 +280,14 @@ internal fun KanbanBoardPane(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(uiState.kanbanColumns, key = { it.name }) { column ->
+                itemsIndexed(
+                    uiState.kanbanColumns,
+                    key = { index, col -> "${col.name.ifBlank { "col" }}#$index" },
+                ) { _, column ->
                     KanbanColumnLane(
                         column = column,
-                        displayLabel = workflowLabels[column.name] ?: column.name.replaceFirstChar { it.uppercase() },
+                        displayLabel = formatKanbanColumnLabel(column.name, workflowLabels),
+                        workflowLabels = workflowLabels,
                         allowedTargets = uiState.allowedTransitionsFor(column.name),
                         onOpenTask = { task -> viewModel.openKanbanTaskDetail(task.id) },
                         onMoveTask = { task, dst -> viewModel.moveKanbanTask(task.id, dst) },
@@ -238,7 +310,6 @@ internal fun KanbanBoardPane(
     }
 
     if (showCreateTaskSheet) {
-        val assigneeOptions = (uiState.profiles.map { it.profileName } + uiState.kanbanAssignees).distinct()
         CreateKanbanTaskSheet(
             assigneeOptions = assigneeOptions,
             isBusy = uiState.isBusy,
@@ -254,6 +325,8 @@ internal fun KanbanBoardPane(
     uiState.selectedTaskDetail?.let { detail ->
         KanbanTaskDetailSheet(
             detail = detail,
+            workflowLabels = workflowLabels,
+            assigneeOptions = assigneeOptions,
             taskLog = uiState.selectedTaskLog,
             isLoadingLog = uiState.isLoadingTaskLog,
             isBusy = uiState.isBusy,
@@ -297,6 +370,7 @@ internal fun KanbanBoardPane(
 private fun KanbanColumnLane(
     column: KanbanColumnSnapshot,
     displayLabel: String,
+    workflowLabels: Map<String, String>,
     allowedTargets: List<String>,
     onOpenTask: (KanbanTaskCard) -> Unit,
     onMoveTask: (KanbanTaskCard, String) -> Unit,
@@ -362,9 +436,13 @@ private fun KanbanColumnLane(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(column.tasks, key = { it.id }) { task ->
+                    itemsIndexed(
+                        column.tasks,
+                        key = { index, task -> "${task.id.ifBlank { "task" }}#$index" },
+                    ) { _, task ->
                         KanbanTaskCardItem(
                             task = task,
+                            workflowLabels = workflowLabels,
                             allowedTargets = allowedTargets,
                             onClick = { onOpenTask(task) },
                             onMove = { dst -> onMoveTask(task, dst) },
@@ -379,6 +457,7 @@ private fun KanbanColumnLane(
 @Composable
 private fun KanbanTaskCardItem(
     task: KanbanTaskCard,
+    workflowLabels: Map<String, String>,
     allowedTargets: List<String>,
     onClick: () -> Unit,
     onMove: (String) -> Unit,
@@ -428,7 +507,7 @@ private fun KanbanTaskCardItem(
                         ) {
                             allowedTargets.forEach { target ->
                                 HyloSegmentedMenuItem(
-                                    text = "Move to $target",
+                                    text = "Move to ${formatKanbanColumnLabel(target, workflowLabels)}",
                                     onClick = {
                                         moveMenuExpanded = false
                                         onMove(target)
@@ -467,11 +546,12 @@ private fun KanbanTaskCardItem(
                     }
                 }
                 if (task.priority != 0) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                    val (priorityBg, priorityFg) = kanbanPriorityColors(task.priority)
+                    Surface(shape = CircleShape, color = priorityBg) {
                         Text(
                             text = "P${task.priority}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            color = priorityFg,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
@@ -624,13 +704,14 @@ private fun CreateKanbanTaskSheet(
             }
             Text("Priority", style = MaterialTheme.typography.labelMedium)
             HyloConnectedButtonGroup(
-                items = listOf(0, 1, 2),
+                items = listOf(0, 50, 80, 95),
                 selectedItem = priority,
                 onSelect = { priority = it },
                 labelProvider = { value ->
                     when (value) {
-                        1 -> "High"
-                        2 -> "Urgent"
+                        50 -> "Medium"
+                        80 -> "High"
+                        95 -> "Urgent"
                         else -> "Normal"
                     }
                 },
@@ -658,6 +739,8 @@ private fun CreateKanbanTaskSheet(
 @Composable
 private fun KanbanTaskDetailSheet(
     detail: KanbanTaskDetailResponse,
+    workflowLabels: Map<String, String>,
+    assigneeOptions: List<String>,
     taskLog: KanbanTaskLogResponse?,
     isLoadingLog: Boolean,
     isBusy: Boolean,
@@ -671,11 +754,16 @@ private fun KanbanTaskDetailSheet(
     onOpenSession: (sessionId: String, title: String) -> Unit,
 ) {
     val task = detail.task ?: return
+    var isEditing by rememberSaveable(task.id) { mutableStateOf(false) }
     var title by rememberSaveable(task.id, task.title) { mutableStateOf(task.title) }
     var body by rememberSaveable(task.id, task.body) { mutableStateOf(task.body.orEmpty()) }
     var assignee by rememberSaveable(task.id, task.assignee) { mutableStateOf(task.assignee.orEmpty()) }
+    var priorityDraft by rememberSaveable(task.id, task.priority) { mutableIntStateOf(task.priority) }
     var commentDraft by rememberSaveable(task.id) { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val allAssignees = remember(assigneeOptions, task.assignee) {
+        (assigneeOptions + listOfNotNull(task.assignee?.trim()?.takeIf { it.isNotEmpty() })).distinct()
+    }
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -699,39 +787,177 @@ private fun KanbanTaskDetailSheet(
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
                     color = MaterialTheme.colorScheme.primary,
                 )
+                TextButton(
+                    onClick = {
+                        if (isEditing) {
+                            title = task.title
+                            body = task.body.orEmpty()
+                            assignee = task.assignee.orEmpty()
+                            priorityDraft = task.priority
+                            isEditing = false
+                        } else {
+                            isEditing = true
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    if (!isEditing) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(if (isEditing) "Cancel" else "Edit")
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text(
-                        text = task.status,
+                        text = formatKanbanColumnLabel(task.status, workflowLabels),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
+                if (!task.assignee.isNullOrBlank()) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                        Text(
+                            text = "@${task.assignee}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                if (task.priority != 0) {
+                    val (priorityBg, priorityFg) = kanbanPriorityColors(task.priority)
+                    Surface(shape = CircleShape, color = priorityBg) {
+                        Text(
+                            text = "P${task.priority}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = priorityFg,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("Title") },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (isEditing) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            OutlinedTextField(
-                value = body,
-                onValueChange = { body = it },
-                label = { Text("Body") },
-                minLines = 3,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    label = { Text("Body") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            OutlinedTextField(
-                value = assignee,
-                onValueChange = { assignee = it },
-                label = { Text("Assignee Profile") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                Text("Assignee", style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = assignee.isBlank(),
+                        onClick = { assignee = "" },
+                        label = { Text("Unassigned") },
+                    )
+                    allAssignees.forEach { option ->
+                        FilterChip(
+                            selected = assignee.equals(option, ignoreCase = true),
+                            onClick = { assignee = option },
+                            label = { Text("@$option") },
+                        )
+                    }
+                }
+
+                Text("Priority", style = MaterialTheme.typography.labelMedium)
+                val presetValues = listOf(0 to "Normal", 50 to "Medium", 80 to "High", 95 to "Urgent")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    presetValues.forEach { (value, label) ->
+                        FilterChip(
+                            selected = priorityDraft == value,
+                            onClick = { priorityDraft = value },
+                            label = { Text("$label ($value)") },
+                        )
+                    }
+                    if (presetValues.none { it.first == priorityDraft }) {
+                        FilterChip(
+                            selected = true,
+                            onClick = {},
+                            label = { Text("P$priorityDraft") },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            title = task.title
+                            body = task.body.orEmpty()
+                            assignee = task.assignee.orEmpty()
+                            priorityDraft = task.priority
+                            isEditing = false
+                        },
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            onSaveEdits(title, body, assignee.takeIf { it.isNotBlank() }, priorityDraft)
+                            isEditing = false
+                        },
+                        enabled = !isBusy && title.isNotBlank(),
+                    ) {
+                        Text("Save")
+                    }
+                }
+            } else {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+
+                val bodyText = task.body?.trim().orEmpty()
+                if (bodyText.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(modifier = Modifier.padding(12.dp)) {
+                            SelectionContainer {
+                                MarkdownContent(
+                                    markdown = bodyText,
+                                    keyPrefix = "kanban_body_${task.id}",
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "No description provided.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
             if (allowedMoveTargets.isNotEmpty()) {
                 Text("Move Column", style = MaterialTheme.typography.labelMedium)
@@ -746,7 +972,7 @@ private fun KanbanTaskDetailSheet(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            Text(target)
+                            Text(formatKanbanColumnLabel(target, workflowLabels))
                         }
                     }
                 }
@@ -756,12 +982,6 @@ private fun KanbanTaskDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = { onSaveEdits(title, body, assignee.takeIf { it.isNotBlank() }, task.priority) },
-                    enabled = !isBusy && title.isNotBlank(),
-                ) {
-                    Text("Save")
-                }
                 OutlinedButton(
                     onClick = onLoadLog,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -875,10 +1095,12 @@ private fun KanbanTaskDetailSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        Text(
-                            text = comment.body,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        SelectionContainer {
+                            MarkdownContent(
+                                markdown = comment.body,
+                                keyPrefix = "kanban_comment_${comment.id}",
+                            )
+                        }
                     }
                 }
             }
@@ -894,11 +1116,12 @@ private fun KanbanTaskDetailSheet(
                     value = commentDraft,
                     onValueChange = { commentDraft = it },
                     placeholder = { Text("Add a comment…") },
+                    shape = HyloShapeTokens.Full,
                     modifier = Modifier
                         .weight(1f)
                         .testTag(RoutinesTestTags.KANBAN_COMMENT_INPUT),
                 )
-                IconButton(
+                FilledTonalIconButton(
                     onClick = {
                         val text = commentDraft.trim()
                         if (text.isNotBlank()) {
@@ -918,5 +1141,28 @@ private fun KanbanTaskDetailSheet(
                 }
             }
         }
+    }
+}
+
+internal fun formatKanbanColumnLabel(
+    key: String,
+    workflowLabels: Map<String, String> = emptyMap(),
+): String {
+    workflowLabels[key]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val clean = key.trim()
+    if (clean.isEmpty()) return ""
+    return clean.split('_', '-', ' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { token ->
+            token.replaceFirstChar { c -> c.uppercase() }
+        }
+}
+
+@Composable
+private fun kanbanPriorityColors(priority: Int): Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color> {
+    return when {
+        priority >= 80 -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        priority >= 50 -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
 }

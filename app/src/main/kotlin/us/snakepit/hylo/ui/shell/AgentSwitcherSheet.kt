@@ -10,17 +10,21 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -35,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
@@ -69,6 +74,7 @@ fun AgentSwitcherSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
+    onOpenTeammateDm: ((AgentProfileEntity) -> Unit)? = null,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -90,7 +96,7 @@ fun AgentSwitcherSheet(
                 AgentProfileEntity(
                     machineId = machineId,
                     profileName = fallbackName,
-                    displayName = fallbackName.replaceFirstChar { it.uppercase() },
+                    displayName = AgentProfileEntity.formatDefaultProfileDisplayName(fallbackName),
                     description = "Active profile",
                     modelName = "default",
                     providerName = "",
@@ -137,12 +143,17 @@ fun AgentSwitcherSheet(
                             amoledBlack = false,
                         )
                     }
+                    val cleanModel = profile.modelName.trim()
+                    val cleanProvider = profile.providerName.trim()
                     val modelSegment = when {
-                        profile.providerName.isNotBlank() && profile.modelName.isNotBlank() ->
-                            "${profile.providerName}/${profile.modelName}"
-                        profile.modelName.isNotBlank() -> profile.modelName
-                        else -> "default"
+                        cleanModel.isBlank() -> "default"
+                        cleanProvider.isBlank() ||
+                            cleanModel.startsWith("$cleanProvider/", ignoreCase = true) ||
+                            cleanModel.startsWith("$cleanProvider-", ignoreCase = true) ||
+                            cleanModel.contains('/') -> cleanModel
+                        else -> "$cleanProvider/$cleanModel"
                     }
+                    val resolvedName = profile.displayLabel()
 
                     SegmentedListItem(
                         selected = isActive,
@@ -186,31 +197,60 @@ fun AgentSwitcherSheet(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontFamily = HyloMonoFontFamily,
                                 ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         trailingContent = {
-                            AnimatedVisibility(
-                                visible = isActive,
-                                enter = scaleIn(animationSpec = HyloMotion.spatialFast()) +
-                                    fadeIn(animationSpec = HyloMotion.effectsFast()),
-                                exit = scaleOut(animationSpec = HyloMotion.spatialFast()) +
-                                    fadeOut(animationSpec = HyloMotion.effectsFast()),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Selected agent",
-                                )
+                                AnimatedVisibility(
+                                    visible = isActive,
+                                    enter = scaleIn(animationSpec = HyloMotion.spatialFast()) +
+                                        fadeIn(animationSpec = HyloMotion.effectsFast()),
+                                    exit = scaleOut(animationSpec = HyloMotion.spatialFast()) +
+                                        fadeOut(animationSpec = HyloMotion.effectsFast()),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected agent",
+                                    )
+                                }
+                                if (onOpenTeammateDm != null) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics(HyloHapticEvent.TICK)
+                                            onOpenTeammateDm(profile)
+                                        },
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = HyloMotion.MinimumTouchTarget,
+                                                minHeight = HyloMotion.MinimumTouchTarget,
+                                            )
+                                            .testTag("${StudioDeckTestTags.AGENT_ROW_DM_PREFIX}${profile.profileName}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                            contentDescription = "Open DM with $resolvedName",
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
                         },
                         verticalAlignment = Alignment.CenterVertically,
                         content = {
                             Text(
-                                text = profile.displayName,
+                                text = resolvedName,
                                 style = if (isActive) {
                                     MaterialTheme.typography.titleMediumEmphasized
                                 } else {
                                     MaterialTheme.typography.titleMedium
                                 },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                     )

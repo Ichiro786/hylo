@@ -35,9 +35,11 @@ import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.addKanbanTaskComment
 import us.snakepit.hylo.core.network.cancelCronJob
 import us.snakepit.hylo.core.network.createCronJob
+import us.snakepit.hylo.core.network.createEventTrigger
 import us.snakepit.hylo.core.network.createKanbanBoard
 import us.snakepit.hylo.core.network.createKanbanTask
 import us.snakepit.hylo.core.network.deleteCronJob
+import us.snakepit.hylo.core.network.deleteEventTrigger
 import us.snakepit.hylo.core.network.deleteKanbanTask
 import us.snakepit.hylo.core.network.dispatchKanbanBoard
 import us.snakepit.hylo.core.network.getCronJobRuns
@@ -49,18 +51,30 @@ import us.snakepit.hylo.core.network.instantiateCronBlueprint
 import us.snakepit.hylo.core.network.listCronBlueprints
 import us.snakepit.hylo.core.network.listCronDeliveryTargets
 import us.snakepit.hylo.core.network.listCronJobs
+import us.snakepit.hylo.core.network.listEventTriggerDeliveries
+import us.snakepit.hylo.core.network.listEventTriggers
 import us.snakepit.hylo.core.network.listKanbanBoards
 import us.snakepit.hylo.core.network.pauseCronJob
+import us.snakepit.hylo.core.network.pauseEventTrigger
 import us.snakepit.hylo.core.network.resumeCronJob
+import us.snakepit.hylo.core.network.resumeEventTrigger
+import us.snakepit.hylo.core.network.rotateEventTriggerSecret
 import us.snakepit.hylo.core.network.sendRpc
 import us.snakepit.hylo.core.network.switchKanbanBoard
+import us.snakepit.hylo.core.network.testEventTrigger
 import us.snakepit.hylo.core.network.triggerCronJob
 import us.snakepit.hylo.core.network.updateCronJob
+import us.snakepit.hylo.core.network.updateEventTrigger
 import us.snakepit.hylo.core.network.updateKanbanTask
 import us.snakepit.hylo.core.protocol.CronJobCreateRequest
 import us.snakepit.hylo.core.protocol.CronJobItem
+import us.snakepit.hylo.core.protocol.EventTriggerFilter
+import us.snakepit.hylo.core.protocol.EventTriggerItem
+import us.snakepit.hylo.core.protocol.EventTriggerTestRequest
+import us.snakepit.hylo.core.protocol.EventTriggerUpsertRequest
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.InboxListParams
 import us.snakepit.hylo.core.protocol.InboxListResult
 import us.snakepit.hylo.core.protocol.InboxReadParams
@@ -136,11 +150,13 @@ class RoutinesViewModel @Inject constructor(
                 }
         }
 
-        // Live refresh Cron Jobs & Inbox when server pushes `cron.changed` (debounced to coalesce bursts).
+        // Live refresh Cron Jobs, Triggers & Inbox when server pushes `cron.changed` or `triggers.changed`.
         viewModelScope.launch {
             var cronRefreshJob: Job? = null
             gatewaySessionEngine.events.collect { envelope ->
-                if (envelope.event is GatewayEvent.CronChanged) {
+                if (envelope.event is GatewayEvent.CronChanged ||
+                    envelope.event is GatewayEvent.TriggersChanged
+                ) {
                     val machine = currentMachine ?: return@collect
                     cronRefreshJob?.cancel()
                     cronRefreshJob = viewModelScope.launch {
@@ -201,13 +217,21 @@ class RoutinesViewModel @Inject constructor(
                 val targetsDeferred = async {
                     runCatching { restClient.listCronDeliveryTargets(machine, profile = profile) }.getOrNull()
                 }
+                val triggersDeferred = async { fetchEventTriggersSafely(machine) }
                 val jobs = jobsDeferred.await()
                 val targets = targetsDeferred.await()?.targets.orEmpty()
-                _state.update {
-                    it.copy(
+                val (triggersResult, triggersUnavailable) = triggersDeferred.await()
+                _state.update { current ->
+                    current.copy(
                         isLoading = false,
                         cronJobs = jobs,
-                        deliveryTargets = if (targets.isNotEmpty()) targets else it.deliveryTargets,
+                        deliveryTargets = if (targets.isNotEmpty()) targets else current.deliveryTargets,
+                        eventTriggers = triggersResult ?: current.eventTriggers,
+                        eventTriggersUnavailableReason = when {
+                            triggersResult != null && triggersUnavailable == null -> null
+                            triggersUnavailable != null -> triggersUnavailable
+                            else -> current.eventTriggersUnavailableReason
+                        },
                     )
                 }
             }
@@ -221,6 +245,326 @@ class RoutinesViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    private suspend fun fetchEventTriggersSafely(
+        machine: MachineEntity,
+    ): Pair<List<EventTriggerItem>?, String?> = try {
+        restClient.listEventTriggers(machine, profile = "all").triggers to null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (netEx: GatewayNetworkException) {
+        val status = (netEx.error as? GatewayNetworkError.HttpStatus)?.statusCode
+        if (status == 404 || status == 501 || status == 503) {
+            emptyList<EventTriggerItem>() to
+                "Event triggers require a Hermes Gateway host with event_triggers_v1 enabled."
+        } else {
+            null to null
+        }
+    } catch (_: Throwable) {
+        null to null
+    }
+
+    fun setRoutineFilter(filter: RoutineListFilter) {
+        _state.update { it.copy(routineFilter = filter) }
+    }
+
+    fun setRoutineSearchQuery(query: String) {
+        _state.update { it.copy(routineSearchQuery = query) }
+    }
+
+    fun setRoutineProfileFilter(profile: String?) {
+        _state.update { current ->
+            val normalized = profile?.trim()?.takeIf { it.isNotBlank() }
+            current.copy(
+                routineProfileFilter = if (current.routineProfileFilter.equals(normalized, ignoreCase = true)) {
+                    null
+                } else {
+                    normalized
+                },
+            )
+        }
+    }
+
+    fun createEventTrigger(
+        name: String,
+        source: String,
+        profile: String,
+        filterExpr: EventTriggerFilter,
+        prompt: String,
+        deliver: String,
+        cooldownSeconds: Int,
+        maxRunsPerDay: Int,
+        onComplete: () -> Unit = {},
+    ) {
+        val machine = currentMachine ?: return
+        val cleanName = name.trim()
+        val cleanPrompt = prompt.trim()
+        if (cleanName.isBlank()) {
+            _state.update { it.copy(errorMessage = "Trigger name is required.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val created = restClient.createEventTrigger(
+                    machine = machine,
+                    request = EventTriggerUpsertRequest(
+                        name = cleanName,
+                        source = source.trim().ifBlank { EventTriggerItem.SOURCE_WEBHOOK },
+                        profile = profile.trim().ifBlank { "default" },
+                        enabled = true,
+                        filterExpr = filterExpr,
+                        prompt = cleanPrompt,
+                        deliver = deliver.trim().ifBlank { "teammate" },
+                        cooldownSeconds = cooldownSeconds.coerceAtLeast(0),
+                        maxRunsPerDay = maxRunsPerDay.coerceIn(1, 500),
+                    ),
+                )
+                val secret = created.signingSecret?.trim()?.takeIf { it.isNotEmpty() }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        bannerMessage = "Created trigger '${created.displayTitle}'.",
+                        revealedTriggerSecret = secret?.let { s -> s to created.webhookUrl },
+                    )
+                }
+                refreshCronJobs(machine, silent = true)
+                onComplete()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not create trigger.") }
+            }
+        }
+    }
+
+    fun updateEventTrigger(
+        trigger: EventTriggerItem,
+        name: String,
+        source: String,
+        profile: String,
+        filterExpr: EventTriggerFilter,
+        prompt: String,
+        deliver: String,
+        cooldownSeconds: Int,
+        maxRunsPerDay: Int,
+        onComplete: () -> Unit = {},
+    ) {
+        val machine = currentMachine ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val updated = restClient.updateEventTrigger(
+                    machine = machine,
+                    triggerId = trigger.id,
+                    request = EventTriggerUpsertRequest(
+                        name = name.trim().ifBlank { trigger.displayTitle },
+                        source = source.trim().ifBlank { trigger.source },
+                        profile = profile.trim().ifBlank { trigger.effectiveProfile },
+                        enabled = trigger.enabled,
+                        filterExpr = filterExpr,
+                        prompt = prompt.trim(),
+                        skills = trigger.skills,
+                        deliver = deliver.trim().ifBlank { trigger.deliver },
+                        cooldownSeconds = cooldownSeconds.coerceAtLeast(0),
+                        maxRunsPerDay = maxRunsPerDay.coerceIn(1, 500),
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        bannerMessage = "Updated trigger '${updated.displayTitle}'.",
+                    )
+                }
+                refreshCronJobs(machine, silent = true)
+                onComplete()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not update trigger.") }
+            }
+        }
+    }
+
+    fun pauseOrResumeEventTrigger(trigger: EventTriggerItem) {
+        val machine = currentMachine ?: return
+        val shouldResume = !trigger.enabled
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val updated = if (shouldResume) {
+                    restClient.resumeEventTrigger(machine, trigger.id)
+                } else {
+                    restClient.pauseEventTrigger(machine, trigger.id)
+                }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        bannerMessage = if (shouldResume) {
+                            "Resumed trigger '${updated.displayTitle}'."
+                        } else {
+                            "Paused trigger '${updated.displayTitle}'."
+                        },
+                    )
+                }
+                refreshCronJobs(machine, silent = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Trigger update failed.") }
+            }
+        }
+    }
+
+    fun deleteEventTrigger(trigger: EventTriggerItem) {
+        val machine = currentMachine ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                restClient.deleteEventTrigger(machine, trigger.id)
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        bannerMessage = "Deleted trigger '${trigger.displayTitle}'.",
+                    )
+                }
+                refreshCronJobs(machine, silent = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not delete trigger.") }
+            }
+        }
+    }
+
+    fun openTriggerTestDialog(trigger: EventTriggerItem) {
+        _state.update {
+            it.copy(
+                activeTestTrigger = trigger,
+                lastTriggerTestResult = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun runEventTriggerTest(
+        trigger: EventTriggerItem,
+        sampleJsonText: String,
+    ) {
+        val machine = currentMachine ?: return
+        val parsedObj = try {
+            val trimmed = sampleJsonText.trim().ifBlank { "{}" }
+            HyloJson.parseToJsonElement(trimmed) as? JsonObject
+        } catch (_: Throwable) {
+            null
+        }
+        if (parsedObj == null) {
+            _state.update { it.copy(errorMessage = "Sample payload must be a valid JSON object.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                val result = restClient.testEventTrigger(
+                    machine = machine,
+                    triggerId = trigger.id,
+                    request = EventTriggerTestRequest(samplePayload = parsedObj),
+                )
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        lastTriggerTestResult = result,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Dry-run test failed.") }
+            }
+        }
+    }
+
+    fun dismissTriggerTestDialog() {
+        _state.update {
+            it.copy(
+                activeTestTrigger = null,
+                lastTriggerTestResult = null,
+            )
+        }
+    }
+
+    fun openTriggerDeliveries(trigger: EventTriggerItem) {
+        val machine = currentMachine ?: return
+        _state.update {
+            it.copy(
+                selectedTriggerForDeliveries = trigger,
+                selectedTriggerDeliveries = emptyList(),
+                isLoadingTriggerDeliveries = true,
+                errorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val response = restClient.listEventTriggerDeliveries(machine, trigger.id, limit = 25)
+                _state.update {
+                    it.copy(
+                        isLoadingTriggerDeliveries = false,
+                        selectedTriggerDeliveries = response.deliveries,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update {
+                    it.copy(
+                        isLoadingTriggerDeliveries = false,
+                        errorMessage = err.message ?: "Failed to load trigger deliveries.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissTriggerDeliveries() {
+        _state.update {
+            it.copy(
+                selectedTriggerForDeliveries = null,
+                selectedTriggerDeliveries = emptyList(),
+                isLoadingTriggerDeliveries = false,
+            )
+        }
+    }
+
+    fun rotateTriggerSecret(trigger: EventTriggerItem) {
+        val machine = currentMachine ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val rotated = restClient.rotateEventTriggerSecret(machine, trigger.id)
+                val secret = rotated.signingSecret.trim()
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        revealedTriggerSecret = if (secret.isNotEmpty()) {
+                            secret to (rotated.webhookUrl ?: trigger.webhookUrl)
+                        } else {
+                            null
+                        },
+                        bannerMessage = "Rotated signing secret for '${trigger.displayTitle}'.",
+                    )
+                }
+                refreshCronJobs(machine, silent = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not rotate secret.") }
+            }
+        }
+    }
+
+    fun clearRevealedTriggerSecret() {
+        _state.update { it.copy(revealedTriggerSecret = null) }
     }
 
     fun createCronRoutine(
@@ -651,7 +995,19 @@ class RoutinesViewModel @Inject constructor(
     fun selectKanbanBoard(slug: String) {
         val machine = currentMachine ?: return
         viewModelScope.launch {
-            _state.update { it.copy(isBusy = true, errorMessage = null) }
+            _state.update { current ->
+                val boardChanged = current.activeBoardSlug != slug
+                current.copy(
+                    isBusy = true,
+                    isLoading = if (boardChanged) true else current.isLoading,
+                    errorMessage = null,
+                    activeBoardSlug = slug,
+                    kanbanColumns = if (boardChanged) emptyList() else current.kanbanColumns,
+                    kanbanAssignees = if (boardChanged) emptyList() else current.kanbanAssignees,
+                    selectedTaskDetail = if (boardChanged) null else current.selectedTaskDetail,
+                    selectedTaskLog = if (boardChanged) null else current.selectedTaskLog,
+                )
+            }
             try {
                 val profile = machine.activeProfileName.takeIf { it.isNotBlank() } ?: "default"
                 restClient.switchKanbanBoard(machine, slug = slug, profile = profile)
@@ -660,7 +1016,13 @@ class RoutinesViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                _state.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not switch board.") }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        isLoading = false,
+                        errorMessage = err.message ?: "Could not switch board.",
+                    )
+                }
             }
         }
     }

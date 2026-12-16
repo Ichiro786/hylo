@@ -2,6 +2,7 @@
 
 package us.snakepit.hylo.ui.agents
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -42,8 +44,10 @@ import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,7 +74,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
@@ -98,15 +101,29 @@ fun CapabilitiesStudioPane(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        HyloConnectedButtonGroup(
-            items = CapabilitiesSubTab.entries,
-            selectedItem = uiState.selectedCapabilitiesSubTab,
-            onSelect = viewModel::selectCapabilitiesSubTab,
-            labelProvider = { it.label },
-            itemTestTag = { "${AgentsStudioTestTags.CAP_SUBTAB_PREFIX}${it.name}" },
-            accessibilityRole = Role.Tab,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CapabilitiesSubTab.entries.forEach { subTab ->
+                FilterChip(
+                    selected = uiState.selectedCapabilitiesSubTab == subTab,
+                    onClick = { viewModel.selectCapabilitiesSubTab(subTab) },
+                    label = {
+                        Text(
+                            text = subTab.label,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    modifier = Modifier.testTag("${AgentsStudioTestTags.CAP_SUBTAB_PREFIX}${subTab.name}"),
+                )
+            }
+        }
 
         when (uiState.selectedCapabilitiesSubTab) {
             CapabilitiesSubTab.SKILLS -> SkillsHubSubPane(
@@ -146,6 +163,18 @@ private fun SkillsHubSubPane(
     modifier: Modifier = Modifier,
 ) {
     var pendingUninstallSkill by remember { mutableStateOf<InstalledSkillItem?>(null) }
+    var localStatusFilterName by rememberSaveable { mutableStateOf(SkillLocalFilter.ALL.name) }
+    val localStatusFilter = SkillLocalFilter.entries.firstOrNull { it.name == localStatusFilterName }
+        ?: SkillLocalFilter.ALL
+    val filteredInstalledSkills = remember(uiState.installedSkills, uiState.skillHubSearchQuery, localStatusFilter) {
+        filterInstalledSkills(
+            skills = uiState.installedSkills,
+            query = uiState.skillHubSearchQuery,
+            filter = localStatusFilter,
+        )
+    }
+    val isLocallyFiltered = uiState.skillHubSearchQuery.isNotBlank() || localStatusFilter != SkillLocalFilter.ALL
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -221,17 +250,33 @@ private fun SkillsHubSubPane(
                     OutlinedTextField(
                         value = uiState.skillHubSearchQuery,
                         onValueChange = viewModel::onSkillHubSearchQueryChanged,
-                        placeholder = { Text("Search Skills Hub...") },
+                        placeholder = { Text("Filter installed or search Hub...") },
                         singleLine = true,
+                        shape = HyloShapeTokens.Full,
+                        trailingIcon = {
+                            if (uiState.skillHubSearchQuery.isNotBlank()) {
+                                IconButton(
+                                    onClick = { viewModel.onSkillHubSearchQueryChanged("") },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                    )
+                                }
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { viewModel.executeSkillHubSearch() }),
                         modifier = Modifier
                             .weight(1f)
                             .testTag(AgentsStudioTestTags.SKILLS_SEARCH_INPUT),
                     )
-                    FilledTonalButton(
+                    FilledTonalIconButton(
                         onClick = viewModel::executeSkillHubSearch,
-                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
                     ) {
                         if (uiState.isSearchingSkillHub) {
                             HyloLoadingIndicator(modifier = Modifier.size(18.dp))
@@ -244,6 +289,7 @@ private fun SkillsHubSubPane(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilledTonalButton(
                         onClick = viewModel::openNewSkillEditor,
@@ -254,7 +300,13 @@ private fun SkillsHubSubPane(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Create SKILL.md", style = MaterialTheme.typography.labelLargeEmphasized)
+                        Text(
+                            text = "New skill",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     if (uiState.availableSkillUpdates.isNotEmpty()) {
                         Button(
@@ -264,10 +316,14 @@ private fun SkillsHubSubPane(
                         ) {
                             Icon(Icons.Rounded.SystemUpdateAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Update (${uiState.availableSkillUpdates.size})")
+                            Text(
+                                text = "Update (${uiState.availableSkillUpdates.size})",
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
-                    IconButton(
+                    FilledTonalIconButton(
                         onClick = viewModel::refreshSkills,
                         modifier = Modifier.defaultMinSize(
                             minWidth = HyloMotion.MinimumTouchTarget,
@@ -280,7 +336,6 @@ private fun SkillsHubSubPane(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Refresh skills",
-                                tint = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -348,28 +403,79 @@ private fun SkillsHubSubPane(
 
         // Installed Skills
         item(key = "installed_skills_header") {
-            Text(
-                text = "Installed Skills (${uiState.installedSkills.size})",
-                style = MaterialTheme.typography.titleSmallEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (isLocallyFiltered) {
+                        "Installed Skills (${filteredInstalledSkills.size} of ${uiState.installedSkills.size})"
+                    } else {
+                        "Installed Skills (${uiState.installedSkills.size})"
+                    },
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (uiState.installedSkills.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SkillLocalFilter.entries.forEach { filterOption ->
+                            FilterChip(
+                                selected = localStatusFilter == filterOption,
+                                onClick = { localStatusFilterName = filterOption.name },
+                                label = { Text(filterOption.label, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        itemsIndexed(
-            items = uiState.installedSkills,
-            key = { _, skill -> "installed_${skill.name}" },
-        ) { idx, skill ->
-            InstalledSkillRow(
-                skill = skill,
-                index = idx,
-                count = uiState.installedSkills.size,
-                onToggleEnabled = { viewModel.toggleSkill(skill.name, it) },
-                onToggleLocked = { viewModel.lockSkill(skill.name, !skill.locked) },
-                onEditSkill = { viewModel.openSkillEditor(skill.name) },
-                onUninstall = { pendingUninstallSkill = skill },
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+        if (filteredInstalledSkills.isEmpty() && uiState.installedSkills.isNotEmpty()) {
+            item(key = "installed_skills_empty_filter") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "No installed skills match your filter.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = {
+                            localStatusFilterName = SkillLocalFilter.ALL.name
+                            viewModel.onSkillHubSearchQueryChanged("")
+                        },
+                    ) {
+                        Text("Clear filters")
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = filteredInstalledSkills,
+                key = { _, skill -> "installed_${skill.name}" },
+            ) { _, skill ->
+                InstalledSkillRow(
+                    skill = skill,
+                    onToggleEnabled = { viewModel.toggleSkill(skill.name, it) },
+                    onToggleLocked = { viewModel.lockSkill(skill.name, !skill.locked) },
+                    onEditSkill = { viewModel.openSkillEditor(skill.name) },
+                    onUninstall = { pendingUninstallSkill = skill },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
         }
     }
 
@@ -390,6 +496,10 @@ private fun SkillsHubSubPane(
                         pendingUninstallSkill = null
                         viewModel.uninstallSkill(skillToRemove.name)
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Text("Remove")
@@ -474,11 +584,55 @@ private fun FeaturedSkillCarouselCard(
     }
 }
 
+internal enum class SkillLocalFilter(val label: String) {
+    ALL("All"),
+    ENABLED("Enabled"),
+    LOCKED("Locked"),
+}
+
+internal fun filterInstalledSkills(
+    skills: List<InstalledSkillItem>,
+    query: String,
+    filter: SkillLocalFilter,
+): List<InstalledSkillItem> {
+    val q = query.trim()
+    return skills.filter { skill ->
+        val matchesStatus = when (filter) {
+            SkillLocalFilter.ALL -> true
+            SkillLocalFilter.ENABLED -> skill.enabled
+            SkillLocalFilter.LOCKED -> skill.locked
+        }
+        val matchesQuery = q.isEmpty() ||
+            skill.name.contains(q, ignoreCase = true) ||
+            skill.description.contains(q, ignoreCase = true) ||
+            skill.provenance.contains(q, ignoreCase = true) ||
+            (skill.category?.contains(q, ignoreCase = true) == true)
+        matchesStatus && matchesQuery
+    }
+}
+
+internal fun formatSkillSubtitle(
+    provenance: String,
+    category: String?,
+    name: String,
+): String {
+    val cleanProv = provenance.trim()
+    val cleanCat = category?.trim().orEmpty()
+    val cleanName = name.trim()
+    val keepCat = cleanCat.isNotEmpty() &&
+        !cleanCat.equals(cleanName, ignoreCase = true) &&
+        !cleanCat.equals(cleanProv, ignoreCase = true)
+    return when {
+        cleanProv.isNotEmpty() && keepCat -> "$cleanProv · $cleanCat"
+        cleanProv.isNotEmpty() -> cleanProv
+        keepCat -> cleanCat
+        else -> ""
+    }
+}
+
 @Composable
 private fun InstalledSkillRow(
     skill: InstalledSkillItem,
-    index: Int,
-    count: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleLocked: () -> Unit,
     onEditSkill: () -> Unit,
@@ -486,6 +640,9 @@ private fun InstalledSkillRow(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHyloHaptics()
+    val subtitle = remember(skill.provenance, skill.category, skill.name) {
+        formatSkillSubtitle(skill.provenance, skill.category, skill.name)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -500,17 +657,24 @@ private fun InstalledSkillRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onEditSkill)
+                        .padding(vertical = 2.dp),
+                ) {
                     Text(
                         text = skill.name,
                         style = MaterialTheme.typography.titleSmallEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Text(
-                        text = "${skill.provenance}${skill.category?.let { " · $it" }.orEmpty()}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 HyloSplitSwitchDivider()
                 Spacer(Modifier.width(8.dp))
@@ -535,6 +699,7 @@ private fun InstalledSkillRow(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
                     onClick = onEditSkill,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -543,6 +708,7 @@ private fun InstalledSkillRow(
                 }
                 TextButton(
                     onClick = onToggleLocked,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                 ) {
                     Icon(
@@ -556,6 +722,10 @@ private fun InstalledSkillRow(
                 if (skill.provenance == "hub" || skill.provenance == "agent") {
                     TextButton(
                         onClick = onUninstall,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
                         modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                     ) {
                         Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
