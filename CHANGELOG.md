@@ -2,6 +2,15 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.2.2] - 2026-12-15
+
+### Fixed
+- **Canonical Approval & Clarify Prompt Support**:
+  - Added decoding and projection for canonical Hermes Gateway WebSocket events (`approval.request`, `approval.settled`, `clarify.request`, `clarify.settled`) and `session.resume` / `session.create` snapshot `prompts` arrays (including `edit` approval proposals and choice filtering/ordering).
+  - Updated `GatewaySessionEngine` to route responses for canonical prompts through JSON-RPC `approval.respond` (`{session_id, execution_generation, prompt_id, choice}`) and `clarify.respond` (`{session_id, execution_generation, prompt_id, answer}`) requests (with sibling-profile routing and automatic snapshot-reload recovery on rejection) while preserving JSON-RPC response handling for `ServerRequestFrame` prompts (`access`, `network`, batch `clarify`, `sudo`, `secret`, `vault.*`).
+  - Restores inline approval cards in chats, Chats Hub "Needs Attention" triage banners, and Android notification quick-actions for canonical gateway turns.
+  - Added explicit `contentColor` on `ApprovalCard` and `ClarifyCard` surfaces for consistent dark-mode contrast.
+
 ## [1.2.1] - 2026-12-15
 
 ### Fixed
