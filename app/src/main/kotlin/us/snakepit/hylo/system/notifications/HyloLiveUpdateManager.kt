@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -21,6 +22,7 @@ import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +40,7 @@ import us.snakepit.hylo.core.protocol.ServerRequestPayload
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -79,6 +82,7 @@ class HyloLiveUpdateManager private constructor(
     private val gatewaySessionEngine: GatewaySessionEngine,
     private val scope: CoroutineScope,
     private val preferencesRepository: HyloPreferencesRepository?,
+    private val monotonicClockMs: () -> Long,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) {
     @Inject
@@ -94,6 +98,7 @@ class HyloLiveUpdateManager private constructor(
         gatewaySessionEngine = gatewaySessionEngine,
         scope = scope,
         preferencesRepository = preferencesRepository,
+        monotonicClockMs = { SystemClock.elapsedRealtime() },
         unusedConstructorTag = false,
     )
 
@@ -102,12 +107,14 @@ class HyloLiveUpdateManager private constructor(
         machineDao: MachineDao,
         gatewaySessionEngine: GatewaySessionEngine,
         scope: CoroutineScope,
+        monotonicClockMs: () -> Long = { SystemClock.elapsedRealtime() },
     ) : this(
         context = context,
         machineDao = machineDao,
         gatewaySessionEngine = gatewaySessionEngine,
         scope = scope,
         preferencesRepository = null,
+        monotonicClockMs = monotonicClockMs,
         unusedConstructorTag = true,
     )
 
@@ -121,11 +128,22 @@ class HyloLiveUpdateManager private constructor(
         val previewTextTail: String = "",
     )
 
+    private data class LiveNotificationThrottleState(
+        var lastPostedAtMs: Long = Long.MIN_VALUE,
+        var lastPostedSnapshot: LiveTurnSnapshot? = null,
+        var pendingSnapshot: LiveTurnSnapshot? = null,
+        var flushJob: Job? = null,
+    )
+
     private val _activeTurn = MutableStateFlow<LiveTurnSnapshot?>(null)
     val activeTurn: StateFlow<LiveTurnSnapshot?> = _activeTurn.asStateFlow()
 
     private val runLock = Any()
     private val activeRuns = LinkedHashMap<String, LiveRunEntry>()
+
+    private val liveNotifyLock = Any()
+    private val liveNotifyStates = HashMap<Int, LiveNotificationThrottleState>()
+    private val lastCronAlertAtMs = AtomicLong(Long.MIN_VALUE)
 
     private val approvalLock = Any()
     private val appInForeground = AtomicBoolean(false)
@@ -410,10 +428,11 @@ class HyloLiveUpdateManager private constructor(
                     }
                 }
 
+                val toPublish = snapshotToPublish
                 if (shouldClear) {
                     clearSessionLiveUpdate(targetKey)
-                } else if (snapshotToPublish != null) {
-                    notifyLiveUpdate(notificationIdToPublish, snapshotToPublish!!)
+                } else if (toPublish != null) {
+                    notifyLiveUpdate(notificationIdToPublish, toPublish)
                 }
             }
 
@@ -462,7 +481,7 @@ class HyloLiveUpdateManager private constructor(
             }
 
             is GatewayEvent.BackgroundComplete -> {
-                if (!cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                if (appInForeground.get() || !cronNotificationsEnabled.get() || !canPostNotifications(context)) return
                 ensureChannelsCreated()
                 val summary = stripMarkdownForNotification(event.payload.text)
                     .ifBlank { stripMarkdownForNotification(event.payload.question.orEmpty()) }
@@ -488,12 +507,21 @@ class HyloLiveUpdateManager private constructor(
                         body = summary,
                         tapIntent = tapIntent,
                         notificationId = notifId,
+                        onlyAlertOnce = true,
                     ),
                 )
             }
 
             is GatewayEvent.CronChanged -> {
-                if (!cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                if (appInForeground.get() || !cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                val now = monotonicClockMs()
+                val previous = lastCronAlertAtMs.get()
+                if (previous != Long.MIN_VALUE && (now - previous) < CRON_ALERT_MIN_INTERVAL_MS) {
+                    return
+                }
+                if (!lastCronAlertAtMs.compareAndSet(previous, now)) {
+                    return
+                }
                 ensureChannelsCreated()
                 val profileSummary = event.payload.profiles
                     ?.filter { it.isNotBlank() }
@@ -512,6 +540,7 @@ class HyloLiveUpdateManager private constructor(
                         body = body,
                         tapIntent = tapIntent,
                         notificationId = CRON_CHANGED_NOTIFICATION_ID,
+                        onlyAlertOnce = true,
                     ),
                 )
             }
@@ -576,9 +605,81 @@ class HyloLiveUpdateManager private constructor(
 
     private fun notifyLiveUpdate(notificationId: Int, snapshot: LiveTurnSnapshot) {
         if (!canPostNotifications(context)) return
+        var snapshotToPostNow: LiveTurnSnapshot? = null
+        synchronized(liveNotifyLock) {
+            val state = liveNotifyStates.getOrPut(notificationId) { LiveNotificationThrottleState() }
+            if (
+                state.pendingSnapshot == snapshot ||
+                (state.pendingSnapshot == null && state.lastPostedSnapshot == snapshot)
+            ) {
+                return
+            }
+            val now = monotonicClockMs()
+            val elapsed = if (state.lastPostedAtMs == Long.MIN_VALUE) {
+                Long.MAX_VALUE
+            } else {
+                (now - state.lastPostedAtMs).coerceAtLeast(0L)
+            }
+            if (elapsed >= LIVE_UPDATE_MIN_INTERVAL_MS && state.flushJob == null) {
+                state.lastPostedAtMs = now
+                state.lastPostedSnapshot = snapshot
+                state.pendingSnapshot = null
+                snapshotToPostNow = snapshot
+            } else {
+                state.pendingSnapshot = snapshot
+                if (state.flushJob == null) {
+                    val delayMs = (LIVE_UPDATE_MIN_INTERVAL_MS - elapsed)
+                        .coerceIn(1L, LIVE_UPDATE_MIN_INTERVAL_MS)
+                    state.flushJob = scope.launch {
+                        delay(delayMs)
+                        flushPendingLiveUpdate(notificationId)
+                    }
+                }
+            }
+        }
+        snapshotToPostNow?.let { postLiveUpdateImmediate(notificationId, it) }
+    }
+
+    private fun flushPendingLiveUpdate(notificationId: Int) {
+        val toPost: LiveTurnSnapshot? = synchronized(liveNotifyLock) {
+            val state = liveNotifyStates[notificationId] ?: return
+            state.flushJob = null
+            val pending = state.pendingSnapshot ?: return
+            state.pendingSnapshot = null
+            val stillActive = synchronized(runLock) {
+                activeRuns.values.any { it.notificationId == notificationId }
+            }
+            if (!stillActive || state.lastPostedSnapshot == pending) {
+                null
+            } else {
+                state.lastPostedAtMs = monotonicClockMs()
+                state.lastPostedSnapshot = pending
+                pending
+            }
+        }
+        if (toPost != null) {
+            postLiveUpdateImmediate(notificationId, toPost)
+        }
+    }
+
+    private fun postLiveUpdateImmediate(notificationId: Int, snapshot: LiveTurnSnapshot) {
+        if (!canPostNotifications(context)) return
         ensureChannelsCreated()
         val notification = buildLiveUpdateNotification(snapshot, notificationId)
         notificationManager.notify(notificationId, notification)
+    }
+
+    private fun cancelPendingLiveUpdate(notificationId: Int) {
+        synchronized(liveNotifyLock) {
+            liveNotifyStates.remove(notificationId)?.flushJob?.cancel()
+        }
+    }
+
+    private fun cancelAllPendingLiveUpdates() {
+        synchronized(liveNotifyLock) {
+            liveNotifyStates.values.forEach { it.flushJob?.cancel() }
+            liveNotifyStates.clear()
+        }
     }
 
     private fun clearSessionLiveUpdate(sessionKey: String) {
@@ -588,6 +689,7 @@ class HyloLiveUpdateManager private constructor(
             entry?.notificationId
         }
         if (removedId != null) {
+            cancelPendingLiveUpdate(removedId)
             notificationManager.cancel(removedId)
         }
     }
@@ -599,6 +701,7 @@ class HyloLiveUpdateManager private constructor(
             _activeTurn.value = null
             ids
         }
+        cancelAllPendingLiveUpdates()
         if (idsToCancel.isEmpty()) {
             notificationManager.cancel(LIVE_UPDATE_NOTIFICATION_ID)
         } else {
@@ -759,6 +862,7 @@ class HyloLiveUpdateManager private constructor(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
 
@@ -877,6 +981,7 @@ class HyloLiveUpdateManager private constructor(
             .setContentText(summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .addAction(
@@ -893,6 +998,7 @@ class HyloLiveUpdateManager private constructor(
         body: String,
         tapIntent: Intent,
         notificationId: Int,
+        onlyAlertOnce: Boolean = true,
     ): Notification {
         val contentIntent = HyloSystemIntents.activityPendingIntent(
             context = context,
@@ -905,6 +1011,7 @@ class HyloLiveUpdateManager private constructor(
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
@@ -929,6 +1036,8 @@ class HyloLiveUpdateManager private constructor(
         const val CRON_CHANGED_NOTIFICATION_ID: Int = 5300
         private const val COMPLETION_NOTIFICATION_BASE_ID: Int = 5400
         private const val MAX_NOTIFICATION_PREVIEW_CHARS: Int = 240
+        internal const val LIVE_UPDATE_MIN_INTERVAL_MS: Long = 500L
+        internal const val CRON_ALERT_MIN_INTERVAL_MS: Long = 2_000L
         private const val EXTRA_REQUEST_PROMOTED_ONGOING: String = "android.requestPromotedOngoing"
 
         private val COLOR_SEGMENT_THINKING: Int = "#6246EA".toColorInt()

@@ -3436,11 +3436,12 @@ private fun SessionModelPickerSheet(
                     }
                 }
 
-                if (reasoningMenuExpanded && isAdjustable && availableReasoningEfforts != null) {
+                if (reasoningMenuExpanded && isAdjustable) {
                     Dialog(onDismissRequest = { reasoningMenuExpanded = false }) {
                         Surface(
                             shape = HyloShapeTokens.ExtraLarge,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             tonalElevation = 6.dp,
                             border = BorderStroke(
                                 width = 1.dp,

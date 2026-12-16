@@ -277,8 +277,7 @@ fun StudioDeckShell(
     var chatBackSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val compactThreadBackEnabled = !useWideRail &&
         uiState.currentDestination == TopLevelDestination.CHATS &&
-        chatThreadState.hasActiveSession &&
-        activeThreadVm != null
+        chatThreadState.hasActiveSession
 
     if (compactThreadBackEnabled && activeThreadVm != null) {
         PredictiveBackHandler(enabled = true) { progressFlow ->

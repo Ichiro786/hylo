@@ -2059,12 +2059,13 @@ class AgentsStudioViewModel @Inject constructor(
                         restClient.getBackgroundActionStatus(machine, actionName)
                     }.getOrNull()
                     if (status == null || !status.running) {
-                        val failed = status?.exitCode != null && status.exitCode != 0
+                        val exitCode = status?.exitCode
+                        val failed = exitCode != null && exitCode != 0
                         working.update {
                             it.copy(
                                 activeBackgroundActionLabel = null,
                                 statusNotice = if (failed) {
-                                    "$label failed (exit ${status?.exitCode})"
+                                    "$label failed (exit $exitCode)"
                                 } else {
                                     "$label complete"
                                 },

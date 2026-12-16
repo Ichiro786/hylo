@@ -14,9 +14,14 @@ import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -841,5 +846,140 @@ class Wave5SystemIntegrationTest {
         assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, listIntent.action)
         assertNull(listIntent.data)
         assertTrue((listIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun liveUpdateBurstThrottlingCoalescesRapidToolEventsAndCancelsFlushOnClear() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        var nowMs = 10_000L
+        val testDispatcher = StandardTestDispatcher()
+        val testScope = TestScope(testDispatcher)
+        val throttledManager = HyloLiveUpdateManager(
+            context = context,
+            machineDao = database.machineDao(),
+            gatewaySessionEngine = sessionEngine,
+            scope = testScope,
+            monotonicClockMs = { nowMs },
+        )
+
+        // 1. Leading edge: MessageStart posts immediately
+        throttledManager.handleGatewayEvent(
+            sessionId = "sess-burst",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Thinking hard")),
+        )
+        val initialNotif = shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+        assertNotNull(initialNotif)
+        assertEquals("Thinking hard", initialNotif.extras.getString(Notification.EXTRA_TEXT))
+
+        // 2. Burst of 4 rapid ToolStart events within 8ms is coalesced (does not post immediately)
+        for (i in 1..4) {
+            nowMs += 2L
+            throttledManager.handleGatewayEvent(
+                sessionId = "sess-burst",
+                event = GatewayEvent.ToolStart(ToolStartPayload(toolId = "t-$i", name = "tool_$i")),
+            )
+        }
+        assertEquals(
+            "Thinking hard",
+            shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+                ?.extras?.getString(Notification.EXTRA_TEXT),
+        )
+
+        // 3. After the 500ms throttle window elapses, a single trailing flush posts the latest tool state
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        testScope.advanceTimeBy(HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS)
+        testScope.runCurrent()
+        assertEquals(
+            "Running tool_4",
+            shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+                ?.extras?.getString(Notification.EXTRA_TEXT),
+        )
+
+        // 4. Clearing a turn cancels any pending trailing flush so no stale notification resurrects
+        nowMs += 10L
+        throttledManager.handleGatewayEvent(
+            sessionId = "sess-burst",
+            event = GatewayEvent.ToolStart(ToolStartPayload(toolId = "t-5", name = "tool_5")),
+        )
+        throttledManager.handleGatewayEvent(
+            sessionId = "sess-burst",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "Finished")),
+        )
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        testScope.advanceTimeBy(HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS)
+        testScope.runCurrent()
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+        testScope.cancel()
+    }
+
+    @Test
+    fun cronAndBackgroundAlertsSuppressInForegroundAndRespectCooldownWithOnlyAlertOnce() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        var nowMs = 50_000L
+        val manager = HyloLiveUpdateManager(
+            context = context,
+            machineDao = database.machineDao(),
+            gatewaySessionEngine = sessionEngine,
+            scope = engineScope,
+            monotonicClockMs = { nowMs },
+        )
+        manager.setCronNotificationsEnabledForTest(true)
+
+        // Foreground suppresses CronChanged and BackgroundComplete alerts
+        manager.setAppInForeground(true)
+        manager.handleGatewayEvent(
+            sessionId = "sess-fg",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+        )
+        manager.handleGatewayEvent(
+            sessionId = "sess-fg",
+            event = GatewayEvent.BackgroundComplete(SideAgentCompletePayload(taskId = "bg-fg", text = "Done")),
+        )
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID))
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.completionNotificationId("bg:bg-fg")))
+
+        // Background posts CronChanged with FLAG_ONLY_ALERT_ONCE and coalesces rapid duplicates
+        manager.setAppInForeground(false)
+        manager.handleGatewayEvent(
+            sessionId = "sess-bg",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("first"))),
+        )
+        val firstCron = shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
+        assertNotNull(firstCron)
+        assertTrue((firstCron.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+        assertTrue(firstCron.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("first"))
+
+        // Second CronChanged within cooldown is ignored
+        nowMs += 500L
+        manager.handleGatewayEvent(
+            sessionId = "sess-bg",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("second"))),
+        )
+        assertTrue(
+            shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
+                ?.extras?.getString(Notification.EXTRA_TEXT).orEmpty().contains("first"),
+        )
+
+        // After cooldown elapses, the next CronChanged updates cleanly
+        nowMs += HyloLiveUpdateManager.CRON_ALERT_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-bg",
+            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("third"))),
+        )
+        assertTrue(
+            shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
+                ?.extras?.getString(Notification.EXTRA_TEXT).orEmpty().contains("third"),
+        )
     }
 }
