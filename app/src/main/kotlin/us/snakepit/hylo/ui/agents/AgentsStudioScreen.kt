@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.ChatStyle
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -105,6 +106,9 @@ fun AgentsStudioScreen(
     onLaunchExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     linkPreviewsEnabled: Boolean = true,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
+    dismissKeyboardOnSend: Boolean = true,
+    showRoomActivityEmoji: Boolean = true,
 ) {
     val haptics = rememberHyloHaptics()
     Column(
@@ -204,6 +208,9 @@ fun AgentsStudioScreen(
                     uiState = uiState,
                     viewModel = viewModel,
                     linkPreviewsEnabled = linkPreviewsEnabled,
+                    chatStyle = chatStyle,
+                    dismissKeyboardOnSend = dismissKeyboardOnSend,
+                    showRoomActivityEmoji = showRoomActivityEmoji,
                     modifier = Modifier.weight(1f),
                 )
             }

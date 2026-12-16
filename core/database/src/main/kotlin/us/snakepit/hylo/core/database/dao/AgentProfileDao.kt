@@ -75,6 +75,30 @@ interface AgentProfileDao {
         updatedAtEpochMs: Long = System.currentTimeMillis(),
     )
 
+    @Query(
+        "UPDATE agent_profiles " +
+            "SET isPinned = :isPinned, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName",
+    )
+    suspend fun setPinned(
+        machineId: String,
+        profileName: String,
+        isPinned: Boolean,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE agent_profiles " +
+            "SET isHidden = :isHidden, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND profileName = :profileName",
+    )
+    suspend fun setHidden(
+        machineId: String,
+        profileName: String,
+        isHidden: Boolean,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
     @Query("DELETE FROM agent_profiles WHERE machineId = :machineId")
     suspend fun deleteAllForMachine(machineId: String)
 
@@ -112,6 +136,8 @@ interface AgentProfileDao {
                     canonicalSessionLastActiveMs = fresh.canonicalSessionLastActiveMs
                         ?: previous.canonicalSessionLastActiveMs,
                     botTitle = fresh.botTitle ?: previous.botTitle,
+                    isPinned = previous.isPinned,
+                    isHidden = previous.isHidden,
                 )
             } else {
                 fresh.copy(machineId = machineId)

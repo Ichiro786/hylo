@@ -313,6 +313,9 @@ class StudioDeckShellTest {
             .assertIsDisplayed()
             .fetchSemanticsNode()
             .boundsInRoot
+        composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.TOP_BAR_ACTIVE_AGENT_SUBTITLE)
+            .assertIsDisplayed()
         val avatarBounds = composeTestRule
             .onNodeWithContentDescription("Active agent: Default. Switch agent")
             .assertWidthIsAtLeast(48.dp)
@@ -408,6 +411,9 @@ class StudioDeckShellTest {
             .onNodeWithTag(StudioDeckTestTags.HUB_TITLE)
             .fetchSemanticsNode()
             .boundsInRoot
+        composeTestRule
+            .onNodeWithTag(StudioDeckTestTags.TOP_BAR_ACTIVE_AGENT_SUBTITLE)
+            .assertIsDisplayed()
         val avatarBounds = composeTestRule
             .onNodeWithContentDescription("Active agent: Default. Switch agent")
             .fetchSemanticsNode()

@@ -184,6 +184,9 @@ private data class ActiveThreadWorkingState(
     val exportedMarkdownEvent: SessionExportResult? = null,
     val routineDeliveries: List<InboxItem> = emptyList(),
     val unreadRoutineCount: Int = 0,
+    val sessionCwd: String? = null,
+    val sessionWorkspace: String? = null,
+    val sessionProjectName: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -415,6 +418,9 @@ class ChatThreadViewModel internal constructor(
             isCanonicalTeammateThread = isCanonicalTeammateThread,
             routineDeliveries = if (isCanonicalTeammateThread) work.routineDeliveries else emptyList(),
             unreadRoutineCount = if (isCanonicalTeammateThread) work.unreadRoutineCount else 0,
+            sessionCwd = work.sessionCwd,
+            sessionWorkspace = work.sessionWorkspace,
+            sessionProjectName = work.sessionProjectName,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -496,21 +502,33 @@ class ChatThreadViewModel internal constructor(
                     }
                 }
                 .collect { summary ->
-                    val rawTitle = summary?.title ?: return@collect
+                    if (summary == null) return@collect
+                    val rawTitle = summary.title
                     val sanitized = SessionTitleGenerator.sanitizeTitle(rawTitle)
-                    if (SessionTitleGenerator.isUntitledSessionTitle(sanitized, summary.sessionId)) return@collect
-                    val expectedManual = manualRenameTitlesBySession[summary.sessionId]
-                    if (expectedManual != null && sanitized != expectedManual) {
-                        return@collect
-                    }
+                    val canUpdateTitle = !SessionTitleGenerator.isUntitledSessionTitle(sanitized, summary.sessionId) &&
+                        manualRenameTitlesBySession[summary.sessionId]?.let { it == sanitized } != false
                     workingState.update { state ->
                         val matchesSession = state.machineId == summary.machineId &&
                             state.profileName == summary.profileName &&
                             (state.storedSessionId == summary.sessionId || state.activeSessionId == summary.sessionId)
-                        if (!matchesSession || state.sessionTitle == sanitized) {
+                        if (!matchesSession) return@update state
+                        val nextTitle = if (canUpdateTitle) sanitized else state.sessionTitle
+                        val nextCwd = state.sessionCwd?.takeIf { it.isNotBlank() }
+                            ?: summary.cwd?.takeIf { it.isNotBlank() }
+                        val nextWorkspace = state.sessionWorkspace?.takeIf { it.isNotBlank() }
+                            ?: summary.workspace?.takeIf { it.isNotBlank() }
+                        if (
+                            state.sessionTitle == nextTitle &&
+                            state.sessionCwd == nextCwd &&
+                            state.sessionWorkspace == nextWorkspace
+                        ) {
                             state
                         } else {
-                            state.copy(sessionTitle = sanitized)
+                            state.copy(
+                                sessionTitle = nextTitle,
+                                sessionCwd = nextCwd,
+                                sessionWorkspace = nextWorkspace,
+                            )
                         }
                     }
                 }
@@ -648,6 +666,10 @@ class ChatThreadViewModel internal constructor(
             activeProviderSlug = snapshot.info.provider.orEmpty(),
             reasoningEffort = ReasoningEffortLadder.normalizeForDisplay(snapshot.info.reasoningEffort),
             reasoningEffortWire = ReasoningEffortLadder.normalizeForDisplay(snapshot.info.reasoningEffortWire),
+            sessionCwd = snapshot.info.cwd?.takeIf { it.isNotBlank() },
+            sessionProjectName = snapshot.info.project
+                ?.let { it.name.ifBlank { it.slug } }
+                ?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -2251,6 +2273,11 @@ class ChatThreadViewModel internal constructor(
                 contextMaxTokens = snapshot.info.contextLength ?: cur.usageSummary.contextMaxTokens,
                 model = resolvedModel,
             )
+            val resolvedCwd = snapshot.info.cwd?.takeIf { it.isNotBlank() } ?: cur.sessionCwd
+            val resolvedProject = snapshot.info.project
+                ?.let { it.name.ifBlank { it.slug } }
+                ?.takeIf { it.isNotBlank() }
+                ?: cur.sessionProjectName
 
             cur.copy(
                 activeSessionId = resolvedRuntimeId,
@@ -2267,6 +2294,8 @@ class ChatThreadViewModel internal constructor(
                 queueHeld = snapshot.queueHeld,
                 pendingAdmissions = snapshot.pending,
                 usageSummary = resolvedUsage,
+                sessionCwd = resolvedCwd,
+                sessionProjectName = resolvedProject,
             )
         }
         resolvedTitleToPersist?.let { (title, runtimeSid, storedSid) ->
@@ -2619,14 +2648,18 @@ class ChatThreadViewModel internal constructor(
                     ?: p.resultText?.takeIf { it.isNotBlank() }
                     ?: summarizeJsonResult(p.result)
                 val failed = isToolErrorResult(p.result)
+                val memoryNote = if (failed) null else detectMemoryOrSkillUpdate(toolName = p.name)
                 state.updateActiveStreamingTurn { turn ->
-                    turn.updateMatchingTool(toolId = p.toolId, toolName = p.name) { existing ->
+                    val updatedTurn = turn.updateMatchingTool(toolId = p.toolId, toolName = p.name) { existing ->
                         existing.copy(
                             status = if (failed) ToolExecutionStatus.FAILED else ToolExecutionStatus.COMPLETED,
                             durationSeconds = p.durationSeconds ?: existing.durationSeconds,
                             outputPreview = summaryText ?: existing.outputPreview,
                         )
                     }
+                    updatedTurn.copy(
+                        memoryUpdateNote = mergeMemoryUpdateNote(updatedTurn.memoryUpdateNote, memoryNote),
+                    )
                 }
             }
 
@@ -2744,12 +2777,17 @@ class ChatThreadViewModel internal constructor(
             }
 
             is GatewayEvent.StatusUpdate -> {
+                val memoryNote = detectMemoryOrSkillUpdate(
+                    toolName = null,
+                    eventKind = event.payload.kind,
+                )
+                val timelineWithNote = attachMemoryNoteToLatestTurn(state.timeline, memoryNote)
                 val nextTimeline = if (event.payload.kind.contains("compact", ignoreCase = true)) {
-                    state.timeline + TimelineItem.CompactionDivider(
+                    timelineWithNote + TimelineItem.CompactionDivider(
                         itemKey = "compact_${syntheticIdCounter.incrementAndGet()}",
                     )
                 } else {
-                    state.timeline
+                    timelineWithNote
                 }
                 state.copy(
                     statusCaption = event.payload.text.takeIf { it.isNotBlank() },
@@ -2926,7 +2964,19 @@ class ChatThreadViewModel internal constructor(
                 )
             }
 
-            else -> state
+            else -> {
+                val toolName = (obj["tool"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
+                val memoryNote = detectMemoryOrSkillUpdate(
+                    toolName = toolName,
+                    eventKind = event.name,
+                )
+                if (memoryNote != null) {
+                    state.copy(timeline = attachMemoryNoteToLatestTurn(state.timeline, memoryNote))
+                } else {
+                    state
+                }
+            }
         }
     }
 
@@ -4072,6 +4122,7 @@ internal fun mapStoredRowsToTimeline(
     var pendingAssistantParts = mutableListOf<AssistantTurnPart>()
     var pendingReasoning = ""
     var pendingTurnKey = ""
+    var pendingMemoryNote: String? = null
     var counter = 0
 
     fun flushAssistantTurn() {
@@ -4083,10 +4134,12 @@ internal fun mapStoredRowsToTimeline(
             isReasoningStreaming = false,
             isTurnStreaming = false,
             parts = pendingAssistantParts.toList(),
+            memoryUpdateNote = pendingMemoryNote,
         )
         pendingAssistantParts = mutableListOf()
         pendingReasoning = ""
         pendingTurnKey = ""
+        pendingMemoryNote = null
     }
 
     for ((idx, row) in rows.withIndex()) {
@@ -4117,11 +4170,16 @@ internal fun mapStoredRowsToTimeline(
                 if (pendingTurnKey.isBlank()) {
                     pendingTurnKey = "${keyPrefix}_ast_$stableId"
                 }
+                val resolvedToolName = row.name?.takeIf { it.isNotBlank() }
+                    ?: row.labels?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                    ?: "tool"
+                pendingMemoryNote = mergeMemoryUpdateNote(
+                    existing = pendingMemoryNote,
+                    detected = detectMemoryOrSkillUpdate(toolName = resolvedToolName),
+                )
                 val toolItem = ToolCallItem(
                     id = row.toolCallId?.takeIf { it.isNotBlank() } ?: "tool_$stableId",
-                    name = row.name?.takeIf { it.isNotBlank() }
-                        ?: row.labels?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
-                        ?: "tool",
+                    name = resolvedToolName,
                     argSummary = summarizeToolArgs(row.args, row.context),
                     status = ToolExecutionStatus.COMPLETED,
                     outputPreview = extractMessageText(row.text, row.content).takeIf { it.isNotBlank() },
@@ -4471,4 +4529,68 @@ private fun isToolErrorResult(element: JsonElement?): Boolean {
     val err = (obj["error"] as? JsonPrimitive)?.contentOrNull
     val exitCode = (obj["exit_code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
     return !err.isNullOrBlank() || (exitCode != null && exitCode != 0)
+}
+
+private val MEMORY_UPDATE_TOOL_NAMES = setOf(
+    "memory",
+    "save_memory",
+    "memory_save",
+    "memory_update",
+    "update_memory",
+    "curate_memory",
+    "user_memory",
+)
+
+private val SKILL_UPDATE_TOOL_NAMES = setOf(
+    "skill_manage",
+    "skills_manage",
+    "manage_skills",
+    "skill_create",
+    "skill_update",
+    "save_skill",
+)
+
+internal fun detectMemoryOrSkillUpdate(
+    toolName: String?,
+    eventKind: String? = null,
+): String? {
+    val normalizedTool = toolName.orEmpty().trim().lowercase()
+    val normalizedKind = eventKind.orEmpty().trim().lowercase()
+    val isMemory = normalizedTool in MEMORY_UPDATE_TOOL_NAMES ||
+        (normalizedKind.isNotBlank() && "memory" in normalizedKind)
+    val isSkill = normalizedTool in SKILL_UPDATE_TOOL_NAMES ||
+        (normalizedKind.isNotBlank() && "skill" in normalizedKind)
+    return when {
+        isMemory && isSkill -> "Updated memory & skills"
+        isMemory -> "Updated memory"
+        isSkill -> "Updated skills"
+        else -> null
+    }
+}
+
+internal fun mergeMemoryUpdateNote(
+    existing: String?,
+    detected: String?,
+): String? {
+    val a = existing?.takeIf { it.isNotBlank() } ?: return detected?.takeIf { it.isNotBlank() }
+    val b = detected?.takeIf { it.isNotBlank() } ?: return a
+    val hasMemory = a.contains("memory", ignoreCase = true) || b.contains("memory", ignoreCase = true)
+    val hasSkills = a.contains("skill", ignoreCase = true) || b.contains("skill", ignoreCase = true)
+    return when {
+        hasMemory && hasSkills -> "Updated memory & skills"
+        hasMemory -> "Updated memory"
+        hasSkills -> "Updated skills"
+        else -> b
+    }
+}
+
+private fun attachMemoryNoteToLatestTurn(
+    timeline: List<TimelineItem>,
+    note: String?,
+): List<TimelineItem> {
+    if (note.isNullOrBlank()) return timeline
+    val last = timeline.lastOrNull() as? TimelineItem.AssistantTurn ?: return timeline
+    val merged = mergeMemoryUpdateNote(last.memoryUpdateNote, note)
+    if (merged == last.memoryUpdateNote) return timeline
+    return timeline.dropLast(1) + last.copy(memoryUpdateNote = merged)
 }

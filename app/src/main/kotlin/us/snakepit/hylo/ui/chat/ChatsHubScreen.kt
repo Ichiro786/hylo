@@ -2,6 +2,7 @@
 
 package us.snakepit.hylo.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -117,6 +119,7 @@ import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -176,6 +179,14 @@ fun ChatsHubScreen(
     onBulkDeleteSelected: () -> Unit = {},
     onPruneEmptySessions: () -> Unit = {},
     onOpenTeammate: (AgentProfileEntity) -> Unit = {},
+    onToggleBotPinned: (String) -> Unit = {},
+    onToggleBotHidden: (String) -> Unit = {},
+    onToggleBotCollapsed: (String) -> Unit = {},
+    onToggleShowHiddenBots: () -> Unit = {},
+    onToggleShowAttentionOnly: () -> Unit = {},
+    onFocusBotSessions: (String?) -> Unit = {},
+    onViewBotRoutines: (String) -> Unit = {},
+    onSelectAppMode: (AppExperienceMode) -> Unit = {},
 ) {
     val containerColor = if (isTwoPaneBench) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -192,6 +203,15 @@ fun ChatsHubScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
 
+    val isBotModeRoot = uiState.appMode == AppExperienceMode.BOT_FIRST &&
+        uiState.focusedBotProfile == null
+    val isBotDrillDown = uiState.appMode == AppExperienceMode.BOT_FIRST &&
+        uiState.focusedBotProfile != null
+
+    if (isBotDrillDown) {
+        BackHandler(enabled = true) { onFocusBotSessions(null) }
+    }
+
     Surface(
         // Two-pane: the workspace only pads the status bar, so the roster and its FAB clear the
         // system navigation bar here. Compact sits in a Scaffold whose navigation bar consumes it.
@@ -201,8 +221,67 @@ fun ChatsHubScreen(
             .testTag(ChatTestTags.CHATS_ROSTER_PANE),
         color = containerColor,
     ) {
+        if (isBotModeRoot) {
+            BotModeChatsContent(
+                uiState = uiState,
+                containerColor = containerColor,
+                snackbarHostState = snackbarHostState,
+                onSearchQueryChanged = onSearchQueryChanged,
+                onClearSearchQuery = onClearSearchQuery,
+                onRefresh = onRefresh,
+                onDismissStatusNotice = onDismissStatusNotice,
+                onOpenAttentionItem = onOpenAttentionItem,
+                onOpenTeammate = onOpenTeammate,
+                onOpenSession = onOpenSession,
+                onCreateNewChat = onCreateNewChat,
+                onTogglePinSession = onTogglePin,
+                onArchiveSession = { session ->
+                    onArchiveSession(session)
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val result = snackbarHostState.showSnackbar(
+                            message = "Archived \"${session.title.ifBlank { "thread" }}\"",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            onUnarchiveSession(session)
+                        }
+                    }
+                },
+                onUnarchiveSession = onUnarchiveSession,
+                onRequestRenameSession = { sessionPendingRename = it },
+                onRequestDeleteSession = { sessionPendingDelete = it },
+                onToggleBotPinned = onToggleBotPinned,
+                onToggleBotHidden = onToggleBotHidden,
+                onToggleBotCollapsed = onToggleBotCollapsed,
+                onToggleShowHiddenBots = onToggleShowHiddenBots,
+                onToggleShowCronSessions = onToggleShowCronSessions,
+                onToggleShowArchivedSessions = onToggleShowArchivedSessions,
+                onToggleShowAttentionOnly = onToggleShowAttentionOnly,
+                onFocusBotSessions = onFocusBotSessions,
+                onViewBotRoutines = onViewBotRoutines,
+                onSelectAppMode = onSelectAppMode,
+            )
+        } else {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (isBotDrillDown && !uiState.isSelectionMode) {
+                    val focusedProfileKey = uiState.focusedBotProfile.orEmpty()
+                    val focusedProfileEntity = uiState.profiles.firstOrNull {
+                        it.profileName == focusedProfileKey
+                    }
+                    BotDrillDownHeader(
+                        profile = focusedProfileEntity,
+                        botDisplayName = uiState.focusedBotDisplayName
+                            ?: focusedProfileEntity?.displayLabel()
+                            ?: focusedProfileKey,
+                        profileName = focusedProfileKey,
+                        onBack = { onFocusBotSessions(null) },
+                        onOpenRoutines = { onViewBotRoutines(focusedProfileKey) },
+                    )
+                }
+
                 if (uiState.isSelectionMode) {
                     ChatsSelectionHeaderBar(
                         selectedCount = uiState.selectedSessionKeys.size,
@@ -223,6 +302,7 @@ fun ChatsHubScreen(
                 ChatsFilterChipRow(
                     showCronSessions = uiState.showCronSessions,
                     showOtherProfiles = uiState.showOtherProfiles,
+                    showOtherProfilesChip = !isBotDrillDown,
                     showArchivedSessions = uiState.showArchivedSessions,
                     emptySessionsCount = if (!uiState.isSelectionMode && !uiState.showArchivedSessions) {
                         uiState.emptySessionsCount
@@ -292,6 +372,7 @@ fun ChatsHubScreen(
                     } else if (uiState.sessions.isEmpty()) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             if (
+                                !isBotDrillDown &&
                                 uiState.teammates.isNotEmpty() &&
                                 !uiState.isSelectionMode &&
                                 uiState.searchQuery.isBlank()
@@ -306,6 +387,7 @@ fun ChatsHubScreen(
                             }
                             ChatsEmptyRosterStage(
                                 uiState = uiState,
+                                isBotDrillDown = isBotDrillDown,
                                 onOpenAgentSwitcher = onOpenAgentSwitcher,
                                 modifier = Modifier
                                     .weight(1f)
@@ -329,6 +411,7 @@ fun ChatsHubScreen(
                         }
 
                         if (
+                            !isBotDrillDown &&
                             uiState.teammates.isNotEmpty() &&
                             !uiState.isSelectionMode &&
                             uiState.searchQuery.isBlank()
@@ -479,7 +562,7 @@ fun ChatsHubScreen(
                 FloatingActionButton(
                     onClick = {
                         fabHaptics(HyloHapticEvent.TAP)
-                        onCreateNewChat(null)
+                        onCreateNewChat(if (isBotDrillDown) uiState.focusedBotProfile else null)
                     },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -503,6 +586,7 @@ fun ChatsHubScreen(
                     .align(Alignment.BottomCenter)
                     .padding(start = 16.dp, end = 88.dp, bottom = 16.dp + floatingBarInset),
             )
+        }
         }
     }
 
@@ -666,7 +750,7 @@ fun TwoPaneEmptyChatStage(
 }
 
 @Composable
-private fun ChatsSearchPill(
+internal fun ChatsSearchPill(
     query: String,
     isSearchingRemote: Boolean,
     onQueryChange: (String) -> Unit,
@@ -776,6 +860,7 @@ private fun ChatsFilterChipRow(
     onToggleArchived: () -> Unit,
     onRequestPruneEmpty: () -> Unit,
     modifier: Modifier = Modifier,
+    showOtherProfilesChip: Boolean = true,
 ) {
     val haptics = rememberHyloHaptics()
     Row(
@@ -794,14 +879,22 @@ private fun ChatsFilterChipRow(
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
             selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        listOf(
-            Triple("Cron", showCronSessions, Icons.Rounded.Schedule) to
-                (onToggleCron to ChatTestTags.CHATS_FILTER_CRON),
-            Triple("Other profiles", showOtherProfiles, Icons.Rounded.Group) to
-                (onToggleOtherProfiles to ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
-            Triple("Archived", showArchivedSessions, Icons.Rounded.Archive) to
-                (onToggleArchived to ChatTestTags.CHATS_FILTER_ARCHIVED),
-        ).forEach { (descriptor, actionAndTag) ->
+        buildList {
+            add(
+                Triple("Cron", showCronSessions, Icons.Rounded.Schedule) to
+                    (onToggleCron to ChatTestTags.CHATS_FILTER_CRON),
+            )
+            if (showOtherProfilesChip) {
+                add(
+                    Triple("Other profiles", showOtherProfiles, Icons.Rounded.Group) to
+                        (onToggleOtherProfiles to ChatTestTags.CHATS_FILTER_OTHER_PROFILES),
+                )
+            }
+            add(
+                Triple("Archived", showArchivedSessions, Icons.Rounded.Archive) to
+                    (onToggleArchived to ChatTestTags.CHATS_FILTER_ARCHIVED),
+            )
+        }.forEach { (descriptor, actionAndTag) ->
             val (label, selected, icon) = descriptor
             val (onClick, tag) = actionAndTag
             FilterChip(
@@ -867,7 +960,7 @@ private fun ChatsFilterChipRow(
 }
 
 @Composable
-private fun ChatsAttentionStrip(
+internal fun ChatsAttentionStrip(
     items: List<AttentionSessionItem>,
     onOpenAttentionItem: (AttentionSessionItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -1104,6 +1197,14 @@ private fun TeammatesQuickStrip(
     onStartNewChatWithProfile: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
+    val activeProfileName = teammates.firstOrNull { it.isActiveProfile }?.profile?.profileName
+    LaunchedEffect(activeProfileName) {
+        if (activeProfileName != null && teammates.isNotEmpty()) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = "TEAMMATES",
@@ -1114,6 +1215,7 @@ private fun TeammatesQuickStrip(
                 .semantics { heading() },
         )
         LazyRow(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(ChatTestTags.CHATS_TEAMMATES_STRIP),
@@ -1154,18 +1256,19 @@ private fun TeammateQuickChip(
     }
     val haptics = rememberHyloHaptics()
     val containerColor = if (teammate.isActiveProfile) {
-        colorScheme.secondaryContainer
+        colorScheme.primaryContainer
     } else {
         colorScheme.surfaceContainerHigh
     }
     val contentColor = if (teammate.isActiveProfile) {
-        colorScheme.onSecondaryContainer
+        colorScheme.onPrimaryContainer
     } else {
         colorScheme.onSurface
     }
+    val borderWidth = if (teammate.isActiveProfile) 1.5.dp else 1.dp
     val borderColor = when {
-        teammate.pendingAttentionCount > 0 -> colorScheme.error.copy(alpha = 0.65f)
-        teammate.isActiveProfile -> colorScheme.primary.copy(alpha = 0.35f)
+        teammate.pendingAttentionCount > 0 -> colorScheme.error.copy(alpha = 0.75f)
+        teammate.isActiveProfile -> colorScheme.primary
         else -> colorScheme.outlineVariant.copy(alpha = 0.45f)
     }
     val profileDisplayName = profile.displayLabel()
@@ -1184,7 +1287,7 @@ private fun TeammateQuickChip(
         shape = HyloShapeTokens.Full,
         color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(borderWidth, borderColor),
         modifier = Modifier
             .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
             .clip(HyloShapeTokens.Full)
@@ -1241,6 +1344,14 @@ private fun TeammateQuickChip(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 128.dp),
             )
+            if (teammate.isActiveProfile && !isOpening) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
             if (isOpening) {
                 HyloLoadingIndicator(
                     modifier = Modifier.size(16.dp),
@@ -1794,6 +1905,7 @@ private fun UnsegmentedSessionRowContent(
 @Composable
 private fun ChatsEmptyRosterStage(
     uiState: ChatsHubUiState,
+    isBotDrillDown: Boolean,
     onOpenAgentSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1811,12 +1923,12 @@ private fun ChatsEmptyRosterStage(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             AgentPolygonAvatar(
-                shapeId = TopLevelDestination.CHATS.emptyHubShape,
-                contentDescription = "Chats hub emblem",
+                shapeId = uiState.activeAgentShapeId,
+                contentDescription = "${uiState.activeAgentDisplayName} emblem",
                 visualSize = 68.dp,
                 active = false,
                 morphOnActive = false,
-                monogram = "C",
+                monogram = uiState.activeAgentDisplayName.take(1).uppercase(),
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -1833,6 +1945,19 @@ private fun ChatsEmptyRosterStage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+            } else if (isBotDrillDown) {
+                val botLabel = uiState.focusedBotDisplayName ?: uiState.focusedBotProfile.orEmpty()
+                Text(
+                    text = "No sessions with $botLabel",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Tap the compose button below to start a new chat with $botLabel.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             } else {
                 Text(
                     text = "Ready when you are",
@@ -1840,7 +1965,7 @@ private fun ChatsEmptyRosterStage(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "Connected as @${uiState.activeProfileName} on ${uiState.machineDisplayName}. Start a new chat from the action button below.",
+                    text = "Connected as ${uiState.activeAgentDisplayName} (@${uiState.activeProfileName}) on ${uiState.machineDisplayName}. Start a new chat from the action button below.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

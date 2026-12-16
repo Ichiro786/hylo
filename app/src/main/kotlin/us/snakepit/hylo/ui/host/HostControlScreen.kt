@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package us.snakepit.hylo.ui.host
 
 import androidx.compose.foundation.BorderStroke
@@ -18,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -25,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +37,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
+import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
+import us.snakepit.hylo.core.designsystem.component.HyloWavyProgressBar
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
@@ -53,6 +60,14 @@ fun HostControlScreen(
     onLinkPreviewsChange: (Boolean) -> Unit = {},
     cronNotificationsEnabled: Boolean = true,
     onCronNotificationsChange: (Boolean) -> Unit = {},
+    appMode: AppExperienceMode = AppExperienceMode.CLASSIC,
+    onAppModeChange: (AppExperienceMode) -> Unit = {},
+    userPreferences: UserPreferences = UserPreferences(
+        linkPreviewsEnabled = linkPreviewsEnabled,
+        cronNotificationsEnabled = cronNotificationsEnabled,
+        appMode = appMode,
+    ),
+    onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -71,6 +86,17 @@ fun HostControlScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         )
+
+        if (uiState.isLoading || uiState.isBusy) {
+            HyloWavyProgressBar(
+                strokeWidth = 2.5.dp,
+                contentDescription = "Loading host data",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag(HostControlTestTags.LOADING_INDICATOR),
+            )
+        }
 
         // Inline banner / error surface
         val feedback = uiState.errorMessage ?: uiState.bannerMessage
@@ -126,41 +152,109 @@ fun HostControlScreen(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            when (uiState.selectedTab) {
-                HostControlTab.WORKSPACE -> WorkspaceFilesGitPane(
-                    uiState = uiState,
-                    viewModel = viewModel,
-                    onLaunchExternalUrl = onLaunchExternalUrl,
-                )
-
-                HostControlTab.RUNTIME -> RuntimeAndMemoryPane(
-                    uiState = uiState,
-                    viewModel = viewModel,
-                )
-
-                HostControlTab.CONFIG -> ConfigAndEnvPane(
+        val isRawYamlEditor = uiState.selectedTab == HostControlTab.CONFIG &&
+            uiState.configSubMode == ConfigSubMode.RAW_YAML
+        if (isRawYamlEditor) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                HostControlTabContent(
                     uiState = uiState,
                     viewModel = viewModel,
                     onOpenAppearanceSheet = onOpenAppearanceSheet,
+                    onOpenMachineSheet = onOpenMachineSheet,
+                    onRequestAddMachine = onRequestAddMachine,
+                    onLaunchExternalUrl = onLaunchExternalUrl,
                     linkPreviewsEnabled = linkPreviewsEnabled,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     cronNotificationsEnabled = cronNotificationsEnabled,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    appMode = appMode,
+                    onAppModeChange = onAppModeChange,
+                    userPreferences = userPreferences,
+                    onChatSettingsAction = onChatSettingsAction,
                 )
-
-                HostControlTab.OPS -> OpsAndAnalyticsPane(
+            }
+        } else {
+            PullToRefreshBox(
+                isRefreshing = uiState.isLoading,
+                onRefresh = viewModel::refreshCurrentSection,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                HostControlTabContent(
                     uiState = uiState,
                     viewModel = viewModel,
+                    onOpenAppearanceSheet = onOpenAppearanceSheet,
                     onOpenMachineSheet = onOpenMachineSheet,
                     onRequestAddMachine = onRequestAddMachine,
+                    onLaunchExternalUrl = onLaunchExternalUrl,
+                    linkPreviewsEnabled = linkPreviewsEnabled,
+                    onLinkPreviewsChange = onLinkPreviewsChange,
+                    cronNotificationsEnabled = cronNotificationsEnabled,
+                    onCronNotificationsChange = onCronNotificationsChange,
+                    appMode = appMode,
+                    onAppModeChange = onAppModeChange,
+                    userPreferences = userPreferences,
+                    onChatSettingsAction = onChatSettingsAction,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HostControlTabContent(
+    uiState: HostControlUiState,
+    viewModel: HostControlViewModel,
+    onOpenAppearanceSheet: () -> Unit,
+    onOpenMachineSheet: () -> Unit,
+    onRequestAddMachine: () -> Unit,
+    onLaunchExternalUrl: (String) -> Unit,
+    linkPreviewsEnabled: Boolean,
+    onLinkPreviewsChange: (Boolean) -> Unit,
+    cronNotificationsEnabled: Boolean,
+    onCronNotificationsChange: (Boolean) -> Unit,
+    appMode: AppExperienceMode,
+    onAppModeChange: (AppExperienceMode) -> Unit,
+    userPreferences: UserPreferences,
+    onChatSettingsAction: (ChatSettingsAction) -> Unit,
+) {
+    when (uiState.selectedTab) {
+        HostControlTab.WORKSPACE -> WorkspaceFilesGitPane(
+            uiState = uiState,
+            viewModel = viewModel,
+            onLaunchExternalUrl = onLaunchExternalUrl,
+        )
+
+        HostControlTab.RUNTIME -> RuntimeAndMemoryPane(
+            uiState = uiState,
+            viewModel = viewModel,
+        )
+
+        HostControlTab.CONFIG -> ConfigAndEnvPane(
+            uiState = uiState,
+            viewModel = viewModel,
+            onOpenAppearanceSheet = onOpenAppearanceSheet,
+            linkPreviewsEnabled = linkPreviewsEnabled,
+            onLinkPreviewsChange = onLinkPreviewsChange,
+            cronNotificationsEnabled = cronNotificationsEnabled,
+            onCronNotificationsChange = onCronNotificationsChange,
+            appMode = appMode,
+            onAppModeChange = onAppModeChange,
+            userPreferences = userPreferences,
+            onChatSettingsAction = onChatSettingsAction,
+        )
+
+        HostControlTab.OPS -> OpsAndAnalyticsPane(
+            uiState = uiState,
+            viewModel = viewModel,
+            onOpenMachineSheet = onOpenMachineSheet,
+            onRequestAddMachine = onRequestAddMachine,
+        )
     }
 }
 

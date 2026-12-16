@@ -1,7 +1,10 @@
 package us.snakepit.hylo.ui.host
 
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.ChatStyle
 import us.snakepit.hylo.core.protocol.AnalyticsUsageResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStatusResponse
 import us.snakepit.hylo.core.protocol.BrowserSessionDescriptor
@@ -55,7 +58,37 @@ enum class ConfigSubMode(val label: String) {
 enum class OpsSubMode(val label: String) {
     ANALYTICS("Analytics"),
     LOGS("Logs"),
-    MAINTENANCE("Ops & Update"),
+    MAINTENANCE("Maintenance"),
+}
+
+internal const val APP_ANDROID16_CATEGORY_KEY = "__app_android16_system__"
+internal const val APP_CHAT_SETTINGS_CATEGORY_KEY = "__app_chat_settings__"
+
+sealed interface ChatSettingsAction {
+    data class SetChatStyle(val style: ChatStyle) : ChatSettingsAction
+    data class SetDismissKeyboardOnSend(val enabled: Boolean) : ChatSettingsAction
+    data class SetShowWorkspaceLocationInHeader(val enabled: Boolean) : ChatSettingsAction
+    data class SetStreamReplies(val enabled: Boolean) : ChatSettingsAction
+    data class SetDefaultShowToolCalls(val enabled: Boolean) : ChatSettingsAction
+    data class SetDefaultShowThinking(val enabled: Boolean) : ChatSettingsAction
+    data class SetDefaultFoldFinishedTurns(val enabled: Boolean) : ChatSettingsAction
+    data class SetDefaultLinkPreviews(val enabled: Boolean) : ChatSettingsAction
+    data class SetDefaultShowMemoryUpdates(val enabled: Boolean) : ChatSettingsAction
+    data class SetOpenLinksInApp(val enabled: Boolean) : ChatSettingsAction
+    data class SetShowRoomActivityEmoji(val enabled: Boolean) : ChatSettingsAction
+}
+
+internal fun formatHostInt(value: Int): String =
+    NumberFormat.getIntegerInstance(Locale.US).format(value)
+
+internal fun formatHostLong(value: Long): String =
+    NumberFormat.getIntegerInstance(Locale.US).format(value)
+
+internal fun formatHostByteSize(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    else -> String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
 data class HostControlUiState(
@@ -130,7 +163,10 @@ object HostControlTestTags {
     const val TAB_PREFIX = "host_tab_"
     const val SUBMODE_PREFIX = "host_submode_"
     const val REFRESH_BUTTON = "host_refresh_button"
+    const val LOADING_INDICATOR = "host_loading_indicator"
     const val FILE_ROW_PREFIX = "host_file_row_"
+    const val WORKSPACE_SHOW_HIDDEN_TOGGLE = "host_workspace_show_hidden"
+    const val WORKSPACE_HOME_BUTTON = "host_workspace_home_button"
     const val FILE_EDITOR_INPUT = "host_file_editor_input"
     const val FILE_EDITOR_SAVE = "host_file_editor_save"
     const val GIT_COMMIT_INPUT = "host_git_commit_input"
@@ -140,6 +176,8 @@ object HostControlTestTags {
     const val SUBAGENT_CARD_PREFIX = "host_subagent_"
     const val PROCESS_CARD_PREFIX = "host_process_"
     const val MEMORY_NODE_PREFIX = "host_memory_node_"
+    const val MEMORY_FILTER_PREFIX = "host_memory_filter_"
+    const val MEMORY_ENTRY_PREFIX = "host_memory_entry_"
     const val BROWSER_SESSION_CARD_PREFIX = "host_browser_session_"
     const val CONFIG_RAW_INPUT = "host_config_raw_input"
     const val CONFIG_RAW_SAVE = "host_config_raw_save"
@@ -160,6 +198,24 @@ object HostControlTestTags {
     const val APP_CRON_NOTIFICATIONS_SWITCH = "host_app_cron_notifications_switch"
     const val APP_BATTERY_OPTIMIZATION_ROW = "host_app_battery_optimization_row"
     const val APP_SYSTEM_BATTERY_OPTIMIZATION_ROW = "host_app_system_battery_optimization_row"
+    const val APP_MODE_ROW = "host_app_mode_row"
+    const val APP_MODE_SHEET = "host_app_mode_sheet"
+    const val APP_MODE_CLASSIC_CARD = "host_app_mode_classic"
+    const val APP_MODE_BOT_CARD = "host_app_mode_bot"
+    const val APP_CHAT_SETTINGS_ROW = "host_app_chat_settings_row"
+    const val CHAT_SETTINGS_SCREEN = "host_chat_settings_screen"
+    const val CHAT_STYLE_STANDARD_CARD = "host_chat_style_standard_card"
+    const val CHAT_STYLE_BUBBLES_CARD = "host_chat_style_bubbles_card"
+    const val CHAT_DISMISS_KEYBOARD_SWITCH = "host_chat_dismiss_keyboard_switch"
+    const val CHAT_WORKSPACE_LOCATION_SWITCH = "host_chat_workspace_location_switch"
+    const val CHAT_STREAM_REPLIES_SWITCH = "host_chat_stream_replies_switch"
+    const val CHAT_DEFAULT_TOOLS_SWITCH = "host_chat_default_tools_switch"
+    const val CHAT_DEFAULT_THINKING_SWITCH = "host_chat_default_thinking_switch"
+    const val CHAT_DEFAULT_FOLD_SWITCH = "host_chat_default_fold_switch"
+    const val CHAT_DEFAULT_LINKS_SWITCH = "host_chat_default_links_switch"
+    const val CHAT_DEFAULT_MEMORY_SWITCH = "host_chat_default_memory_switch"
+    const val CHAT_OPEN_LINKS_IN_APP_SWITCH = "host_chat_open_links_in_app_switch"
+    const val CHAT_ROOM_ACTIVITY_EMOJI_SWITCH = "host_chat_room_activity_emoji_switch"
     const val ENV_ROW_PREFIX = "host_env_row_"
     const val ENV_ADD_BUTTON = "host_env_add_button"
     const val ENV_KEY_INPUT = "host_env_key_input"
@@ -170,4 +226,6 @@ object HostControlTestTags {
     const val OPS_AUDIT_BUTTON = "host_ops_audit_button"
     const val OPS_UPDATE_CHECK_BUTTON = "host_ops_update_check"
     const val OPS_UPDATE_APPLY_BUTTON = "host_ops_update_apply"
+    const val OPS_MANAGE_HOSTS_BUTTON = "host_ops_manage_hosts"
+    const val OPS_TOP_TOOLS_TOGGLE = "host_ops_top_tools_toggle"
 }

@@ -101,6 +101,8 @@ data class AgentProfileEntity(
     val canonicalSessionLastActiveMs: Long? = null,
     val botTitle: String? = null,
     val pinnedBoardId: String? = null,
+    val isPinned: Boolean = false,
+    val isHidden: Boolean = false,
 ) {
     fun displayLabel(): String = formatDefaultProfileDisplayName(profileName, displayName)
 
@@ -115,14 +117,20 @@ data class AgentProfileEntity(
         ): String {
             val cleanProfile = profileName.trim()
             val cleanRaw = rawDisplayName.trim()
-            if (cleanProfile.lowercase(Locale.ROOT) in UPPERCASE_ACRONYM_PROFILES &&
-                (cleanRaw.isEmpty() || cleanRaw.equals(cleanProfile, ignoreCase = true))
-            ) {
-                return cleanProfile.uppercase(Locale.ROOT)
+            val rawIsGeneric = cleanRaw.isEmpty() || cleanRaw.equals(cleanProfile, ignoreCase = true)
+            if (!rawIsGeneric) {
+                return cleanRaw
             }
-            return cleanRaw.ifBlank {
-                cleanProfile.replaceFirstChar { ch -> ch.uppercase() }
-            }
+            if (cleanProfile.isEmpty()) return ""
+            return cleanProfile.split(Regex("[_\\-\\s]+"))
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { token ->
+                    if (token.lowercase(Locale.ROOT) in UPPERCASE_ACRONYM_PROFILES) {
+                        token.uppercase(Locale.ROOT)
+                    } else {
+                        token.lowercase(Locale.ROOT).replaceFirstChar { ch -> ch.uppercase() }
+                    }
+                }
         }
 
         fun fromProtocolDescriptor(

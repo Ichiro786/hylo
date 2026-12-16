@@ -29,7 +29,7 @@ import kotlin.coroutines.CoroutineContext
         SessionSummaryEntity::class,
         PendingSubmissionEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class HyloDatabase : RoomDatabase() {
@@ -143,6 +143,28 @@ abstract class HyloDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `agent_profiles` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `agent_profiles` ADD COLUMN `isHidden` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `session_summaries` ADD COLUMN `workspace` TEXT",
+            "ALTER TABLE `session_summaries` ADD COLUMN `lastReadAtEpochMs` INTEGER NOT NULL DEFAULT 0",
+            "UPDATE `session_summaries` SET `lastReadAtEpochMs` = `lastActiveAtEpochMs`",
+        )
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(connection: SQLiteConnection) {
+                for (sql in MIGRATION_4_5_STATEMENTS) {
+                    connection.execSQL(sql)
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (sql in MIGRATION_4_5_STATEMENTS) {
+                    db.execSQL(sql)
+                }
+            }
+        }
+
         private val isBundledSqliteJniLoadable: Boolean by lazy {
             try {
                 System.loadLibrary("sqliteJni")
@@ -170,7 +192,7 @@ abstract class HyloDatabase : RoomDatabase() {
             HyloDatabase::class.java,
             databaseName,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()
@@ -183,7 +205,7 @@ abstract class HyloDatabase : RoomDatabase() {
             context.applicationContext,
             HyloDatabase::class.java,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .setDriver(driver)
             .setQueryCoroutineContext(queryCoroutineContext)
             .build()

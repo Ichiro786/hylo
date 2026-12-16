@@ -2,8 +2,10 @@
 
 package us.snakepit.hylo.ui.agents
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,6 +86,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +96,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.prefs.ChatStyle
 import us.snakepit.hylo.ui.chat.ChatLinkPreviewStrip
 import us.snakepit.hylo.ui.chat.MarkdownContent
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
@@ -111,6 +116,7 @@ import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.RoomContext
 import us.snakepit.hylo.core.protocol.RoomDescriptor
+import us.snakepit.hylo.core.protocol.RoomDriverStatus
 import us.snakepit.hylo.core.protocol.RoomEvent
 import us.snakepit.hylo.core.protocol.RoomMemberInput
 import us.snakepit.hylo.core.protocol.RoomPendingAction
@@ -121,6 +127,9 @@ fun GroupRoomsStage(
     viewModel: AgentsStudioViewModel,
     modifier: Modifier = Modifier,
     linkPreviewsEnabled: Boolean = true,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
+    dismissKeyboardOnSend: Boolean = true,
+    showRoomActivityEmoji: Boolean = true,
 ) {
     val activeRoom = uiState.activeRoom
     if (activeRoom != null) {
@@ -129,6 +138,9 @@ fun GroupRoomsStage(
             uiState = uiState,
             viewModel = viewModel,
             linkPreviewsEnabled = linkPreviewsEnabled,
+            chatStyle = chatStyle,
+            dismissKeyboardOnSend = dismissKeyboardOnSend,
+            showRoomActivityEmoji = showRoomActivityEmoji,
             modifier = modifier,
         )
     } else {
@@ -316,6 +328,9 @@ private fun ActiveGroupRoomConversation(
     uiState: AgentsStudioUiState,
     viewModel: AgentsStudioViewModel,
     linkPreviewsEnabled: Boolean,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
+    dismissKeyboardOnSend: Boolean = true,
+    showRoomActivityEmoji: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -324,6 +339,9 @@ private fun ActiveGroupRoomConversation(
 
     val driver = uiState.activeRoomDriverStatus
     val isWorking = driver?.working == true || driver?.running == true
+    val activityEmoji = if (showRoomActivityEmoji) resolveRoomActivityEmoji(driver) else null
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     Column(
         modifier = modifier
@@ -360,14 +378,26 @@ private fun ActiveGroupRoomConversation(
                     .padding(horizontal = 56.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    text = room.name.ifBlank { room.roomId },
-                    style = MaterialTheme.typography.titleMediumEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activityEmoji != null) {
+                        Text(
+                            text = activityEmoji,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.testTag(AgentsStudioTestTags.ROOM_ACTIVITY_EMOJI),
+                        )
+                    }
+                    Text(
+                        text = room.name.ifBlank { room.roomId },
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Text(
                     text = "${room.members.size} agents · ${uiState.activeRoomContext?.routing ?: "everyone"}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
@@ -511,6 +541,7 @@ private fun ActiveGroupRoomConversation(
                     RoomEventCard(
                         event = evt,
                         linkPreviewsEnabled = linkPreviewsEnabled,
+                        chatStyle = chatStyle,
                         onContinueDiscussion = { discussionId ->
                             viewModel.continueRoomDiscussion(discussionId)
                         },
@@ -562,7 +593,13 @@ private fun ActiveGroupRoomConversation(
                         )
                     }
                     FilledTonalIconButton(
-                        onClick = { viewModel.sendRoomMessage() },
+                        onClick = {
+                            if (dismissKeyboardOnSend) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            viewModel.sendRoomMessage()
+                        },
                         enabled = uiState.roomDraftText.trim().isNotEmpty() && !uiState.isSendingRoomMessage,
                         modifier = Modifier
                             .defaultMinSize(
@@ -644,6 +681,7 @@ private fun ActiveGroupRoomConversation(
 private fun RoomEventCard(
     event: RoomEvent,
     linkPreviewsEnabled: Boolean,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
     onContinueDiscussion: (String) -> Unit,
 ) {
     val text = (event.payload["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -704,11 +742,36 @@ private fun RoomEventCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                SelectionContainer {
-                    MarkdownContent(
-                        markdown = text,
-                        keyPrefix = "room_${event.eventId}_${event.seq}",
-                    )
+                if (chatStyle == ChatStyle.BUBBLES) {
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 20.dp,
+                            topEnd = 20.dp,
+                            bottomStart = 4.dp,
+                            bottomEnd = 20.dp,
+                        ),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier.widthIn(max = 332.dp),
+                    ) {
+                        SelectionContainer(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            MarkdownContent(
+                                markdown = text,
+                                keyPrefix = "room_${event.eventId}_${event.seq}",
+                            )
+                        }
+                    }
+                } else {
+                    SelectionContainer {
+                        MarkdownContent(
+                            markdown = text,
+                            keyPrefix = "room_${event.eventId}_${event.seq}",
+                        )
+                    }
                 }
                 ChatLinkPreviewStrip(
                     text = text,
@@ -1106,5 +1169,55 @@ private fun RoomSettingsSheet(
                 Text("Save room settings", style = MaterialTheme.typography.labelLargeEmphasized)
             }
         }
+    }
+}
+
+internal fun resolveRoomActivityEmoji(driver: RoomDriverStatus?): String? {
+    if (driver == null) return null
+    val activeMember = driver.memberActivity.firstOrNull { activity ->
+        val normalized = activity.status.trim().lowercase()
+        normalized.isNotEmpty() && normalized !in setOf(
+            "idle",
+            "done",
+            "completed",
+            "stopped",
+            "error",
+            "failed",
+        )
+    }
+    if (driver.blocked ||
+        activeMember?.status?.contains("approval", ignoreCase = true) == true ||
+        activeMember?.status?.contains("blocked", ignoreCase = true) == true
+    ) {
+        return "\u270B"
+    }
+    val toolName = activeMember?.tool?.trim()?.lowercase().orEmpty()
+    if (toolName.isNotEmpty()) {
+        return when {
+            "terminal" in toolName ||
+                "shell" in toolName ||
+                "bash" in toolName ||
+                "exec" in toolName -> "\uD83D\uDCBB"
+            "search" in toolName ||
+                "web" in toolName ||
+                "browser" in toolName ||
+                "grep" in toolName ||
+                "find" in toolName -> "\uD83D\uDD0D"
+            "write" in toolName ||
+                "patch" in toolName ||
+                "edit" in toolName ||
+                "file" in toolName -> "\uD83D\uDCDD"
+            "image" in toolName ||
+                "vision" in toolName ||
+                "camera" in toolName -> "\uD83D\uDDBC\uFE0F"
+            "memory" in toolName || "skill" in toolName -> "\uD83E\uDDE0"
+            else -> "\uD83D\uDD27"
+        }
+    }
+    val statusText = activeMember?.status?.trim()?.lowercase().orEmpty()
+    return when {
+        "think" in statusText || "reason" in statusText -> "\uD83D\uDCAD"
+        driver.working || driver.running || statusText.isNotEmpty() -> "\u2728"
+        else -> null
     }
 }

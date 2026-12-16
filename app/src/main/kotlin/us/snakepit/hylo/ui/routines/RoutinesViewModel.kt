@@ -286,6 +286,20 @@ class RoutinesViewModel @Inject constructor(
         }
     }
 
+    fun openRoutinesForProfile(profile: String) {
+        val normalized = profile.trim().takeIf { it.isNotBlank() }
+        _state.update { current ->
+            current.copy(
+                selectedTab = RoutinesHubTab.CRON,
+                routineProfileFilter = normalized,
+                routineSearchQuery = "",
+                errorMessage = null,
+            )
+        }
+        val machine = currentMachine ?: return
+        viewModelScope.launch { refreshCronJobs(machine, silent = true) }
+    }
+
     fun createEventTrigger(
         name: String,
         source: String,

@@ -19,6 +19,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -49,41 +51,63 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Loop
+import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Output
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Stream
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewKanban
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Web
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +120,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -139,6 +164,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
+import us.snakepit.hylo.core.database.prefs.ChatStyle
+import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloCategoryIconBadge
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
@@ -157,17 +185,22 @@ import us.snakepit.hylo.core.protocol.ConfigSchemaField
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
 import us.snakepit.hylo.system.widget.HyloWidgetUpdater
 
-private const val APP_ANDROID16_CATEGORY_KEY = "__app_android16_system__"
-
 private val CONFIG_SUPER_SECTIONS: List<Pair<String, List<String>>> = listOf(
     "Core" to listOf("general", "agent", "sessions", "display", "memory", "compression"),
-    "Tools & Automation" to listOf("terminal", "browser", "delegation", "tool_loop_guardrails", "tool_output", "curator", "kanban"),
-    "Models & Providers" to listOf("model_catalog", "openrouter", "bedrock", "auxiliary"),
-    "Voice & Channels" to listOf("voice", "tts", "stt", "discord"),
-    "System & Security" to listOf("security", "logging", "updates"),
+    "Tools & Automation" to listOf(
+        "terminal", "browser", "delegation", "tool_loop_guardrails", "tool_output",
+        "curator", "kanban", "tools", "web", "x_search", "vision", "worktrees",
+        "lsp", "loops", "desktop", "bot_desktop", "webapp", "attachments",
+    ),
+    "Models & Providers" to listOf("model_catalog", "openrouter", "bedrock", "vertex", "moa", "auxiliary"),
+    "Voice & Channels" to listOf("voice", "tts", "stt", "wake_word", "discord", "slack", "matrix", "mattermost"),
+    "System & Security" to listOf(
+        "security", "secrets", "vault", "proxy", "gateway", "monitoring",
+        "logging", "database", "local_runtime", "hosted_rooms", "streaming", "updates",
+    ),
 )
 
-private val KNOWN_ACRONYMS = setOf("ai", "api", "cli", "id", "json", "llm", "mcp", "rpc", "stt", "tts", "ui", "url", "yaml")
+private val KNOWN_ACRONYMS = setOf("ai", "api", "cli", "id", "json", "llm", "lsp", "mcp", "rpc", "stt", "tts", "ui", "url", "yaml")
 
 @Composable
 internal fun ConfigAndEnvPane(
@@ -179,6 +212,14 @@ internal fun ConfigAndEnvPane(
     onLinkPreviewsChange: (Boolean) -> Unit = {},
     cronNotificationsEnabled: Boolean = true,
     onCronNotificationsChange: (Boolean) -> Unit = {},
+    appMode: AppExperienceMode = AppExperienceMode.CLASSIC,
+    onAppModeChange: (AppExperienceMode) -> Unit = {},
+    userPreferences: UserPreferences = UserPreferences(
+        linkPreviewsEnabled = linkPreviewsEnabled,
+        cronNotificationsEnabled = cronNotificationsEnabled,
+        appMode = appMode,
+    ),
+    onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -221,6 +262,10 @@ internal fun ConfigAndEnvPane(
                 onLinkPreviewsChange = onLinkPreviewsChange,
                 cronNotificationsEnabled = cronNotificationsEnabled,
                 onCronNotificationsChange = onCronNotificationsChange,
+                appMode = appMode,
+                onAppModeChange = onAppModeChange,
+                userPreferences = userPreferences,
+                onChatSettingsAction = onChatSettingsAction,
             )
             ConfigSubMode.RAW_YAML -> RawYamlConfigSubPane(uiState = uiState, viewModel = viewModel)
             ConfigSubMode.ENV -> EnvSecretsSubPane(uiState = uiState, viewModel = viewModel)
@@ -237,9 +282,14 @@ private fun SchemaConfigSubPane(
     onLinkPreviewsChange: (Boolean) -> Unit,
     cronNotificationsEnabled: Boolean,
     onCronNotificationsChange: (Boolean) -> Unit,
+    appMode: AppExperienceMode,
+    onAppModeChange: (AppExperienceMode) -> Unit,
+    userPreferences: UserPreferences,
+    onChatSettingsAction: (ChatSettingsAction) -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showIssuesSheet by remember { mutableStateOf(false) }
+    var showAppModeSheet by remember { mutableStateOf(false) }
     var editingDotKey by remember { mutableStateOf<String?>(null) }
 
     val haptics = rememberHyloHaptics()
@@ -370,8 +420,26 @@ private fun SchemaConfigSubPane(
             )
     }
 
+    val matchesAppMode = remember(trimmedQuery) {
+        trimmedQuery.isNotBlank() &&
+            "App settings App Mode Bot Mode Classic Mode bot-first active agent chat list".contains(
+                trimmedQuery,
+                ignoreCase = true,
+            )
+    }
+
+    val matchesChatSettings = remember(trimmedQuery) {
+        trimmedQuery.isNotBlank() &&
+            "App settings Chat Style Standard Bubbles Keyboard Dismiss keyboard Header Workspace location project Replies Stream replies In New Chats Tool calls Thinking Fold finished turns Link previews Memory updates skills Open links in Hylo browser Activity emoji".contains(
+                trimmedQuery,
+                ignoreCase = true,
+            )
+    }
+
     val matchesAnyAppSetting =
-        matchesAppAppearance ||
+        matchesAppMode ||
+            matchesChatSettings ||
+            matchesAppAppearance ||
             matchesAppAndroid16 ||
             matchesAppLinkPreviews ||
             matchesAppCronNotifications ||
@@ -402,6 +470,23 @@ private fun SchemaConfigSubPane(
     ) { animatedCategory ->
     if (animatedCategory == APP_ANDROID16_CATEGORY_KEY) {
         Android16SystemSubScreen(
+            onBack = {
+                haptics(HyloHapticEvent.TICK)
+                viewModel.selectConfigCategory(null)
+            },
+            calmerMotion = calmerMotion,
+            categoryBackEdge = categoryBackEdge,
+            categoryBackProgress = categoryBackProgress,
+        )
+    } else if (animatedCategory == APP_CHAT_SETTINGS_CATEGORY_KEY) {
+        ChatSettingsSubScreen(
+            preferences = userPreferences,
+            onAction = { action ->
+                onChatSettingsAction(action)
+                if (action is ChatSettingsAction.SetDefaultLinkPreviews) {
+                    onLinkPreviewsChange(action.enabled)
+                }
+            },
             onBack = {
                 haptics(HyloHapticEvent.TICK)
                 viewModel.selectConfigCategory(null)
@@ -571,52 +656,54 @@ private fun SchemaConfigSubPane(
             }
         }
     } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag(HostControlTestTags.CONFIG_MENU_LIST),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                top = 8.dp,
-                end = 16.dp,
-                bottom = 8.dp + LocalHyloFloatingBarInset.current,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "config_search_bar") {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search settings…") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.defaultMinSize(
-                                    minWidth = HyloMotion.MinimumTouchTarget,
-                                    minHeight = HyloMotion.MinimumTouchTarget,
-                                ),
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search settings…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
                         }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    shape = HyloShapeTokens.Full,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(HostControlTestTags.CONFIG_SEARCH_INPUT),
-                )
-            }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                shape = HyloShapeTokens.Full,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 6.dp)
+                    .testTag(HostControlTestTags.CONFIG_SEARCH_INPUT),
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag(HostControlTestTags.CONFIG_MENU_LIST),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 6.dp,
+                    end = 16.dp,
+                    bottom = 8.dp + LocalHyloFloatingBarInset.current,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
 
             if (uiState.configIssues.isNotEmpty()) {
                 item(key = "config_issues_summary") {
@@ -670,16 +757,25 @@ private fun SchemaConfigSubPane(
                 if (matchesAnyAppSetting) {
                     item(key = "app_settings_search") {
                         AppSettingsGroup(
+                            showAppMode = matchesAppMode,
+                            appMode = appMode,
                             showAppearance = matchesAppAppearance,
                             showAndroid16 = matchesAppAndroid16,
                             showLinkPreviews = matchesAppLinkPreviews,
+                            showChatSettings = matchesChatSettings,
                             showCronNotifications = matchesAppCronNotifications,
                             showBatteryOptimization = matchesAppBatteryOptimization,
                             batteryOptimizationIgnored = batteryOptimizationIgnored,
+                            userPreferences = userPreferences,
+                            onOpenAppModeSheet = { showAppModeSheet = true },
                             onOpenAppearanceSheet = onOpenAppearanceSheet,
                             onOpenAndroid16System = {
                                 searchQuery = ""
                                 viewModel.selectConfigCategory(APP_ANDROID16_CATEGORY_KEY)
+                            },
+                            onOpenChatSettings = {
+                                searchQuery = ""
+                                viewModel.selectConfigCategory(APP_CHAT_SETTINGS_CATEGORY_KEY)
                             },
                             onOpenBatteryOptimizationSettings = {
                                 HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
@@ -751,15 +847,23 @@ private fun SchemaConfigSubPane(
             } else {
                 item(key = "app_settings_section") {
                     AppSettingsGroup(
+                        showAppMode = true,
+                        appMode = appMode,
                         showAppearance = true,
                         showAndroid16 = true,
                         showLinkPreviews = true,
+                        showChatSettings = true,
                         showCronNotifications = true,
                         showBatteryOptimization = true,
                         batteryOptimizationIgnored = batteryOptimizationIgnored,
+                        userPreferences = userPreferences,
+                        onOpenAppModeSheet = { showAppModeSheet = true },
                         onOpenAppearanceSheet = onOpenAppearanceSheet,
                         onOpenAndroid16System = {
                             viewModel.selectConfigCategory(APP_ANDROID16_CATEGORY_KEY)
+                        },
+                        onOpenChatSettings = {
+                            viewModel.selectConfigCategory(APP_CHAT_SETTINGS_CATEGORY_KEY)
                         },
                         onOpenBatteryOptimizationSettings = {
                             HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
@@ -823,6 +927,7 @@ private fun SchemaConfigSubPane(
                 }
             }
         }
+        }
     }
     }
 
@@ -830,6 +935,17 @@ private fun SchemaConfigSubPane(
         ConfigIssuesSheet(
             issues = uiState.configIssues,
             onDismiss = { showIssuesSheet = false },
+        )
+    }
+
+    if (showAppModeSheet) {
+        AppModePickerSheet(
+            appMode = appMode,
+            onSelectMode = { mode ->
+                showAppModeSheet = false
+                onAppModeChange(mode)
+            },
+            onDismiss = { showAppModeSheet = false },
         )
     }
 
@@ -852,14 +968,20 @@ private fun SchemaConfigSubPane(
 
 @Composable
 private fun AppSettingsGroup(
+    showAppMode: Boolean,
+    appMode: AppExperienceMode,
     showAppearance: Boolean,
     showAndroid16: Boolean,
     showLinkPreviews: Boolean,
+    showChatSettings: Boolean,
     showCronNotifications: Boolean,
     showBatteryOptimization: Boolean,
     batteryOptimizationIgnored: Boolean,
+    userPreferences: UserPreferences,
+    onOpenAppModeSheet: () -> Unit,
     onOpenAppearanceSheet: () -> Unit,
     onOpenAndroid16System: () -> Unit,
+    onOpenChatSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     linkPreviewsEnabled: Boolean,
     onLinkPreviewsChange: (Boolean) -> Unit,
@@ -875,6 +997,25 @@ private fun AppSettingsGroup(
             modifier = Modifier.padding(start = 4.dp),
         )
         HyloSegmentedCardGroup {
+            if (showAppMode) {
+                HyloSegmentedCardItem {
+                    AppSettingsNavigationRow(
+                        categoryKey = "agent",
+                        icon = Icons.Rounded.SmartToy,
+                        title = "App Mode",
+                        subtitle = if (appMode == AppExperienceMode.BOT_FIRST) {
+                            "Bot Mode — All bots with recent sessions"
+                        } else {
+                            "Classic Mode — Active agent chat list"
+                        },
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onOpenAppModeSheet()
+                        },
+                        modifier = Modifier.testTag(HostControlTestTags.APP_MODE_ROW),
+                    )
+                }
+            }
             if (showAppearance) {
                 HyloSegmentedCardItem {
                     AppSettingsNavigationRow(
@@ -927,6 +1068,31 @@ private fun AppSettingsGroup(
                         checked = linkPreviewsEnabled,
                         onCheckedChange = onLinkPreviewsChange,
                         testTag = HostControlTestTags.APP_LINK_PREVIEWS_SWITCH,
+                    )
+                }
+            }
+            if (showChatSettings) {
+                HyloSegmentedCardItem {
+                    val chatStyleSummary = if (userPreferences.chatStyle == ChatStyle.BUBBLES) {
+                        "Bubbles"
+                    } else {
+                        "Standard"
+                    }
+                    val repliesSummary = if (userPreferences.streamReplies) {
+                        "Streaming"
+                    } else {
+                        "Full replies"
+                    }
+                    AppSettingsNavigationRow(
+                        categoryKey = "general",
+                        icon = Icons.Rounded.Forum,
+                        title = "Chat",
+                        subtitle = "$chatStyleSummary · $repliesSummary",
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onOpenChatSettings()
+                        },
+                        modifier = Modifier.testTag(HostControlTestTags.APP_CHAT_SETTINGS_ROW),
                     )
                 }
             }
@@ -1913,6 +2079,190 @@ private fun EditSchemaSettingSheet(
     }
 }
 
+@Composable
+private fun AppModePickerSheet(
+    appMode: AppExperienceMode,
+    onSelectMode: (AppExperienceMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val haptics = rememberHyloHaptics()
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .testTag(HostControlTestTags.APP_MODE_SHEET),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "App Mode",
+                style = MaterialTheme.typography.titleLargeEmphasized,
+            )
+            Text(
+                text = "Choose how the Chats tab organizes your agents and conversations.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AppModePreviewCard(
+                    title = "Classic Mode",
+                    subtitle = "Active agent chat list & quick teammates strip",
+                    selected = appMode == AppExperienceMode.CLASSIC,
+                    isBotPreview = false,
+                    onClick = {
+                        haptics(HyloHapticEvent.TOGGLE_ON)
+                        onSelectMode(AppExperienceMode.CLASSIC)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(HostControlTestTags.APP_MODE_CLASSIC_CARD),
+                )
+                AppModePreviewCard(
+                    title = "Bot Mode",
+                    subtitle = "All bots upfront with recent sessions & pin/hide",
+                    selected = appMode == AppExperienceMode.BOT_FIRST,
+                    isBotPreview = true,
+                    onClick = {
+                        haptics(HyloHapticEvent.TOGGLE_ON)
+                        onSelectMode(AppExperienceMode.BOT_FIRST)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(HostControlTestTags.APP_MODE_BOT_CARD),
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun AppModePreviewCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    isBotPreview: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val borderColor = if (selected) colorScheme.primary else colorScheme.outlineVariant
+    val containerColor = if (selected) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isBotPreview) {
+                        repeat(2) { idx ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (idx == 0) colorScheme.primary else colorScheme.tertiary),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (idx == 0) 48.dp else 40.dp)
+                                        .height(6.dp)
+                                        .clip(HyloShapeTokens.Full)
+                                        .background(colorScheme.onSurface.copy(alpha = 0.7f)),
+                                )
+                            }
+                            if (idx == 0) {
+                                repeat(2) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 16.dp)
+                                            .fillMaxWidth(0.75f)
+                                            .height(5.dp)
+                                            .clip(HyloShapeTokens.Full)
+                                            .background(colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            repeat(3) { chipIdx ->
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(10.dp)
+                                        .clip(HyloShapeTokens.Full)
+                                        .background(
+                                            if (chipIdx == 0) colorScheme.primaryContainer else colorScheme.surfaceContainerHighest,
+                                        ),
+                                )
+                            }
+                        }
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(if (it == 1) 0.7f else 0.9f)
+                                    .height(7.dp)
+                                    .clip(HyloShapeTokens.Full)
+                                    .background(colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+                RadioButton(
+                    selected = selected,
+                    onClick = null,
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 private fun humanizeConfigToken(raw: String): String {
     if (raw.isBlank()) return ""
     return raw.split('_', '-')
@@ -1921,6 +2271,8 @@ private fun humanizeConfigToken(raw: String): String {
             val lower = word.lowercase()
             when {
                 lower == "openrouter" -> "OpenRouter"
+                lower == "moa" -> "MoA"
+                lower == "webapp" -> "Web App"
                 lower in KNOWN_ACRONYMS -> lower.uppercase()
                 else -> lower.replaceFirstChar { it.uppercase() }
             }
@@ -1934,6 +2286,8 @@ private fun humanizeConfigCategory(category: String): String = when (category.lo
     "tool_output" -> "Tool Output"
     "model_catalog" -> "Model Catalog"
     "openrouter" -> "OpenRouter"
+    "moa" -> "MoA"
+    "webapp" -> "Web App"
     else -> humanizeConfigToken(category).ifBlank { "General" }
 }
 
@@ -1980,12 +2334,39 @@ private fun configCategoryIcon(category: String): ImageVector = when (category.l
     "tts" -> Icons.Rounded.GraphicEq
     "stt" -> Icons.Rounded.Hearing
     "logging" -> Icons.Rounded.Code
-    "discord" -> Icons.Rounded.Forum
-    "auxiliary" -> Icons.Rounded.Build
+    "discord", "matrix", "mattermost" -> Icons.Rounded.Forum
+    "auxiliary", "tools" -> Icons.Rounded.Build
     "curator" -> Icons.Rounded.AutoAwesome
     "tool_loop_guardrails" -> Icons.Rounded.Shield
     "sessions" -> Icons.Rounded.History
     "updates" -> Icons.Rounded.SystemUpdate
+    "model_catalog" -> Icons.Rounded.Widgets
+    "openrouter" -> Icons.Rounded.Hub
+    "bedrock" -> Icons.Rounded.Cloud
+    "vertex" -> Icons.Rounded.CloudQueue
+    "moa" -> Icons.Rounded.Groups
+    "kanban" -> Icons.Rounded.ViewKanban
+    "tool_output" -> Icons.Rounded.Output
+    "web" -> Icons.Rounded.Public
+    "x_search" -> Icons.Rounded.Search
+    "vision" -> Icons.Rounded.Visibility
+    "worktrees" -> Icons.Rounded.AccountTree
+    "lsp" -> Icons.Rounded.Code
+    "loops" -> Icons.Rounded.Loop
+    "desktop", "bot_desktop" -> Icons.Rounded.DesktopWindows
+    "webapp" -> Icons.Rounded.Web
+    "attachments" -> Icons.Rounded.AttachFile
+    "wake_word" -> Icons.Rounded.RecordVoiceOver
+    "slack" -> Icons.Rounded.Tag
+    "secrets" -> Icons.Rounded.Key
+    "vault" -> Icons.Rounded.Lock
+    "proxy" -> Icons.Rounded.Dns
+    "gateway" -> Icons.Rounded.Router
+    "monitoring" -> Icons.Rounded.MonitorHeart
+    "database" -> Icons.Rounded.Storage
+    "local_runtime" -> Icons.Rounded.Computer
+    "hosted_rooms" -> Icons.Rounded.MeetingRoom
+    "streaming" -> Icons.Rounded.Stream
     else -> Icons.Rounded.Tune
 }
 
@@ -2161,8 +2542,31 @@ private fun EnvSecretsSubPane(
             OutlinedTextField(
                 value = uiState.envSearchQuery,
                 onValueChange = viewModel::setEnvSearchQuery,
-                label = { Text("Search .env keys") },
+                placeholder = { Text("Search .env keys…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (uiState.envSearchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { viewModel.setEnvSearchQuery("") },
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
+                shape = HyloShapeTokens.Full,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

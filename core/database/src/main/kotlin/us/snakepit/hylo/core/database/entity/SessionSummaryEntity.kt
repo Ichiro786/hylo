@@ -43,6 +43,8 @@ data class SessionSummaryEntity(
     val isArchived: Boolean = false,
     val lastActiveAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long,
+    val workspace: String? = null,
+    val lastReadAtEpochMs: Long = 0L,
 ) {
     companion object {
         fun fromCanonicalListRow(
@@ -72,6 +74,8 @@ data class SessionSummaryEntity(
                 isArchived = isArchived,
                 lastActiveAtEpochMs = lastActiveMs,
                 updatedAtEpochMs = updatedAtEpochMs,
+                workspace = row.workspace?.takeIf { it.isNotBlank() },
+                lastReadAtEpochMs = lastActiveMs,
             )
         }
     }

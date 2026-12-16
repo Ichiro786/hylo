@@ -2,8 +2,6 @@
 
 package us.snakepit.hylo.ui.shell
 
-import android.content.Intent
-import androidx.core.net.toUri
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -103,7 +101,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
+import us.snakepit.hylo.core.database.prefs.ChatDisplayOverrides
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
@@ -133,7 +134,10 @@ import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubScreen
 import us.snakepit.hylo.ui.chat.ChatsHubUiState
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
+import us.snakepit.hylo.ui.chat.LocalHyloUrlOpener
 import us.snakepit.hylo.ui.chat.TwoPaneEmptyChatStage
+import us.snakepit.hylo.ui.chat.openSafeHyloUrl
+import us.snakepit.hylo.ui.host.ChatSettingsAction
 import us.snakepit.hylo.ui.host.HostControlScreen
 import us.snakepit.hylo.ui.host.HostControlUiState
 import us.snakepit.hylo.ui.host.HostControlViewModel
@@ -173,6 +177,10 @@ fun StudioDeckShell(
     modifier: Modifier = Modifier,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
     onCronNotificationsChange: (Boolean) -> Unit = {},
+    onAppModeChange: (AppExperienceMode) -> Unit = {},
+    onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
+    onClearChatDisplayOverrides: (String) -> Unit = {},
     chatsHubViewModel: ChatsHubViewModel? = null,
     chatThreadViewModel: ChatThreadViewModel? = null,
     agentsStudioViewModel: AgentsStudioViewModel? = null,
@@ -198,6 +206,7 @@ fun StudioDeckShell(
             uiState.activeProfileName,
             uiState.activeAgentDisplayName,
             uiState.activeAgentShapeId,
+            uiState.preferences.appMode,
             uiState.profiles,
         ) {
             ChatsHubUiState(
@@ -206,6 +215,7 @@ fun StudioDeckShell(
                 activeProfileName = uiState.activeProfileName,
                 activeAgentDisplayName = uiState.activeAgentDisplayName,
                 activeAgentShapeId = uiState.activeAgentShapeId,
+                appMode = uiState.preferences.appMode,
                 profiles = uiState.profiles,
             )
         }
@@ -246,12 +256,11 @@ fun StudioDeckShell(
             if (onLaunchExternalUrl != null) {
                 onLaunchExternalUrl(safeUrl)
             } else {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                }
+                openSafeHyloUrl(
+                    context = context,
+                    rawUrl = safeUrl,
+                    openInApp = uiState.preferences.openLinksInApp,
+                )
             }
         }
     }
@@ -267,6 +276,10 @@ fun StudioDeckShell(
             )
             onSelectDestination(TopLevelDestination.CHATS)
         }
+    val onOpenBotRoutines: (String) -> Unit = { profileName ->
+        routinesViewModel?.openRoutinesForProfile(profileName)
+        onSelectDestination(TopLevelDestination.ROUTINES)
+    }
 
     val haptics = rememberHyloHaptics()
     val calmerMotion = LocalHyloCalmerMotion.current
@@ -304,7 +317,10 @@ fun StudioDeckShell(
         BackHandler(onBack = { agentsStudioViewModel.closeRoom() })
     }
 
-    CompositionLocalProvider(LocalHyloSpotlightMenuState provides spotlightMenuState) {
+    CompositionLocalProvider(
+        LocalHyloSpotlightMenuState provides spotlightMenuState,
+        LocalHyloUrlOpener provides effectiveLaunchUrl,
+    ) {
     if (useWideRail) {
         val railState = rememberWideNavigationRailState()
         val coroutineScope = rememberCoroutineScope()
@@ -435,6 +451,12 @@ fun StudioDeckShell(
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    onSelectAgentProfile = onSelectAgentProfile,
+                    onAppModeChange = onAppModeChange,
+                    onChatSettingsAction = onChatSettingsAction,
+                    onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
+                    onClearChatDisplayOverrides = onClearChatDisplayOverrides,
+                    onOpenBotRoutines = onOpenBotRoutines,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -462,13 +484,31 @@ fun StudioDeckShell(
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
+            val compactPrefs = uiState.preferences
+            val compactSessionKey = chatThreadState.sessionSettingsKey
+            val compactDisplaySettings = compactPrefs.resolveChatDisplay(compactSessionKey)
+            val compactDisplayOverrides = compactSessionKey?.let {
+                compactPrefs.chatDisplayOverrides[it]
+            } ?: ChatDisplayOverrides()
             ChatThreadScreen(
                 uiState = chatThreadState,
                 genUiRepository = compactThreadVm.genUiBoardRepository,
                 genUiLivingRegistry = compactThreadVm.genUiLivingBoardRegistry,
                 isExpandedWidth = false,
                 showBackButton = true,
-                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                linkPreviewsEnabled = compactPrefs.linkPreviewsEnabled,
+                chatStyle = compactPrefs.chatStyle,
+                dismissKeyboardOnSend = compactPrefs.dismissKeyboardOnSend,
+                showWorkspaceLocationInHeader = compactPrefs.showWorkspaceLocationInHeader,
+                streamReplies = compactPrefs.streamReplies,
+                displaySettings = compactDisplaySettings,
+                currentDisplayOverrides = compactDisplayOverrides,
+                onUpdateDisplayOverrides = { overrides ->
+                    compactSessionKey?.let { onUpdateChatDisplayOverrides(it, overrides) }
+                },
+                onResetDisplayOverrides = {
+                    compactSessionKey?.let { onClearChatDisplayOverrides(it) }
+                },
                 onNavigateBack = compactThreadVm::closeActiveSession,
                 onDraftChanged = compactThreadVm::onDraftChanged,
                 onSendPrompt = compactThreadVm::sendPrompt,
@@ -615,6 +655,12 @@ fun StudioDeckShell(
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    onSelectAgentProfile = onSelectAgentProfile,
+                    onAppModeChange = onAppModeChange,
+                    onChatSettingsAction = onChatSettingsAction,
+                    onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
+                    onClearChatDisplayOverrides = onClearChatDisplayOverrides,
+                    onOpenBotRoutines = onOpenBotRoutines,
                     modifier = Modifier
                         .fillMaxSize()
                         .hyloBackdropSource(
@@ -752,6 +798,12 @@ private fun StudioMainWorkspace(
     hideCompactChromeForRoom: Boolean = false,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
     onCronNotificationsChange: (Boolean) -> Unit = {},
+    onSelectAgentProfile: (String) -> Unit = {},
+    onAppModeChange: (AppExperienceMode) -> Unit = {},
+    onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
+    onClearChatDisplayOverrides: (String) -> Unit = {},
+    onOpenBotRoutines: (String) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -759,11 +811,19 @@ private fun StudioMainWorkspace(
             .windowInsetsPadding(WindowInsets.statusBars),
     ) {
         if (!hideCompactChromeForRoom) {
+            val topBarSubtitle = if (
+                uiState.currentDestination == TopLevelDestination.CHATS &&
+                uiState.preferences.appMode == AppExperienceMode.BOT_FIRST
+            ) {
+                "Bot Mode"
+            } else {
+                uiState.activeAgentDisplayName
+            }
             DetachedStudioTopBar(
                 machineName = uiState.primaryMachine?.displayName ?: "No host",
                 connectionStatus = uiState.connectionStatus,
                 hubTitle = uiState.currentDestination.label,
-                activeAgentDisplayName = uiState.activeAgentDisplayName,
+                activeAgentDisplayName = topBarSubtitle,
                 activeAgentShapeId = uiState.activeAgentShapeId,
                 centerTitleSymmetrically = centerHubTitleSymmetrically,
                 onMachinePillClick = onOpenMachineSheet,
@@ -798,12 +858,17 @@ private fun StudioMainWorkspace(
             StudioChatsHubWorkspace(
                 useWideRail = useWideRail,
                 isExpandedWindow = isExpandedWindow,
-                linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                preferences = uiState.preferences,
                 chatsHubState = chatsHubState,
                 chatThreadState = chatThreadState,
                 chatsHubViewModel = chatsHubViewModel,
                 chatThreadViewModel = chatThreadViewModel,
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
+                onSelectAgentProfile = onSelectAgentProfile,
+                onSelectAppMode = onAppModeChange,
+                onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
+                onClearChatDisplayOverrides = onClearChatDisplayOverrides,
+                onViewBotRoutines = onOpenBotRoutines,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -821,6 +886,9 @@ private fun StudioMainWorkspace(
                     onOpenBotChat = onOpenBotChat,
                     onLaunchExternalUrl = onLaunchExternalUrl,
                     linkPreviewsEnabled = uiState.preferences.linkPreviewsEnabled,
+                    chatStyle = uiState.preferences.chatStyle,
+                    dismissKeyboardOnSend = uiState.preferences.dismissKeyboardOnSend,
+                    showRoomActivityEmoji = uiState.preferences.showRoomActivityEmoji,
                     modifier = Modifier
                         .widthIn(max = 800.dp)
                         .fillMaxSize(),
@@ -867,6 +935,10 @@ private fun StudioMainWorkspace(
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     cronNotificationsEnabled = uiState.preferences.cronNotificationsEnabled,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    appMode = uiState.preferences.appMode,
+                    onAppModeChange = onAppModeChange,
+                    userPreferences = uiState.preferences,
+                    onChatSettingsAction = onChatSettingsAction,
                     modifier = Modifier
                         .widthIn(max = 800.dp)
                         .fillMaxSize(),
@@ -897,9 +969,22 @@ private fun StudioChatsHubWorkspace(
     chatThreadViewModel: ChatThreadViewModel?,
     onOpenAgentSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
-    linkPreviewsEnabled: Boolean = true,
+    preferences: us.snakepit.hylo.core.database.prefs.UserPreferences = us.snakepit.hylo.core.database.prefs.UserPreferences(),
+    onSelectAgentProfile: (String) -> Unit = {},
+    onSelectAppMode: (AppExperienceMode) -> Unit = {},
+    onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
+    onClearChatDisplayOverrides: (String) -> Unit = {},
+    onViewBotRoutines: (String) -> Unit = {},
 ) {
     val onOpenSession: (us.snakepit.hylo.core.database.entity.SessionSummaryEntity) -> Unit = { session ->
+        chatsHubViewModel?.markSessionRead(session)
+        if (
+            chatsHubState.appMode == AppExperienceMode.BOT_FIRST &&
+            session.profileName.isNotBlank() &&
+            session.profileName != chatsHubState.activeProfileName
+        ) {
+            onSelectAgentProfile(session.profileName)
+        }
         chatThreadViewModel?.openExistingSession(
             machineId = session.machineId,
             profileName = session.profileName,
@@ -908,8 +993,33 @@ private fun StudioChatsHubWorkspace(
             fallbackModel = session.model,
         )
     }
+    val onOpenTeammate: (AgentProfileEntity) -> Unit = { profile ->
+        chatsHubViewModel?.openTeammateThread(profile) { target ->
+            if (
+                chatsHubState.appMode == AppExperienceMode.BOT_FIRST &&
+                target.profileName.isNotBlank() &&
+                target.profileName != chatsHubState.activeProfileName
+            ) {
+                onSelectAgentProfile(target.profileName)
+            }
+            chatThreadViewModel?.openExistingSession(
+                machineId = target.machineId,
+                profileName = target.profileName,
+                sessionId = target.sessionId,
+                fallbackTitle = target.title,
+                fallbackModel = target.model,
+            )
+        }
+    }
     val onCreateNewChat: (String?) -> Unit = { profileOverride ->
         chatsHubViewModel?.createNewChat(profileOverride = profileOverride) { machineId, profileName, snapshot ->
+            if (
+                chatsHubState.appMode == AppExperienceMode.BOT_FIRST &&
+                profileName.isNotBlank() &&
+                profileName != chatsHubState.activeProfileName
+            ) {
+                onSelectAgentProfile(profileName)
+            }
             chatThreadViewModel?.openCreatedSession(
                 machineId = machineId,
                 profileName = profileName,
@@ -1011,17 +1121,15 @@ private fun StudioChatsHubWorkspace(
                             )
                         },
                         onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
-                        onOpenTeammate = { profile ->
-                            chatsHubViewModel?.openTeammateThread(profile) { target ->
-                                chatThreadViewModel?.openExistingSession(
-                                    machineId = target.machineId,
-                                    profileName = target.profileName,
-                                    sessionId = target.sessionId,
-                                    fallbackTitle = target.title,
-                                    fallbackModel = target.model,
-                                )
-                            }
-                        },
+                        onOpenTeammate = onOpenTeammate,
+                        onToggleBotPinned = { chatsHubViewModel?.toggleBotPinned(it) },
+                        onToggleBotHidden = { chatsHubViewModel?.toggleBotHidden(it) },
+                        onToggleBotCollapsed = { chatsHubViewModel?.toggleBotCollapsed(it) },
+                        onToggleShowHiddenBots = { chatsHubViewModel?.toggleShowHiddenBots() },
+                        onToggleShowAttentionOnly = { chatsHubViewModel?.toggleShowAttentionOnly() },
+                        onFocusBotSessions = { chatsHubViewModel?.focusBotSessions(it) },
+                        onViewBotRoutines = onViewBotRoutines,
+                        onSelectAppMode = onSelectAppMode,
                         modifier = Modifier
                             .width(rosterPaneWidth)
                             .fillMaxHeight(),
@@ -1039,13 +1147,30 @@ private fun StudioChatsHubWorkspace(
                             .fillMaxHeight(),
                     ) {
                         if (chatThreadState.hasActiveSession && chatThreadViewModel != null) {
+                            val wideSessionKey = chatThreadState.sessionSettingsKey
+                            val wideDisplaySettings = preferences.resolveChatDisplay(wideSessionKey)
+                            val wideDisplayOverrides = wideSessionKey?.let {
+                                preferences.chatDisplayOverrides[it]
+                            } ?: ChatDisplayOverrides()
                             ChatThreadScreen(
                                 uiState = chatThreadState,
                                 genUiRepository = chatThreadViewModel.genUiBoardRepository,
                                 genUiLivingRegistry = chatThreadViewModel.genUiLivingBoardRegistry,
                                 isExpandedWidth = true,
                                 showBackButton = false,
-                                linkPreviewsEnabled = linkPreviewsEnabled,
+                                linkPreviewsEnabled = preferences.linkPreviewsEnabled,
+                                chatStyle = preferences.chatStyle,
+                                dismissKeyboardOnSend = preferences.dismissKeyboardOnSend,
+                                showWorkspaceLocationInHeader = preferences.showWorkspaceLocationInHeader,
+                                streamReplies = preferences.streamReplies,
+                                displaySettings = wideDisplaySettings,
+                                currentDisplayOverrides = wideDisplayOverrides,
+                                onUpdateDisplayOverrides = { overrides ->
+                                    wideSessionKey?.let { onUpdateChatDisplayOverrides(it, overrides) }
+                                },
+                                onResetDisplayOverrides = {
+                                    wideSessionKey?.let { onClearChatDisplayOverrides(it) }
+                                },
                                 onNavigateBack = chatThreadViewModel::closeActiveSession,
                                 onDraftChanged = chatThreadViewModel::onDraftChanged,
                                 onSendPrompt = chatThreadViewModel::sendPrompt,
@@ -1175,17 +1300,15 @@ private fun StudioChatsHubWorkspace(
                 )
             },
             onPruneEmptySessions = { chatsHubViewModel?.pruneEmptySessions() },
-            onOpenTeammate = { profile ->
-                chatsHubViewModel?.openTeammateThread(profile) { target ->
-                    chatThreadViewModel?.openExistingSession(
-                        machineId = target.machineId,
-                        profileName = target.profileName,
-                        sessionId = target.sessionId,
-                        fallbackTitle = target.title,
-                        fallbackModel = target.model,
-                    )
-                }
-            },
+            onOpenTeammate = onOpenTeammate,
+            onToggleBotPinned = { chatsHubViewModel?.toggleBotPinned(it) },
+            onToggleBotHidden = { chatsHubViewModel?.toggleBotHidden(it) },
+            onToggleBotCollapsed = { chatsHubViewModel?.toggleBotCollapsed(it) },
+            onToggleShowHiddenBots = { chatsHubViewModel?.toggleShowHiddenBots() },
+            onToggleShowAttentionOnly = { chatsHubViewModel?.toggleShowAttentionOnly() },
+            onFocusBotSessions = { chatsHubViewModel?.focusBotSessions(it) },
+            onViewBotRoutines = onViewBotRoutines,
+            onSelectAppMode = onSelectAppMode,
             modifier = modifier.fillMaxSize(),
         )
     }
@@ -1220,18 +1343,42 @@ private fun DetachedStudioTopBar(
                 .testTag(StudioDeckTestTags.MACHINE_CONNECTION_PILL),
         )
 
-        Text(
-            text = hubTitle,
+        Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 56.dp)
-                .testTag(StudioDeckTestTags.HUB_TITLE),
-            style = MaterialTheme.typography.titleLargeEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-        )
+                .padding(horizontal = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = hubTitle,
+                modifier = Modifier.testTag(StudioDeckTestTags.HUB_TITLE),
+                style = MaterialTheme.typography.titleLargeEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_ACTIVE_AGENT_SUBTITLE),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Text(
+                    text = activeAgentDisplayName,
+                    style = MaterialTheme.typography.labelMediumEmphasized,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
 
         AgentPolygonAvatar(
             shapeId = activeAgentShapeId,

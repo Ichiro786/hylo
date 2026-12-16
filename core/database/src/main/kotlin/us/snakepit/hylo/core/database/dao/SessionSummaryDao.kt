@@ -127,6 +127,18 @@ interface SessionSummaryDao {
 
     @Query(
         "UPDATE session_summaries " +
+            "SET lastReadAtEpochMs = CASE WHEN lastReadAtEpochMs < :readAtEpochMs THEN :readAtEpochMs ELSE lastReadAtEpochMs END " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId",
+    )
+    suspend fun markRead(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        readAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE session_summaries " +
             "SET isArchived = :isArchived, updatedAtEpochMs = :updatedAtEpochMs " +
             "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId",
     )

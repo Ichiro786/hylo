@@ -19,6 +19,7 @@ object StudioDeckTestTags {
     const val RAIL_APPEARANCE_BUTTON = "rail_appearance_button"
     const val MACHINE_CONNECTION_PILL = "machine_connection_pill"
     const val HUB_TITLE = "studio_hub_title"
+    const val TOP_BAR_ACTIVE_AGENT_SUBTITLE = "top_bar_active_agent_subtitle"
     const val TOP_BAR_AVATAR = "top_bar_agent_avatar"
     const val CONNECTION_BANNER = "connection_status_banner"
     const val BANNER_RECONNECT_BUTTON = "banner_reconnect_button"
@@ -71,8 +72,8 @@ data class StudioDeckUiState(
             ?: profiles.firstOrNull()
 
     val activeAgentDisplayName: String
-        get() = activeProfile?.displayName?.takeIf { it.isNotBlank() }
-            ?: activeProfileName.replaceFirstChar { ch -> ch.uppercase() }
+        get() = activeProfile?.displayLabel()
+            ?: AgentProfileEntity.formatDefaultProfileDisplayName(activeProfileName)
 
     val activeAgentModelLabel: String
         get() {

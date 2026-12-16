@@ -3,8 +3,10 @@
 package us.snakepit.hylo.ui.host
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,12 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
@@ -53,13 +58,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +82,8 @@ import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.BrowserSessionDescriptor
+import us.snakepit.hylo.core.protocol.LearningGraphNode
+import us.snakepit.hylo.core.protocol.LearningMemoryEntry
 import us.snakepit.hylo.core.protocol.LearningNodeReadResponse
 import us.snakepit.hylo.ui.chat.LiveBrowserSheet
 
@@ -82,29 +93,52 @@ internal fun RuntimeAndMemoryPane(
     viewModel: HostControlViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val subModeScrollState = rememberScrollState()
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RuntimeSubMode.entries.forEach { mode ->
-                val icon = when (mode) {
-                    RuntimeSubMode.SUBAGENTS -> Icons.Rounded.Memory
-                    RuntimeSubMode.PROCESSES -> Icons.Rounded.Terminal
-                    RuntimeSubMode.MEMORY -> Icons.Rounded.Psychology
-                    RuntimeSubMode.BROWSERS -> Icons.Rounded.Language
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(subModeScrollState)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RuntimeSubMode.entries.forEach { mode ->
+                    val icon = when (mode) {
+                        RuntimeSubMode.SUBAGENTS -> Icons.Rounded.Memory
+                        RuntimeSubMode.PROCESSES -> Icons.Rounded.Terminal
+                        RuntimeSubMode.MEMORY -> Icons.Rounded.Psychology
+                        RuntimeSubMode.BROWSERS -> Icons.Rounded.Language
+                    }
+                    HostSubModePill(
+                        label = mode.label,
+                        selected = uiState.runtimeSubMode == mode,
+                        icon = icon,
+                        onClick = { viewModel.selectRuntimeSubMode(mode) },
+                        modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
+                    )
                 }
-                HostSubModePill(
-                    label = mode.label,
-                    selected = uiState.runtimeSubMode == mode,
-                    icon = icon,
-                    onClick = { viewModel.selectRuntimeSubMode(mode) },
-                    modifier = Modifier.testTag("${HostControlTestTags.SUBMODE_PREFIX}${mode.name}"),
-                )
+            }
+            if (subModeScrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier.matchParentSize(),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .fillMaxHeight()
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.surface,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
             }
         }
 
@@ -137,44 +171,85 @@ private fun SubagentsSubPane(
     ) {
         item(key = "delegation_controls") {
             val status = uiState.delegationStatus
+            val paused = status?.paused == true
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Subagent Command Center", style = MaterialTheme.typography.titleSmallEmphasized)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = if (status != null) {
-                                "Active: ${status.active.size} · Depth cap: ${status.maxSpawnDepth} · Concurrent: ${status.maxConcurrentChildren}"
+                            text = "Subagent Command Center",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (paused) {
+                                MaterialTheme.colorScheme.errorContainer
                             } else {
-                                "Inspect, tail, steer, or interrupt delegated subagents"
+                                MaterialTheme.colorScheme.secondaryContainer
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            contentColor = if (paused) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                        ) {
+                            val badgeText = when {
+                                paused -> "Paused"
+                                (status?.active?.size ?: 0) > 0 -> "Active"
+                                else -> "Ready"
+                            }
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    if (status != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SubagentStatChip("Active: ${formatHostInt(status.active.size)}")
+                            SubagentStatChip("Depth cap: ${formatHostInt(status.maxSpawnDepth)}")
+                            SubagentStatChip("Max concurrent: ${formatHostInt(status.maxConcurrentChildren)}")
+                        }
+                    } else {
+                        Text(
+                            text = "Inspect, tail, steer, or interrupt delegated subagents",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+
                     OutlinedButton(
                         onClick = viewModel::toggleDelegationPaused,
                         enabled = !uiState.isBusy,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
                     ) {
-                        val paused = status?.paused == true
                         Icon(
-                            if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (paused) "Resume" else "Pause Spawns")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (paused) "Resume Spawns" else "Pause Spawns")
                     }
                 }
             }
@@ -596,6 +671,27 @@ private fun BackgroundProcessesSubPane(
     }
 }
 
+private enum class MemoryListFilter(val label: String) {
+    ALL("All"),
+    MEMORY("Memory"),
+    SKILLS("Skills"),
+}
+
+@Composable
+private fun SubagentStatChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
 @Composable
 private fun MemoryLearningGraphSubPane(
     uiState: HostControlUiState,
@@ -605,18 +701,60 @@ private fun MemoryLearningGraphSubPane(
     val memStatus = uiState.memoryStatus
     val curator = uiState.curatorStatus
     val query = uiState.learningSearchQuery.trim()
-    val filteredNodes = remember(graph, query) {
-        val nodes = graph?.nodes.orEmpty()
+    var selectedFilter by rememberSaveable { mutableStateOf(MemoryListFilter.ALL) }
+    var openedMemoryEntry by remember { mutableStateOf<LearningMemoryEntry?>(null) }
+
+    val (memoryGraphNodes, skillGraphNodes, standaloneMemoryEntries) = remember(graph) {
+        val allNodes = graph?.nodes.orEmpty()
+        val memNodes = allNodes.filter { it.kind.equals("memory", ignoreCase = true) }
+        val skillNodes = allNodes.filterNot { it.kind.equals("memory", ignoreCase = true) }
+        val memoryLabels = memNodes.mapTo(HashSet()) { it.label.trim().lowercase() }
+        val standaloneEntries = graph?.memory.orEmpty().filterNot { entry ->
+            entry.title.isNotBlank() && entry.title.trim().lowercase() in memoryLabels
+        }
+        Triple(memNodes, skillNodes, standaloneEntries)
+    }
+
+    val totalMemoryCount = memoryGraphNodes.size + standaloneMemoryEntries.size
+    val totalSkillCount = skillGraphNodes.size
+
+    val filteredMemoryNodes = remember(memoryGraphNodes, query) {
         if (query.isBlank()) {
-            nodes
+            memoryGraphNodes
         } else {
-            nodes.filter {
+            memoryGraphNodes.filter {
                 it.label.contains(query, ignoreCase = true) ||
                     it.category.contains(query, ignoreCase = true) ||
                     it.kind.contains(query, ignoreCase = true)
             }
         }
     }
+    val filteredMemoryEntries = remember(standaloneMemoryEntries, query) {
+        if (query.isBlank()) {
+            standaloneMemoryEntries
+        } else {
+            standaloneMemoryEntries.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.body.contains(query, ignoreCase = true) ||
+                    it.source.contains(query, ignoreCase = true)
+            }
+        }
+    }
+    val filteredSkillNodes = remember(skillGraphNodes, query) {
+        if (query.isBlank()) {
+            skillGraphNodes
+        } else {
+            skillGraphNodes.filter {
+                it.label.contains(query, ignoreCase = true) ||
+                    it.category.contains(query, ignoreCase = true) ||
+                    it.kind.contains(query, ignoreCase = true)
+            }
+        }
+    }
+
+    val visibleMemoryNodes = if (selectedFilter == MemoryListFilter.SKILLS) emptyList() else filteredMemoryNodes
+    val visibleMemoryEntries = if (selectedFilter == MemoryListFilter.SKILLS) emptyList() else filteredMemoryEntries
+    val visibleSkillNodes = if (selectedFilter == MemoryListFilter.MEMORY) emptyList() else filteredSkillNodes
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -660,7 +798,7 @@ private fun MemoryLearningGraphSubPane(
 
                     if (graph != null) {
                         Text(
-                            text = "${graph.stats.nodes} nodes · ${graph.stats.memoryNodes} memory · ${graph.stats.learnedSkills} skills · ${graph.stats.relatedEdges} edges",
+                            text = "${formatHostInt(graph.stats.nodes)} nodes · ${formatHostInt(graph.stats.memoryNodes)} memory · ${formatHostInt(graph.stats.learnedSkills)} skills · ${formatHostInt(graph.stats.relatedEdges)} edges",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -668,7 +806,7 @@ private fun MemoryLearningGraphSubPane(
 
                     if (memStatus != null) {
                         Text(
-                            text = "MEMORY.md: ${memStatus.builtinFiles.memory} B · USER.md: ${memStatus.builtinFiles.user} B",
+                            text = "MEMORY.md: ${formatHostByteSize(memStatus.builtinFiles.memory.toLong())} · USER.md: ${formatHostByteSize(memStatus.builtinFiles.user.toLong())}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -751,68 +889,148 @@ private fun MemoryLearningGraphSubPane(
             }
         }
 
+        val curatorAction = uiState.activeOpsAction
+        if (curatorAction != null && curatorAction.name.contains("curator", ignoreCase = true)) {
+            item(key = "memory_curator_output") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${curatorAction.name} · ${if (curatorAction.running) "running" else "exit ${curatorAction.exitCode ?: 0}"}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                        HorizontalDivider()
+                        Text(
+                            text = curatorAction.lines.takeLast(30).joinToString("\n").ifBlank { "(Waiting for curator output…)" },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "learning_search") {
             OutlinedTextField(
                 value = uiState.learningSearchQuery,
                 onValueChange = viewModel::setLearningSearchQuery,
-                label = { Text("Filter learning nodes & memory") },
+                placeholder = { Text("Search memory & skills…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (uiState.learningSearchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { viewModel.setLearningSearchQuery("") },
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
+                shape = HyloShapeTokens.Full,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        itemsIndexed(
-            items = filteredNodes,
-            key = { _, node -> node.id },
-        ) { _, node ->
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                onClick = { viewModel.openLearningNode(node.id) },
+        item(key = "learning_filters") {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = node.label.ifBlank { node.id },
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${node.kind} · ${node.category.ifBlank { "general" }} · used ${node.useCount}x",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ) {
-                            Text(
-                                text = node.kind,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
+                MemoryListFilter.entries.forEach { filter ->
+                    val count = when (filter) {
+                        MemoryListFilter.ALL -> totalMemoryCount + totalSkillCount
+                        MemoryListFilter.MEMORY -> totalMemoryCount
+                        MemoryListFilter.SKILLS -> totalSkillCount
                     }
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    HostOptionPill(
+                        label = "${filter.label} (${formatHostInt(count)})",
+                        selected = selectedFilter == filter,
+                        onClick = { selectedFilter = filter },
+                        modifier = Modifier.testTag("${HostControlTestTags.MEMORY_FILTER_PREFIX}${filter.name}"),
                     )
                 }
             }
         }
+
+        if (visibleMemoryNodes.isEmpty() && visibleMemoryEntries.isEmpty() && visibleSkillNodes.isEmpty()) {
+            item(key = "learning_empty_results") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (query.isNotBlank()) "No memory or skills match \"$query\"." else "No items in this category yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(
+            items = visibleMemoryNodes,
+            key = { _, node -> "mem_node_${node.id}" },
+        ) { _, node ->
+            LearningGraphNodeRow(
+                node = node,
+                onClick = { viewModel.openLearningNode(node.id) },
+            )
+        }
+
+        itemsIndexed(
+            items = visibleMemoryEntries,
+            key = { idx, entry -> "mem_entry_${idx}_${entry.fingerprint.ifBlank { entry.title.hashCode().toString() }}" },
+        ) { idx, entry ->
+            LearningMemoryEntryRow(
+                entry = entry,
+                testTag = "${HostControlTestTags.MEMORY_ENTRY_PREFIX}${entry.fingerprint.ifBlank { idx.toString() }}",
+                onClick = { openedMemoryEntry = entry },
+            )
+        }
+
+        itemsIndexed(
+            items = visibleSkillNodes,
+            key = { _, node -> "skill_node_${node.id}" },
+        ) { _, node ->
+            LearningGraphNodeRow(
+                node = node,
+                onClick = { viewModel.openLearningNode(node.id) },
+            )
+        }
+    }
+
+    openedMemoryEntry?.let { entry ->
+        MemoryEntryDetailSheet(
+            entry = entry,
+            onDismiss = { openedMemoryEntry = null },
+        )
     }
 
     uiState.openedLearningNode?.let { node ->
@@ -823,6 +1041,215 @@ private fun MemoryLearningGraphSubPane(
             onSave = { content -> viewModel.saveLearningNode(node.id, content) },
             onDelete = { viewModel.deleteLearningNode(node.id) },
         )
+    }
+}
+
+@Composable
+private fun LearningGraphNodeRow(
+    node: LearningGraphNode,
+    onClick: () -> Unit,
+) {
+    val isMemory = node.kind.equals("memory", ignoreCase = true)
+    val badgeText = node.kind.ifBlank { "node" }.replaceFirstChar { it.uppercase() }
+    val cleanCategory = node.category.trim().takeIf { cat ->
+        cat.isNotBlank() &&
+            !cat.equals(node.kind, ignoreCase = true) &&
+            !(cat.equals("skills", ignoreCase = true) && node.kind.equals("skill", ignoreCase = true)) &&
+            !(cat.equals("general", ignoreCase = true) && node.useCount > 0)
+    }
+    val usageLabel = when {
+        node.useCount == 1 -> "1 use"
+        node.useCount > 1 -> "${formatHostInt(node.useCount)} uses"
+        cleanCategory == null -> "Unused"
+        else -> null
+    }
+    val subtitle = listOfNotNull(cleanCategory, usageLabel).joinToString(" · ")
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${HostControlTestTags.MEMORY_NODE_PREFIX}${node.id}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = node.label.ifBlank { node.id },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (isMemory) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    contentColor = if (isMemory) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LearningMemoryEntryRow(
+    entry: LearningMemoryEntry,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val heading = entry.title.ifBlank {
+        entry.body.lineSequence().firstOrNull().orEmpty().take(80).ifBlank { "Memory entry" }
+    }
+    val preview = if (entry.title.isNotBlank() && entry.body.isNotBlank()) {
+        entry.body.replace('\n', ' ').trim()
+    } else {
+        ""
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (preview.isNotBlank()) {
+                        Text(
+                            text = preview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = entry.source.ifBlank { "memory" },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Text(
+                        text = "Memory",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemoryEntryDetailSheet(
+    entry: LearningMemoryEntry,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    HyloBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = entry.title.ifBlank { "Memory Entry" },
+                style = MaterialTheme.typography.titleLargeEmphasized,
+            )
+            Text(
+                text = entry.source.ifBlank { "memory" },
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = entry.body.ifBlank { "(Empty memory entry)" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Close") }
+            }
+        }
     }
 }
 

@@ -75,6 +75,7 @@ object AgentsStudioTestTags {
     const val ROOM_CREATE_NAME_INPUT = "room_create_name_input"
     const val ROOM_CREATE_MEMBER_PREFIX = "room_create_member_"
     const val ROOM_CREATE_SUBMIT_BUTTON = "room_create_submit_button"
+    const val ROOM_ACTIVITY_EMOJI = "agents_room_activity_emoji"
 
     // Pillar 3: Model & Routing Studio + Quota Rings
     const val QUOTA_RINGS_CARD = "quota_rings_card"

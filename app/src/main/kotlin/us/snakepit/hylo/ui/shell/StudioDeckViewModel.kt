@@ -20,6 +20,8 @@ import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
+import us.snakepit.hylo.core.database.prefs.ChatDisplayOverrides
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
@@ -27,6 +29,7 @@ import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.system.intent.HyloSystemAction
+import us.snakepit.hylo.ui.host.ChatSettingsAction
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -285,6 +288,55 @@ class StudioDeckViewModel internal constructor(
     fun setCronNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setCronNotificationsEnabled(enabled)
+        }
+    }
+
+    fun setAppMode(mode: AppExperienceMode) {
+        viewModelScope.launch {
+            preferencesRepository.setAppMode(mode)
+        }
+    }
+
+    fun applyChatSettingsAction(action: ChatSettingsAction) {
+        viewModelScope.launch {
+            when (action) {
+                is ChatSettingsAction.SetChatStyle -> preferencesRepository.setChatStyle(action.style)
+                is ChatSettingsAction.SetDismissKeyboardOnSend ->
+                    preferencesRepository.setDismissKeyboardOnSend(action.enabled)
+                is ChatSettingsAction.SetShowWorkspaceLocationInHeader ->
+                    preferencesRepository.setShowWorkspaceLocationInHeader(action.enabled)
+                is ChatSettingsAction.SetStreamReplies ->
+                    preferencesRepository.setStreamReplies(action.enabled)
+                is ChatSettingsAction.SetDefaultShowToolCalls ->
+                    preferencesRepository.setDefaultShowToolCalls(action.enabled)
+                is ChatSettingsAction.SetDefaultShowThinking ->
+                    preferencesRepository.setDefaultShowThinking(action.enabled)
+                is ChatSettingsAction.SetDefaultFoldFinishedTurns ->
+                    preferencesRepository.setDefaultFoldFinishedTurns(action.enabled)
+                is ChatSettingsAction.SetDefaultLinkPreviews ->
+                    preferencesRepository.setLinkPreviewsEnabled(action.enabled)
+                is ChatSettingsAction.SetDefaultShowMemoryUpdates ->
+                    preferencesRepository.setDefaultShowMemoryUpdates(action.enabled)
+                is ChatSettingsAction.SetOpenLinksInApp ->
+                    preferencesRepository.setOpenLinksInApp(action.enabled)
+                is ChatSettingsAction.SetShowRoomActivityEmoji ->
+                    preferencesRepository.setShowRoomActivityEmoji(action.enabled)
+            }
+        }
+    }
+
+    fun updateChatDisplayOverrides(
+        sessionKey: String,
+        overrides: ChatDisplayOverrides,
+    ) {
+        viewModelScope.launch {
+            preferencesRepository.setChatDisplayOverrides(sessionKey, overrides)
+        }
+    }
+
+    fun clearChatDisplayOverrides(sessionKey: String) {
+        viewModelScope.launch {
+            preferencesRepository.clearChatDisplayOverrides(sessionKey)
         }
     }
 }

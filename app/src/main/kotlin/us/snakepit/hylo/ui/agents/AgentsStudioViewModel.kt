@@ -252,8 +252,8 @@ class AgentsStudioViewModel @Inject constructor(
             ?: MachineEntity.DEFAULT_PROFILE_NAME
         val activeEntity = profiles.firstOrNull { it.profileName == activeProfileName }
             ?: profiles.firstOrNull()
-        val displayName = activeEntity?.displayName?.takeIf { it.isNotBlank() }
-            ?: activeProfileName.replaceFirstChar { it.uppercase() }
+        val displayName = activeEntity?.displayLabel()
+            ?: AgentProfileEntity.formatDefaultProfileDisplayName(activeProfileName)
         val shapeId = AgentShapeId.fromIdOrDefault(
             activeEntity?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(activeProfileName),
         )

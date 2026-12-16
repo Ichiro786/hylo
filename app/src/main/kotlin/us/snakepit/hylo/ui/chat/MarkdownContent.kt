@@ -132,19 +132,16 @@ fun MarkdownContent(
     if (markdown.isBlank()) return
 
     val context = LocalContext.current
-    val resolvedUrlOpener = remember(onOpenUrl, context) {
+    val localOpener = LocalHyloUrlOpener.current
+    val resolvedUrlOpener = remember(onOpenUrl, localOpener, context) {
         { rawUrl: String ->
             val safeUrl = GenUiSafetyFilter.sanitizeHttpUrl(rawUrl)
             if (safeUrl != null) {
-                if (onOpenUrl != null) {
-                    onOpenUrl(safeUrl)
+                val delegate = onOpenUrl ?: localOpener
+                if (delegate != null) {
+                    delegate(safeUrl)
                 } else {
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    }
+                    openSafeHyloUrl(context = context, rawUrl = safeUrl, openInApp = true)
                 }
             }
         }

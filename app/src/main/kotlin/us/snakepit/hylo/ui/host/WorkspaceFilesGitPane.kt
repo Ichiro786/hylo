@@ -6,8 +6,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -39,11 +41,19 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,8 +77,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
@@ -75,6 +88,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.component.hyloMarquee
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.protocol.FsListEntry
 import us.snakepit.hylo.core.protocol.FsReadTextResponse
@@ -131,6 +145,18 @@ private fun FilesBrowserSubPane(
     var showCreateFolderSheet by remember { mutableStateOf(false) }
     var pendingDeleteEntry by remember { mutableStateOf<FsListEntry?>(null) }
     var pathDraft by remember(uiState.currentPath) { mutableStateOf(uiState.currentPath) }
+    var showHiddenFiles by rememberSaveable { mutableStateOf(false) }
+
+    val hiddenCount = remember(uiState.directoryEntries) {
+        uiState.directoryEntries.count { it.name.startsWith(".") }
+    }
+    val visibleEntries = remember(uiState.directoryEntries, showHiddenFiles) {
+        if (showHiddenFiles) {
+            uiState.directoryEntries
+        } else {
+            uiState.directoryEntries.filterNot { it.name.startsWith(".") }
+        }
+    }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -169,15 +195,33 @@ private fun FilesBrowserSubPane(
                         IconButton(
                             onClick = viewModel::navigateUpDirectory,
                             enabled = uiState.currentPath.isNotBlank() && uiState.currentPath != "/",
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            ),
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
+                        }
+                        if (uiState.defaultCwd.isNotBlank() && uiState.currentPath != uiState.defaultCwd) {
+                            IconButton(
+                                onClick = viewModel::navigateHomeDirectory,
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
+                                    )
+                                    .testTag(HostControlTestTags.WORKSPACE_HOME_BUTTON),
+                            ) {
+                                Icon(Icons.Rounded.Home, contentDescription = "Default workspace")
+                            }
                         }
                         OutlinedTextField(
                             value = pathDraft,
                             onValueChange = { pathDraft = it },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HyloMonoFontFamily),
-                            label = { Text("Host Path") },
+                            placeholder = { Text("/path/on/host") },
+                            shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { viewModel.browseDirectory(pathDraft) }),
                             modifier = Modifier.weight(1f),
@@ -189,6 +233,13 @@ private fun FilesBrowserSubPane(
                         ) {
                             Text("Go")
                         }
+                    }
+
+                    if (uiState.currentPath.isNotBlank()) {
+                        WorkspacePathBreadcrumbs(
+                            currentPath = uiState.currentPath,
+                            onNavigate = viewModel::browseDirectory,
+                        )
                     }
 
                     FlowRow(
@@ -244,67 +295,195 @@ private fun FilesBrowserSubPane(
             }
         }
 
-        itemsIndexed(
-            items = uiState.directoryEntries,
-            key = { _, entry -> entry.path.ifBlank { entry.name } },
-        ) { _, entry ->
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                onClick = {
-                    if (entry.isDirectory) {
-                        viewModel.browseDirectory(entry.path)
+        if (uiState.directoryEntries.isNotEmpty()) {
+            item(key = "fs_summary_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val hiddenNote = if (!showHiddenFiles && hiddenCount > 0) {
+                        " · ${formatHostInt(hiddenCount)} hidden"
                     } else {
-                        viewModel.openTextFile(entry.path)
+                        ""
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${HostControlTestTags.FILE_ROW_PREFIX}${entry.name}"),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                    Icon(
-                        imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
-                        contentDescription = null,
-                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Text(
-                        text = entry.name,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        text = "${formatHostInt(visibleEntries.size)} ${if (visibleEntries.size == 1) "item" else "items"}$hiddenNote",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    IconButton(
-                        onClick = { pendingDeleteEntry = entry },
-                        modifier = Modifier.defaultMinSize(
-                            minWidth = HyloMotion.MinimumTouchTarget,
-                            minHeight = HyloMotion.MinimumTouchTarget,
-                        ),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Delete,
-                            contentDescription = "Delete ${entry.name}",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
+                    if (hiddenCount > 0) {
+                        FilterChip(
+                            selected = showHiddenFiles,
+                            onClick = { showHiddenFiles = !showHiddenFiles },
+                            shape = HyloShapeTokens.Full,
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = showHiddenFiles,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            ),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (showHiddenFiles) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (showHiddenFiles) "Hide dotfiles" else "Show hidden",
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
+                                )
+                            },
+                            modifier = Modifier.testTag(HostControlTestTags.WORKSPACE_SHOW_HIDDEN_TOGGLE),
                         )
                     }
                 }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
+            }
+        }
+
+        if (visibleEntries.isEmpty() && hiddenCount > 0) {
+            item(key = "fs_all_hidden_empty") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "All ${formatHostInt(hiddenCount)} items in this folder are hidden",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        OutlinedButton(
+                            onClick = { showHiddenFiles = true },
+                            shape = HyloShapeTokens.Full,
+                        ) {
+                            Text("Show hidden files")
+                        }
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = visibleEntries,
+                key = { _, entry -> entry.path.ifBlank { entry.name } },
+            ) { _, entry ->
+                var menuExpanded by remember { mutableStateOf(false) }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    onClick = {
+                        if (entry.isDirectory) {
+                            viewModel.browseDirectory(entry.path)
+                        } else {
+                            viewModel.openTextFile(entry.path)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${HostControlTestTags.FILE_ROW_PREFIX}${entry.name}"),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
+                                contentDescription = null,
+                                tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
+                                    ),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.MoreVert,
+                                        contentDescription = "Actions for ${entry.name}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (entry.isDirectory) "Open folder" else "Open file")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (entry.isDirectory) {
+                                                    Icons.Rounded.Folder
+                                                } else {
+                                                    Icons.AutoMirrored.Rounded.InsertDriveFile
+                                                },
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            if (entry.isDirectory) {
+                                                viewModel.browseDirectory(entry.path)
+                                            } else {
+                                                viewModel.openTextFile(entry.path)
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            pendingDeleteEntry = entry
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                    }
+                }
             }
         }
     }
-}
 
     val entryToDelete = pendingDeleteEntry
     if (entryToDelete != null) {
@@ -381,6 +560,83 @@ private fun FilesBrowserSubPane(
 }
 
 @Composable
+private fun WorkspacePathBreadcrumbs(
+    currentPath: String,
+    onNavigate: (String) -> Unit,
+) {
+    val segments = remember(currentPath) {
+        val normalized = currentPath.trimEnd('/').ifBlank { "/" }
+        if (normalized == "/") {
+            listOf("/" to "/")
+        } else {
+            val parts = normalized.split('/').filter { it.isNotBlank() }
+            buildList {
+                if (currentPath.startsWith("/")) {
+                    add("/" to "/")
+                }
+                var running = ""
+                parts.forEach { part ->
+                    running = if (running.isEmpty() && !currentPath.startsWith("/")) {
+                        part
+                    } else {
+                        "$running/$part"
+                    }
+                    add(part to running)
+                }
+            }
+        }
+    }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(currentPath) {
+        scrollState.scrollTo(scrollState.maxValue)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        segments.forEachIndexed { idx, (label, targetPath) ->
+            val isLast = idx == segments.lastIndex
+            if (idx > 0) {
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                shape = HyloShapeTokens.Full,
+                color = if (isLast) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                modifier = Modifier
+                    .clip(HyloShapeTokens.Full)
+                    .clickable(enabled = !isLast, role = Role.Button) {
+                        onNavigate(targetPath)
+                    },
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    color = if (isLast) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FileEditorSheet(
     file: FsReadTextResponse,
     isBusy: Boolean,
@@ -406,7 +662,7 @@ private fun FileEditorSheet(
                 style = MaterialTheme.typography.titleLargeEmphasized,
             )
             Text(
-                text = "${file.path} · ${file.byteSize} B${if (file.truncated) " (truncated)" else ""}",
+                text = "${file.path} · ${formatHostByteSize(file.byteSize)}${if (file.truncated) " (truncated)" else ""}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

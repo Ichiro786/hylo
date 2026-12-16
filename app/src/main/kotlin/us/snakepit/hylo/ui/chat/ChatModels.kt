@@ -5,6 +5,7 @@ import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.network.ConnectionStatus
@@ -52,6 +53,18 @@ object ChatTestTags {
     const val CHATS_BATCH_CANCEL_BUTTON = "chats_batch_cancel_button"
     const val CHATS_PRUNE_EMPTY_CHIP = "chats_prune_empty_chip"
     const val CHATS_SEARCH_SNIPPET_PREFIX = "chats_search_snippet_"
+    const val BOT_MODE_LIST = "bot_mode_list"
+    const val BOT_MODE_FILTER_BUTTON = "bot_mode_filter_button"
+    const val BOT_MODE_FILTER_SHEET = "bot_mode_filter_sheet"
+    const val BOT_MODE_ROW_PREFIX = "bot_mode_row_"
+    const val BOT_MODE_COLLAPSE_PREFIX = "bot_mode_collapse_"
+    const val BOT_MODE_SESSION_PREFIX = "bot_mode_session_"
+    const val BOT_MODE_MORE_SESSIONS_PREFIX = "bot_mode_more_sessions_"
+    const val BOT_MODE_ACTION_SHEET = "bot_mode_action_sheet"
+    const val BOT_MODE_DRILLDOWN_HEADER = "bot_mode_drilldown_header"
+    const val BOT_MODE_DRILLDOWN_BACK = "bot_mode_drilldown_back"
+    const val BOT_MODE_HIDDEN_FOOTER = "bot_mode_hidden_footer"
+    const val BOT_MODE_NEW_CHAT_PICKER = "bot_mode_new_chat_picker"
 
     const val CHAT_THREAD_PANE = "chat_thread_pane"
     const val CHAT_BACK_BUTTON = "chat_back_button"
@@ -112,6 +125,19 @@ object ChatTestTags {
     const val CHAT_MENU_UNDO = "chat_menu_undo"
     const val CHAT_MENU_STOP = "chat_menu_stop"
     const val CHAT_MENU_RESUME_QUEUE = "chat_menu_resume_queue"
+    const val CHAT_HEADER_LOCATION_SUBTITLE = "chat_header_location_subtitle"
+    const val CHAT_ASSISTANT_BUBBLE_PREFIX = "chat_assistant_bubble_"
+    const val CHAT_BUFFERING_REPLY_PILL = "chat_buffering_reply_pill"
+    const val CHAT_FOLDED_TURN_PREFIX = "chat_folded_turn_"
+    const val CHAT_MEMORY_UPDATE_PREFIX = "chat_memory_update_"
+    const val CHAT_MENU_DISPLAY_SETTINGS = "chat_menu_display_settings"
+    const val CHAT_DISPLAY_SETTINGS_SHEET = "chat_display_settings_sheet"
+    const val CHAT_DISPLAY_TOGGLE_TOOLS = "chat_display_toggle_tools"
+    const val CHAT_DISPLAY_TOGGLE_THINKING = "chat_display_toggle_thinking"
+    const val CHAT_DISPLAY_TOGGLE_FOLD = "chat_display_toggle_fold"
+    const val CHAT_DISPLAY_TOGGLE_LINKS = "chat_display_toggle_links"
+    const val CHAT_DISPLAY_TOGGLE_MEMORY = "chat_display_toggle_memory"
+    const val CHAT_DISPLAY_RESET_DEFAULTS = "chat_display_reset_defaults"
 
     const val CHAT_QUEUED_STRIP = "chat_queued_strip"
     const val CHAT_QUEUED_STEER_NOW = "chat_queued_steer_now"
@@ -180,14 +206,37 @@ data class TeammateChipState(
 }
 
 @Immutable
+data class BotRosterGroup(
+    val profile: AgentProfileEntity,
+    val recentSessions: List<SessionSummaryEntity>,
+    val totalSessionCount: Int,
+    val isRunning: Boolean = false,
+    val hasUnread: Boolean = false,
+    val unreadInboxCount: Int = 0,
+    val pendingAttentionCount: Int = 0,
+    val latestActivityMs: Long = 0L,
+    val isCollapsed: Boolean = false,
+) {
+    val remainingSessionCount: Int
+        get() = (totalSessionCount - recentSessions.size).coerceAtLeast(0)
+}
+
+@Immutable
 data class ChatsHubUiState(
     val machineId: String = "",
     val machineDisplayName: String = "Hermes host",
     val activeProfileName: String = "default",
     val activeAgentDisplayName: String = "Default",
     val activeAgentShapeId: AgentShapeId = AgentShapeId.DEFAULT,
+    val appMode: AppExperienceMode = AppExperienceMode.CLASSIC,
     val profiles: List<AgentProfileEntity> = emptyList(),
     val teammates: List<TeammateChipState> = emptyList(),
+    val botGroups: List<BotRosterGroup> = emptyList(),
+    val hiddenBotCount: Int = 0,
+    val showHiddenBots: Boolean = false,
+    val showAttentionOnly: Boolean = false,
+    val focusedBotProfile: String? = null,
+    val focusedBotDisplayName: String? = null,
     val openingTeammateProfile: String? = null,
     val searchQuery: String = "",
     val showCronSessions: Boolean = false,
@@ -329,6 +378,7 @@ sealed interface TimelineItem {
         val isTurnStreaming: Boolean = false,
         val parts: List<AssistantTurnPart> = emptyList(),
         val turnError: String? = null,
+        val memoryUpdateNote: String? = null,
     ) : TimelineItem
 }
 
@@ -420,7 +470,29 @@ data class ChatThreadUiState(
     val isCanonicalTeammateThread: Boolean = false,
     val routineDeliveries: List<InboxItem> = emptyList(),
     val unreadRoutineCount: Int = 0,
+    val sessionCwd: String? = null,
+    val sessionWorkspace: String? = null,
+    val sessionProjectName: String? = null,
 ) {
+    val sessionSettingsKey: String?
+        get() {
+            val sid = storedSessionId?.takeIf { it.isNotBlank() }
+                ?: activeSessionId?.takeIf { it.isNotBlank() }
+                ?: return null
+            val machine = machineId.takeIf { it.isNotBlank() } ?: return null
+            return "$machine::$profileName::$sid"
+        }
+
+    fun formatHeaderLocation(showWorkspaceLocation: Boolean): String? =
+        if (showWorkspaceLocation) {
+            val raw = sessionCwd?.takeIf { it.isNotBlank() }
+                ?: sessionWorkspace?.takeIf { it.isNotBlank() }
+                ?: return null
+            collapseHomePrefix(raw)
+        } else {
+            sessionProjectName?.takeIf { it.isNotBlank() }
+        }
+
     val hasActiveSession: Boolean
         get() = !activeSessionId.isNullOrBlank()
 
@@ -551,4 +623,13 @@ object SessionCategoryClassifier {
             trimmedTitle.startsWith("Bot Chat (", ignoreCase = true) ||
             trimmedTitle.startsWith("Group:", ignoreCase = true)
     }
+}
+
+private val HOME_PREFIX_REGEX = Regex("""^/(?:var/home|home|Users)/[^/]+(/.*)?$""")
+
+private fun collapseHomePrefix(path: String): String {
+    val trimmed = path.trim()
+    val match = HOME_PREFIX_REGEX.matchEntire(trimmed) ?: return trimmed
+    val suffix = match.groupValues[1]
+    return if (suffix.isEmpty()) "~" else "~$suffix"
 }

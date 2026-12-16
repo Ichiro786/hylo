@@ -516,7 +516,7 @@ class Wave4HostControlPlaneTest {
         composeTestRule.onNodeWithText("Pin Home Widget").assertDoesNotExist()
         composeTestRule.onNodeWithText("Appearance").assertDoesNotExist()
         composeTestRule.onNodeWithText("Paired Hosts").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Host Diagnostics").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Manage Hosts").assertIsDisplayed()
         composeTestRule.onNodeWithText("Add Host").assertIsDisplayed()
     }
 

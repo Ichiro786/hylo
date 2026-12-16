@@ -3,8 +3,10 @@
 package us.snakepit.hylo.ui.host
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,10 +28,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -36,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,7 +55,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.designsystem.component.HyloConnectedButtonGroup
 import us.snakepit.hylo.core.designsystem.component.HyloExpandableSection
@@ -59,6 +67,7 @@ import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
+import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import java.util.Locale
 
@@ -136,7 +145,8 @@ private fun AnalyticsSubPane(
         if (usage != null) {
             item(key = "analytics_kpis") {
                 val totals = usage.totals
-                val cost = if (totals.totalActualCost > 0.0) totals.totalActualCost else totals.totalEstimatedCost
+                val hasActualCost = totals.totalActualCost > 0.0
+                val cost = if (hasActualCost) totals.totalActualCost else totals.totalEstimatedCost
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -161,7 +171,7 @@ private fun AnalyticsSubPane(
                                 modifier = Modifier.weight(1f),
                             )
                             AnalyticsMetricTile(
-                                label = "Est. Cost",
+                                label = if (hasActualCost) "Actual Cost" else "Est. Cost",
                                 value = String.format(Locale.US, "$%.2f", cost),
                                 modifier = Modifier.weight(1f),
                             )
@@ -172,12 +182,12 @@ private fun AnalyticsSubPane(
                         ) {
                             AnalyticsMetricTile(
                                 label = "Sessions",
-                                value = totals.totalSessions.toString(),
+                                value = formatHostInt(totals.totalSessions),
                                 modifier = Modifier.weight(1f),
                             )
                             AnalyticsMetricTile(
                                 label = "API Calls",
-                                value = totals.totalApiCalls.toString(),
+                                value = formatHostInt(totals.totalApiCalls),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -187,6 +197,7 @@ private fun AnalyticsSubPane(
 
             if (usage.byModel.isNotEmpty()) {
                 val topModels = usage.byModel.take(10)
+                val maxModelTokens = topModels.maxOfOrNull { (it.inputTokens + it.outputTokens).coerceAtLeast(1L) } ?: 1L
                 item(key = "analytics_models_header") {
                     Text(
                         text = "By Model",
@@ -198,6 +209,11 @@ private fun AnalyticsSubPane(
                     items = topModels,
                     key = { idx, row -> "${idx}_${row.provider}_${row.model}" },
                 ) { idx, row ->
+                    val rowTokens = row.inputTokens + row.outputTokens
+                    val fraction = (rowTokens.toFloat() / maxModelTokens.toFloat()).coerceIn(0.03f, 1f)
+                    val sessionsText = "${formatHostInt(row.sessions)} ${if (row.sessions == 1) "session" else "sessions"}"
+                    val callsText = "${formatHostInt(row.apiCalls)} ${if (row.apiCalls == 1) "call" else "calls"}"
+                    val rowCost = if (row.actualCost > 0.0) row.actualCost else row.estimatedCost
                     HyloGroupedRowContainer(
                         index = idx,
                         count = topModels.size,
@@ -205,29 +221,63 @@ private fun AnalyticsSubPane(
                         innerRadius = 6.dp,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = row.model.ifBlank { "unknown" },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
-                                )
-                                Text(
-                                    text = "${row.sessions} sessions · ${row.apiCalls} calls",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = row.model.ifBlank { "unknown" },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "$sessionsText · $callsText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = formatCompactTokens(rowTokens),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (rowCost >= 0.005) {
+                                        Text(
+                                            text = String.format(Locale.US, "$%.2f", rowCost),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(HyloShapeTokens.Full)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction)
+                                        .height(3.dp)
+                                        .clip(HyloShapeTokens.Full)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)),
                                 )
                             }
-                            Text(
-                                text = formatCompactTokens(row.inputTokens + row.outputTokens),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
                         }
                     }
                 }
@@ -236,13 +286,15 @@ private fun AnalyticsSubPane(
             if (usage.tools.isNotEmpty()) {
                 item(key = "analytics_tools") {
                     var toolsExpanded by remember { mutableStateOf(true) }
+                    var showAllTools by remember { mutableStateOf(false) }
+                    val visibleTools = if (showAllTools) usage.tools else usage.tools.take(8)
                     HyloExpandableSection(
                         title = "Top Tools",
                         itemCount = usage.tools.size,
                         expanded = toolsExpanded,
                         onToggleExpand = { toolsExpanded = !toolsExpanded },
                     ) {
-                        usage.tools.take(8).forEach { tool ->
+                        visibleTools.forEach { tool ->
                             HyloSegmentedCardItem {
                                 Row(
                                     modifier = Modifier
@@ -257,9 +309,28 @@ private fun AnalyticsSubPane(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "${tool.count} (${String.format(Locale.US, "%.0f", tool.percentage)}%)",
+                                        text = "${formatHostInt(tool.count)} (${String.format(Locale.US, "%.0f", tool.percentage)}%)",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        if (usage.tools.size > 8) {
+                            HyloSegmentedCardItem {
+                                TextButton(
+                                    onClick = { showAllTools = !showAllTools },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                        .testTag(HostControlTestTags.OPS_TOP_TOOLS_TOGGLE),
+                                ) {
+                                    Text(
+                                        text = if (showAllTools) {
+                                            "Show top 8"
+                                        } else {
+                                            "Show all ${formatHostInt(usage.tools.size)} tools"
+                                        },
                                     )
                                 }
                             }
@@ -326,8 +397,31 @@ private fun LiveLogsSubPane(
         OutlinedTextField(
             value = uiState.logSearchQuery,
             onValueChange = { viewModel.setLogFilter(search = it) },
-            label = { Text("Filter log lines") },
+            placeholder = { Text("Filter log lines…") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            trailingIcon = if (uiState.logSearchQuery.isNotEmpty()) {
+                {
+                    IconButton(
+                        onClick = { viewModel.setLogFilter(search = "") },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear filter")
+                    }
+                }
+            } else {
+                null
+            },
             singleLine = true,
+            shape = HyloShapeTokens.Full,
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -383,6 +477,7 @@ private fun MaintenanceAndControlsSubPane(
 ) {
     val update = uiState.updateCheck
     var showApplyUpdateConfirm by remember { mutableStateOf(false) }
+    var pendingChannelSwitch by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -471,9 +566,11 @@ private fun MaintenanceAndControlsSubPane(
                     if (update != null) {
                         Text(
                             text = buildString {
-                                append("Version: ${update.currentVersion.ifBlank { "unknown" }}")
-                                if (!update.channel.isNullOrBlank()) append(" · channel: ${update.channel}")
-                                if (update.updateAvailable) append(" · update available")
+                                append("Version ${update.currentVersion.ifBlank { "unknown" }}")
+                                if (!update.channelSelectable && !update.channel.isNullOrBlank()) {
+                                    append(" · Channel: ${update.channel}")
+                                }
+                                if (update.updateAvailable) append(" · Update available")
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -482,7 +579,11 @@ private fun MaintenanceAndControlsSubPane(
                             HyloConnectedButtonGroup(
                                 items = listOf("stable", "canary", "main"),
                                 selectedItem = update.channel.orEmpty(),
-                                onSelect = viewModel::selectUpdateChannel,
+                                onSelect = { target ->
+                                    if (target != update.channel.orEmpty()) {
+                                        pendingChannelSwitch = target
+                                    }
+                                },
                                 labelProvider = { it },
                             )
                         }
@@ -580,6 +681,32 @@ private fun MaintenanceAndControlsSubPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text("Paired Hosts", style = MaterialTheme.typography.titleMediumEmphasized)
+                    uiState.machine?.let { machine ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = machine.displayName.ifBlank { machine.baseUrl },
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = machine.baseUrl,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -587,10 +714,11 @@ private fun MaintenanceAndControlsSubPane(
                         OutlinedButton(
                             onClick = onOpenMachineSheet,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag(HostControlTestTags.OPS_MANAGE_HOSTS_BUTTON),
                         ) {
                             Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Host Diagnostics")
+                            Text("Manage Hosts")
                         }
                         OutlinedButton(
                             onClick = onRequestAddMachine,
@@ -604,6 +732,37 @@ private fun MaintenanceAndControlsSubPane(
                 }
             }
         }
+    }
+
+    val channelTarget = pendingChannelSwitch
+    if (channelTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingChannelSwitch = null },
+            title = { Text("Switch update channel?", style = MaterialTheme.typography.titleLargeEmphasized) },
+            text = {
+                Text(
+                    text = "Switch Hermes on this host to the '$channelTarget' update channel?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                val haptics = rememberHyloHaptics()
+                Button(
+                    onClick = {
+                        haptics(HyloHapticEvent.CONFIRM)
+                        pendingChannelSwitch = null
+                        viewModel.selectUpdateChannel(channelTarget)
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Switch") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingChannelSwitch = null },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) { Text("Cancel") }
+            },
+        )
     }
 
     if (showApplyUpdateConfirm) {

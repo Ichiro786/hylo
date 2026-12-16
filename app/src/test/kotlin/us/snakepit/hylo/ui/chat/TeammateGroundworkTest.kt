@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -44,6 +45,7 @@ import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.UserPreferences
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
 import us.snakepit.hylo.core.genui.state.GenUiBoardDataSource
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
@@ -282,6 +284,69 @@ class TeammateGroundworkTest {
             .assertHeightIsAtLeast(48.dp)
             .performClick()
         assertEquals("coder", tappedProfile.get())
+    }
+
+    @Test
+    fun chatsHubScreen_emptyStageDisplaysActiveAgentEmblemAndPinnedTeammateChip() {
+        val defaultProfile = sampleProfile("default", "Default")
+        val ideaLab = sampleProfile("idea-lab", "Idea Lab")
+        val uiState = ChatsHubUiState(
+            machineId = "m1",
+            machineDisplayName = "aurora.tail61254a.ts.net",
+            activeProfileName = "idea-lab",
+            activeAgentDisplayName = "Idea Lab",
+            activeAgentShapeId = AgentShapeId.fromIdOrDefault(ideaLab.shapeId),
+            profiles = listOf(defaultProfile, ideaLab),
+            teammates = listOf(
+                TeammateChipState(profile = ideaLab, isActiveProfile = true),
+                TeammateChipState(profile = defaultProfile, isActiveProfile = false),
+            ),
+            sessions = emptyList(),
+            searchQuery = "",
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                ChatsHubScreen(
+                    uiState = uiState,
+                    selectedSessionId = null,
+                    isTwoPaneBench = false,
+                    onSearchQueryChanged = {},
+                    onClearSearchQuery = {},
+                    onOpenSession = {},
+                    onTogglePin = {},
+                    onArchiveSession = {},
+                    onRenameSession = { _, _, _ -> },
+                    onDeleteSession = { _, _ -> },
+                    onLoadOlderSessions = {},
+                    onCreateNewChat = {},
+                    onOpenAgentSwitcher = {},
+                    onOpenTeammate = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Idea Lab emblem").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Chats hub emblem").assertDoesNotExist()
+        composeTestRule.onNodeWithText("C").assertDoesNotExist()
+        composeTestRule.onNodeWithText(
+            "Connected as Idea Lab (@idea-lab) on aurora.tail61254a.ts.net. Start a new chat from the action button below.",
+        ).assertIsDisplayed()
+
+        val ideaLabBounds = composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHATS_TEAMMATE_CHIP_PREFIX}idea-lab")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val defaultBounds = composeTestRule
+            .onNodeWithTag("${ChatTestTags.CHATS_TEAMMATE_CHIP_PREFIX}default")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertTrue(
+            "Expected active teammate chip before Default (${ideaLabBounds.left} < ${defaultBounds.left})",
+            ideaLabBounds.left < defaultBounds.left,
+        )
     }
 
     @Test

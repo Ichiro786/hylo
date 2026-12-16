@@ -91,6 +91,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -105,6 +106,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -121,6 +123,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -150,6 +153,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -158,6 +163,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -170,6 +176,9 @@ import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.prefs.ChatDisplayOverrides
+import us.snakepit.hylo.core.database.prefs.ChatStyle
+import us.snakepit.hylo.core.database.prefs.EffectiveChatDisplaySettings
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.HyloBackdropState
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
@@ -287,8 +296,19 @@ fun ChatThreadScreen(
     onRespondBrowserHandoff: (String, BrowserHandoffResult) -> Unit = { _, _ -> },
     browserStreamClientFactory: BrowserStreamClientFactory? = null,
     linkPreviewsEnabled: Boolean = true,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
+    dismissKeyboardOnSend: Boolean = true,
+    showWorkspaceLocationInHeader: Boolean = true,
+    streamReplies: Boolean = true,
+    displaySettings: EffectiveChatDisplaySettings? = null,
+    currentDisplayOverrides: ChatDisplayOverrides = ChatDisplayOverrides(),
+    onUpdateDisplayOverrides: (ChatDisplayOverrides) -> Unit = {},
+    onResetDisplayOverrides: () -> Unit = {},
     connectionBannerContent: (@Composable () -> Unit)? = null,
 ) {
+    val effectiveDisplay = displaySettings ?: EffectiveChatDisplaySettings(
+        showLinkPreviews = linkPreviewsEnabled,
+    )
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -301,6 +321,7 @@ fun ChatThreadScreen(
     var showUsageSheet by rememberSaveable { mutableStateOf(false) }
     var showCheckpointsSheet by rememberSaveable { mutableStateOf(false) }
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showDisplaySettingsSheet by rememberSaveable(uiState.activeSessionId) { mutableStateOf(false) }
     var showAttachSheet by rememberSaveable { mutableStateOf(false) }
     var pendingCameraCapturePath by rememberSaveable { mutableStateOf<String?>(null) }
     var editingQueuedAdmission by remember { mutableStateOf<CanonicalPendingAdmission?>(null) }
@@ -606,7 +627,7 @@ fun ChatThreadScreen(
                                                 item = item,
                                                 isExpandedWidth = isExpandedWidth,
                                                 canRewind = !uiState.isRunning && item.rowId != null,
-                                                linkPreviewsEnabled = linkPreviewsEnabled,
+                                                linkPreviewsEnabled = effectiveDisplay.showLinkPreviews,
                                                 onCopy = {
                                                     clipboard.setText(AnnotatedString(item.text))
                                                 },
@@ -623,10 +644,13 @@ fun ChatThreadScreen(
                                                 genUiTarget = uiState.genUiTarget,
                                                 genUiRepository = genUiRepository,
                                                 genUiLivingRegistry = genUiLivingRegistry,
+                                                isExpandedWidth = isExpandedWidth,
                                                 canRegenerate = !uiState.isRunning &&
                                                     hasRegeneratableUserRow &&
                                                     item.itemKey == lastAssistantTurnKey,
-                                                linkPreviewsEnabled = linkPreviewsEnabled,
+                                                chatStyle = chatStyle,
+                                                streamReplies = streamReplies,
+                                                displaySettings = effectiveDisplay,
                                                 onCopyTurn = { text ->
                                                     clipboard.setText(AnnotatedString(text))
                                                 },
@@ -697,12 +721,14 @@ fun ChatThreadScreen(
                     uiState = uiState,
                     showBackButton = showBackButton,
                     isExpandedWidth = isExpandedWidth,
+                    showWorkspaceLocationInHeader = showWorkspaceLocationInHeader,
                     onBack = onNavigateBack,
                     onOpenRename = { showRenameDialog = true },
                     onOpenModelPicker = {
                         showModelPickerSheet = true
                         onLoadModelOptions()
                     },
+                    onOpenDisplaySettings = { showDisplaySettingsSheet = true },
                     onOpenUsageDetails = {
                         showUsageSheet = true
                         onLoadContextBreakdown()
@@ -902,6 +928,7 @@ fun ChatThreadScreen(
                     FloatingComposerDock(
                         uiState = uiState,
                         backdropState = chatBackdropState,
+                        dismissKeyboardOnSend = dismissKeyboardOnSend,
                         onDraftChanged = onDraftChanged,
                         onLaunchPhotoPicker = { showAttachSheet = true },
                         onAttachPhotos = onAttachPhotos,
@@ -1094,6 +1121,16 @@ fun ChatThreadScreen(
         )
     }
 
+    if (showDisplaySettingsSheet) {
+        ChatDisplaySettingsSheet(
+            effective = effectiveDisplay,
+            overrides = currentDisplayOverrides,
+            onUpdateOverrides = onUpdateDisplayOverrides,
+            onResetDefaults = onResetDisplayOverrides,
+            onDismiss = { showDisplaySettingsSheet = false },
+        )
+    }
+
     if (showModelPickerSheet) {
         SessionModelPickerSheet(
             profileName = uiState.profileName,
@@ -1171,9 +1208,11 @@ private fun ActiveChatTopBar(
     uiState: ChatThreadUiState,
     showBackButton: Boolean,
     isExpandedWidth: Boolean,
+    showWorkspaceLocationInHeader: Boolean,
     onBack: () -> Unit,
     onOpenRename: () -> Unit,
     onOpenModelPicker: () -> Unit,
+    onOpenDisplaySettings: () -> Unit,
     onOpenUsageDetails: () -> Unit,
     onOpenCheckpoints: () -> Unit,
     onBranchSession: () -> Unit,
@@ -1297,6 +1336,32 @@ private fun ActiveChatTopBar(
                     modifier = Modifier.size(14.dp),
                 )
             }
+            val locationSubtitle = uiState.formatHeaderLocation(showWorkspaceLocationInHeader)
+            if (!locationSubtitle.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp, vertical = 1.dp)
+                        .testTag(ChatTestTags.CHAT_HEADER_LOCATION_SUBTITLE),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = locationSubtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = HyloMonoFontFamily,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         Row(
@@ -1333,6 +1398,15 @@ private fun ActiveChatTopBar(
                         onClick = {
                             actionsMenuOpen = false
                             onOpenModelPicker()
+                        },
+                    )
+                    HyloSegmentedMenuItem(
+                        text = "Chat display",
+                        icon = Icons.Rounded.Visibility,
+                        modifier = Modifier.testTag(ChatTestTags.CHAT_MENU_DISPLAY_SETTINGS),
+                        onClick = {
+                            actionsMenuOpen = false
+                            onOpenDisplaySettings()
                         },
                     )
                     HyloSegmentedMenuItem(
@@ -1711,22 +1785,49 @@ private fun AssistantTurnBlock(
     genUiTarget: GenUiGatewayTarget?,
     genUiRepository: GenUiBoardRepository,
     genUiLivingRegistry: GenUiLivingBoardRegistry,
+    isExpandedWidth: Boolean = false,
     canRegenerate: Boolean = false,
-    linkPreviewsEnabled: Boolean = true,
+    chatStyle: ChatStyle = ChatStyle.STANDARD,
+    streamReplies: Boolean = true,
+    displaySettings: EffectiveChatDisplaySettings = EffectiveChatDisplaySettings(),
     onCopyTurn: (String) -> Unit = {},
     onRegenerate: () -> Unit = {},
     onSendGenUiPrompt: (String) -> Unit,
     onPrefillComposer: (String) -> Unit,
     onJumpToOwner: (String) -> Unit,
 ) {
-    // Borderless assistant container directly on `surface` (`DIRECTION-wave2-chat.md` §2.B)
+    val hasVisibleReasoning = displaySettings.showThinking &&
+        (turn.reasoning.isNotBlank() || turn.isReasoningStreaming)
+    val toolGroups = remember(turn.parts) {
+        turn.parts.filterIsInstance<AssistantTurnPart.ToolGroup>()
+    }
+    val visibleToolGroups = if (displaySettings.showToolCalls) toolGroups else emptyList()
+    val proseSegments = remember(turn.parts) {
+        turn.parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+    }
+    val hasAnswerContent = proseSegments.any { it.rawText.isNotBlank() } ||
+        turn.parts.any { it is AssistantTurnPart.PluginBoard }
+    val shouldBufferReply = !streamReplies && turn.isTurnStreaming
+    val shouldFoldFinishedActivity = displaySettings.foldFinishedTurns &&
+        !turn.isTurnStreaming &&
+        hasAnswerContent &&
+        (hasVisibleReasoning || visibleToolGroups.isNotEmpty())
+
+    // Borderless assistant container directly on `surface` (`DIRECTION-wave2-chat.md` §2.B),
+    // or clean left-aligned bubble cards when `ChatStyle.BUBBLES` is selected.
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("${ChatTestTags.CHAT_ASSISTANT_TURN_PREFIX}${turn.itemKey}"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (turn.reasoning.isNotBlank() || turn.isReasoningStreaming) {
+        if (shouldFoldFinishedActivity) {
+            FoldedTurnActivityRow(
+                turnKey = turn.itemKey,
+                reasoningText = if (displaySettings.showThinking) turn.reasoning else "",
+                toolGroups = visibleToolGroups,
+            )
+        } else if (hasVisibleReasoning) {
             CollapsibleReasoningDisclosure(
                 turnKey = turn.itemKey,
                 reasoningText = turn.reasoning,
@@ -1734,9 +1835,17 @@ private fun AssistantTurnBlock(
             )
         }
 
+        var bufferedPillShown = false
         for (part in turn.parts) {
             when (part) {
                 is AssistantTurnPart.ProseSegment -> {
+                    if (shouldBufferReply) {
+                        if (!bufferedPillShown) {
+                            bufferedPillShown = true
+                            BufferingReplyPill()
+                        }
+                        continue
+                    }
                     val isActivelyStreamingProse = turn.isTurnStreaming && !part.isSealed
                     val segments = remember(part.rawText, isActivelyStreamingProse) {
                         GenUiDirectiveParser.parse(
@@ -1752,11 +1861,40 @@ private fun AssistantTurnBlock(
                                     isStreaming = isActivelyStreamingProse && segIdx == segments.lastIndex,
                                     railTag = "${ChatTestTags.CHAT_STREAMING_RAIL_PREFIX}${part.partId}_$segIdx",
                                 ) {
-                                    SelectionContainer {
-                                        MarkdownContent(
-                                            markdown = segment.text,
-                                            keyPrefix = "${part.partId}_md_$segIdx",
-                                        )
+                                    if (chatStyle == ChatStyle.BUBBLES) {
+                                        Surface(
+                                            shape = RoundedCornerShape(
+                                                topStart = 20.dp,
+                                                topEnd = 20.dp,
+                                                bottomStart = 4.dp,
+                                                bottomEnd = 20.dp,
+                                            ),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier
+                                                .widthIn(max = if (isExpandedWidth) 620.dp else 332.dp)
+                                                .testTag("${ChatTestTags.CHAT_ASSISTANT_BUBBLE_PREFIX}${part.partId}_$segIdx"),
+                                        ) {
+                                            SelectionContainer(
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                            ) {
+                                                MarkdownContent(
+                                                    markdown = segment.text,
+                                                    keyPrefix = "${part.partId}_md_$segIdx",
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        SelectionContainer {
+                                            MarkdownContent(
+                                                markdown = segment.text,
+                                                keyPrefix = "${part.partId}_md_$segIdx",
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1807,12 +1945,16 @@ private fun AssistantTurnBlock(
                 }
 
                 is AssistantTurnPart.ToolGroup -> {
-                    GroupedToolCallsPill(group = part)
+                    if (!shouldFoldFinishedActivity && displaySettings.showToolCalls) {
+                        GroupedToolCallsPill(group = part)
+                    }
                 }
             }
         }
 
-        if (turn.isTurnStreaming && turn.parts.isEmpty() && !turn.isReasoningStreaming) {
+        if (shouldBufferReply && !bufferedPillShown && !hasVisibleReasoning && visibleToolGroups.isEmpty()) {
+            BufferingReplyPill()
+        } else if (turn.isTurnStreaming && turn.parts.isEmpty() && !turn.isReasoningStreaming) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1849,7 +1991,13 @@ private fun AssistantTurnBlock(
         if (!turn.isTurnStreaming && copyableText.isNotEmpty()) {
             ChatLinkPreviewStrip(
                 text = copyableText,
-                enabled = linkPreviewsEnabled,
+                enabled = displaySettings.showLinkPreviews,
+            )
+        }
+        if (displaySettings.showMemoryUpdates && !turn.isTurnStreaming && !turn.memoryUpdateNote.isNullOrBlank()) {
+            MemoryUpdateNoteRow(
+                note = turn.memoryUpdateNote,
+                modifier = Modifier.testTag("${ChatTestTags.CHAT_MEMORY_UPDATE_PREFIX}${turn.itemKey}"),
             )
         }
         if (!turn.isTurnStreaming && copyableText.isNotEmpty()) {
@@ -2398,6 +2546,7 @@ private fun QueuedAdmissionsStrip(
 private fun FloatingComposerDock(
     uiState: ChatThreadUiState,
     backdropState: HyloBackdropState,
+    dismissKeyboardOnSend: Boolean = true,
     onDraftChanged: (String) -> Unit,
     onLaunchPhotoPicker: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -2410,6 +2559,8 @@ private fun FloatingComposerDock(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var splitMenuExpanded by remember { mutableStateOf(false) }
     val composerFieldState = remember(uiState.activeSessionId) {
         TextFieldState(initialText = uiState.draftText)
@@ -2466,6 +2617,12 @@ private fun FloatingComposerDock(
         val latest = composerFieldState.text.toString()
         if (latest != uiState.draftText) {
             onDraftChanged(latest)
+        }
+    }
+    val maybeDismissKeyboard: () -> Unit = {
+        if (dismissKeyboardOnSend) {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
         }
     }
 
@@ -2600,10 +2757,12 @@ private fun FloatingComposerDock(
                 when (splitMode) {
                     HyloSplitSendMode.SEND -> {
                         syncDraftBeforeDispatch()
+                        maybeDismissKeyboard()
                         onSendPrompt(false)
                     }
                     HyloSplitSendMode.STEER -> {
                         syncDraftBeforeDispatch()
+                        maybeDismissKeyboard()
                         onSteerTurn()
                     }
                     HyloSplitSendMode.STOP -> onStopTurn()
@@ -2620,6 +2779,7 @@ private fun FloatingComposerDock(
                 onClick = {
                     splitMenuExpanded = false
                     syncDraftBeforeDispatch()
+                    maybeDismissKeyboard()
                     onSendPrompt(true)
                 },
             )
@@ -2632,6 +2792,7 @@ private fun FloatingComposerDock(
                 onClick = {
                     splitMenuExpanded = false
                     syncDraftBeforeDispatch()
+                    maybeDismissKeyboard()
                     onSteerTurn()
                 },
             )
@@ -4163,5 +4324,330 @@ private fun RoutineDeliveryPreviewSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun BufferingReplyPill() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag(ChatTestTags.CHAT_BUFFERING_REPLY_PILL),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HyloLoadingIndicator(
+            modifier = Modifier.size(16.dp),
+            contentDescription = "Writing reply",
+        )
+        Text(
+            text = "Writing reply...",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun FoldedTurnActivityRow(
+    turnKey: String,
+    reasoningText: String,
+    toolGroups: List<AssistantTurnPart.ToolGroup>,
+) {
+    var expanded by rememberSaveable("folded_$turnKey") { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = HyloMotion.spatialFast(),
+        label = "folded_turn_chevron",
+    )
+    val colorScheme = MaterialTheme.colorScheme
+    val hasReasoning = reasoningText.isNotBlank()
+    val totalTools = remember(toolGroups) { toolGroups.sumOf { it.tools.size } }
+    val summaryLabel = when {
+        hasReasoning && totalTools > 0 ->
+            "Thought · Used $totalTools ${if (totalTools == 1) "tool" else "tools"}"
+        totalTools > 0 ->
+            "Used $totalTools ${if (totalTools == 1) "tool" else "tools"}"
+        else -> "Thought process"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            shape = HyloShapeTokens.Medium,
+            color = colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("${ChatTestTags.CHAT_FOLDED_TURN_PREFIX}$turnKey"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = colorScheme.tertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = summaryLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(chevronRotation),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = HyloMotion.spatialDefault()) +
+                fadeIn(animationSpec = HyloMotion.effectsFast()),
+            exit = shrinkVertically(animationSpec = HyloMotion.spatialDefault()) +
+                fadeOut(animationSpec = HyloMotion.effectsFast()),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (hasReasoning) {
+                    CollapsibleReasoningDisclosure(
+                        turnKey = "${turnKey}_folded",
+                        reasoningText = reasoningText,
+                        isStreaming = false,
+                    )
+                }
+                for (group in toolGroups) {
+                    GroupedToolCallsPill(group = group)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryUpdateNoteRow(
+    note: String,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = HyloShapeTokens.Full,
+        color = colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Psychology,
+                contentDescription = null,
+                tint = colorScheme.tertiary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatDisplaySettingsSheet(
+    effective: EffectiveChatDisplaySettings,
+    overrides: ChatDisplayOverrides,
+    onUpdateOverrides: (ChatDisplayOverrides) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val haptics = rememberHyloHaptics()
+    val colorScheme = MaterialTheme.colorScheme
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    HyloBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .testTag(ChatTestTags.CHAT_DISPLAY_SETTINGS_SHEET),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Chat display",
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+            )
+            Text(
+                text = "Changes apply only to this chat. Global defaults live in Host → Config → Chat.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+
+            HyloSegmentedCardGroup {
+                HyloSegmentedCardItem {
+                    ChatDisplaySwitchRow(
+                        title = "Tool calls",
+                        subtitle = "Show the tools Hermes uses between messages.",
+                        checked = effective.showToolCalls,
+                        onCheckedChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onUpdateOverrides(overrides.copy(showToolCalls = next))
+                        },
+                        testTag = ChatTestTags.CHAT_DISPLAY_TOGGLE_TOOLS,
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatDisplaySwitchRow(
+                        title = "Thinking",
+                        subtitle = "Show the model's reasoning before it answers.",
+                        checked = effective.showThinking,
+                        onCheckedChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onUpdateOverrides(overrides.copy(showThinking = next))
+                        },
+                        testTag = ChatTestTags.CHAT_DISPLAY_TOGGLE_THINKING,
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatDisplaySwitchRow(
+                        title = "Fold finished turns",
+                        subtitle = "Collapse tool calls and thinking into one row once answered.",
+                        checked = effective.foldFinishedTurns,
+                        onCheckedChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onUpdateOverrides(overrides.copy(foldFinishedTurns = next))
+                        },
+                        testTag = ChatTestTags.CHAT_DISPLAY_TOGGLE_FOLD,
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatDisplaySwitchRow(
+                        title = "Link previews",
+                        subtitle = "Show rich preview cards for links in messages.",
+                        checked = effective.showLinkPreviews,
+                        onCheckedChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onUpdateOverrides(overrides.copy(showLinkPreviews = next))
+                        },
+                        testTag = ChatTestTags.CHAT_DISPLAY_TOGGLE_LINKS,
+                    )
+                }
+                HyloSegmentedCardItem {
+                    ChatDisplaySwitchRow(
+                        title = "Memory updates",
+                        subtitle = "Show a note when Hermes updates memory or skills after a turn.",
+                        checked = effective.showMemoryUpdates,
+                        onCheckedChange = { next ->
+                            haptics(if (next) HyloHapticEvent.TOGGLE_ON else HyloHapticEvent.TOGGLE_OFF)
+                            onUpdateOverrides(overrides.copy(showMemoryUpdates = next))
+                        },
+                        testTag = ChatTestTags.CHAT_DISPLAY_TOGGLE_MEMORY,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(
+                    onClick = {
+                        haptics(HyloHapticEvent.TICK)
+                        onResetDefaults()
+                    },
+                    enabled = effective.hasCustomOverrides,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(ChatTestTags.CHAT_DISPLAY_RESET_DEFAULTS),
+                ) {
+                    Text("Reset to defaults")
+                }
+
+                FilledTonalButton(
+                    onClick = onDismiss,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatDisplaySwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+        )
     }
 }

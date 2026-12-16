@@ -400,6 +400,15 @@ class HostControlViewModel private constructor(
         browseDirectory(parent)
     }
 
+    fun navigateHomeDirectory() {
+        val home = _state.value.defaultCwd.trim()
+        if (home.isNotBlank()) {
+            browseDirectory(home)
+        } else {
+            refreshCurrentSection()
+        }
+    }
+
     fun openTextFile(path: String) {
         val machine = currentMachine ?: return
         viewModelScope.launch {
@@ -1385,7 +1394,9 @@ class HostControlViewModel private constructor(
                             isLoading = false,
                             configSchemaFields = schema.fields,
                             configCategoryOrder = categories,
-                            selectedConfigCategory = it.selectedConfigCategory?.takeIf { c -> c in categories },
+                            selectedConfigCategory = it.selectedConfigCategory?.takeIf { c ->
+                                c == APP_ANDROID16_CATEGORY_KEY || c in categories
+                            },
                             configValues = config,
                             configIssues = issues,
                         )
@@ -1732,7 +1743,12 @@ class HostControlViewModel private constructor(
                     restClient.getBackgroundActionStatus(machine, actionName = actionName, lines = 120)
                 }.getOrNull() ?: return@launch
                 _state.update { it.copy(activeOpsAction = status) }
-                if (!status.running) return@launch
+                if (!status.running) {
+                    if (actionName.contains("curator", ignoreCase = true)) {
+                        refreshMemory(machine, silent = true)
+                    }
+                    return@launch
+                }
                 delay(1_200L)
             }
         }

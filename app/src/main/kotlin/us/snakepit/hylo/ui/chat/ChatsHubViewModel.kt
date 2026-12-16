@@ -33,6 +33,8 @@ import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.network.ConnectionStatus
@@ -43,6 +45,7 @@ import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.bulkDeleteSessions
 import us.snakepit.hylo.core.network.countEmptySessions
+import java.util.Locale
 import us.snakepit.hylo.core.network.deleteEmptySessions
 import us.snakepit.hylo.core.network.searchSessions
 import us.snakepit.hylo.core.network.sendRpc
@@ -91,6 +94,11 @@ private data class LocalRosterTransientState(
     val emptySessionsCount: Int = 0,
     val unreadInboxCountByProfile: Map<String, Int> = emptyMap(),
     val openingTeammateProfile: String? = null,
+    val showHiddenBots: Boolean = false,
+    val showAttentionOnly: Boolean = false,
+    val focusedBotProfile: String? = null,
+    val collapsedBotProfiles: Set<String> = emptySet(),
+    val appModeOverride: AppExperienceMode? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -102,11 +110,49 @@ class ChatsHubViewModel private constructor(
     private val gatewaySessionEngine: GatewaySessionEngine,
     private val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
     private val restClient: HermesGatewayRestClient?,
+    private val preferencesRepository: HyloPreferencesRepository?,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
 
     @Inject
     constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        sessionSummaryDao: SessionSummaryDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+        restClient: HermesGatewayRestClient,
+        preferencesRepository: HyloPreferencesRepository,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        sessionSummaryDao = sessionSummaryDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
+        restClient = restClient,
+        preferencesRepository = preferencesRepository,
+        unusedConstructorTag = false,
+    )
+
+    internal constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        sessionSummaryDao: SessionSummaryDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
+        preferencesRepository: HyloPreferencesRepository? = null,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        sessionSummaryDao = sessionSummaryDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
+        restClient = null,
+        preferencesRepository = preferencesRepository,
+        unusedConstructorTag = true,
+    )
+
+    internal constructor(
         machineDao: MachineDao,
         agentProfileDao: AgentProfileDao,
         sessionSummaryDao: SessionSummaryDao,
@@ -120,22 +166,7 @@ class ChatsHubViewModel private constructor(
         gatewaySessionEngine = gatewaySessionEngine,
         genUiLivingBoardRegistry = genUiLivingBoardRegistry,
         restClient = restClient,
-        unusedConstructorTag = false,
-    )
-
-    internal constructor(
-        machineDao: MachineDao,
-        agentProfileDao: AgentProfileDao,
-        sessionSummaryDao: SessionSummaryDao,
-        gatewaySessionEngine: GatewaySessionEngine,
-        genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
-    ) : this(
-        machineDao = machineDao,
-        agentProfileDao = agentProfileDao,
-        sessionSummaryDao = sessionSummaryDao,
-        gatewaySessionEngine = gatewaySessionEngine,
-        genUiLivingBoardRegistry = genUiLivingBoardRegistry,
-        restClient = null,
+        preferencesRepository = null,
         unusedConstructorTag = true,
     )
 
@@ -163,50 +194,83 @@ class ChatsHubViewModel private constructor(
             }
         }
 
+    private val effectiveAppModeFlow = combine(
+        preferencesRepository?.preferences?.map { it.appMode } ?: flowOf(AppExperienceMode.CLASSIC),
+        transientState.map { it.appModeOverride }.distinctUntilChanged(),
+    ) { prefMode, overrideMode ->
+        overrideMode ?: prefMode
+    }.distinctUntilChanged()
+
     private val activeRosterFlow = combine(
         primaryMachineFlow.map { machine ->
             machine?.let { it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } }
         }.distinctUntilChanged(),
-        transientState.map { it.showOtherProfiles to it.showArchivedSessions }.distinctUntilChanged(),
-    ) { target, filters ->
-        target to filters
-    }.flatMapLatest { (target, filters) ->
-        val (showOtherProfiles, showArchived) = filters
+        combine(
+            transientState.map {
+                Triple(it.showOtherProfiles, it.showArchivedSessions, it.focusedBotProfile)
+            }.distinctUntilChanged(),
+            effectiveAppModeFlow,
+        ) { filters, appMode ->
+            RosterObserveConfig(
+                showOtherProfiles = filters.first,
+                showArchived = filters.second,
+                focusedBotProfile = filters.third,
+                appMode = appMode,
+            )
+        }.distinctUntilChanged(),
+    ) { target, cfg ->
+        target to cfg
+    }.flatMapLatest { (target, cfg) ->
         if (target == null) {
             flowOf(emptyList())
-        } else if (showArchived) {
-            if (showOtherProfiles) {
-                sessionSummaryDao.observeArchivedRosterAllProfiles(machineId = target.first)
-            } else {
+        } else if (cfg.focusedBotProfile != null) {
+            if (cfg.showArchived) {
                 sessionSummaryDao.observeArchivedRoster(
+                    machineId = target.first,
+                    profileName = cfg.focusedBotProfile,
+                )
+            } else {
+                sessionSummaryDao.observeActiveRoster(
+                    machineId = target.first,
+                    profileName = cfg.focusedBotProfile,
+                )
+            }
+        } else {
+            val multiProfile = cfg.showOtherProfiles || cfg.appMode == AppExperienceMode.BOT_FIRST
+            if (cfg.showArchived) {
+                if (multiProfile) {
+                    sessionSummaryDao.observeArchivedRosterAllProfiles(machineId = target.first)
+                } else {
+                    sessionSummaryDao.observeArchivedRoster(
+                        machineId = target.first,
+                        profileName = target.second,
+                    )
+                }
+            } else if (multiProfile) {
+                sessionSummaryDao.observeActiveRosterAllProfiles(machineId = target.first)
+            } else {
+                sessionSummaryDao.observeActiveRoster(
                     machineId = target.first,
                     profileName = target.second,
                 )
             }
-        } else if (showOtherProfiles) {
-            sessionSummaryDao.observeActiveRosterAllProfiles(machineId = target.first)
-        } else {
-            sessionSummaryDao.observeActiveRoster(
-                machineId = target.first,
-                profileName = target.second,
-            )
         }
     }
 
     val uiState: StateFlow<ChatsHubUiState> = combine(
-        primaryMachineFlow,
+        combine(primaryMachineFlow, effectiveAppModeFlow) { machine, appMode -> machine to appMode },
         profilesFlow,
         activeRosterFlow,
         transientState,
         gatewaySessionEngine.pendingServerRequests,
-    ) { primaryMachine, profiles, allActiveSessions, transient, pendingRequests ->
+    ) { (primaryMachine, appMode), profiles, allActiveSessions, transient, pendingRequests ->
         val profileName = primaryMachine?.activeProfileName
             ?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
             ?: MachineEntity.DEFAULT_PROFILE_NAME
         val activeProfile = profiles.firstOrNull { it.profileName == profileName }
             ?: profiles.firstOrNull()
-        val displayName = activeProfile?.displayName?.takeIf { it.isNotBlank() }
-            ?: profileName.replaceFirstChar { it.uppercase() }
+        val displayName = activeProfile?.displayLabel()
+            ?: AgentProfileEntity.formatDefaultProfileDisplayName(profileName)
         val shapeId = AgentShapeId.fromIdOrDefault(
             activeProfile?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(profileName),
         )
@@ -215,10 +279,16 @@ class ChatsHubViewModel private constructor(
             chatsSessionCompositeKey(it.profileName, it.sessionId)
         }
         val queryTrimmed = transient.searchQuery.trim()
+        val focusedBot = transient.focusedBotProfile?.takeIf { appMode == AppExperienceMode.BOT_FIRST }
         val categoryFiltered = allActiveSessions.filter { row ->
-            val profileMatches = transient.showOtherProfiles || row.profileName == profileName
+            val profileMatches = when {
+                focusedBot != null -> row.profileName == focusedBot
+                appMode == AppExperienceMode.BOT_FIRST -> true
+                else -> transient.showOtherProfiles || row.profileName == profileName
+            }
             val cronAllowed = transient.showCronSessions || !SessionCategoryClassifier.isCron(row)
-            val botAllowed = transient.showOtherProfiles || !SessionCategoryClassifier.isBot(row)
+            val botAllowed = (focusedBot == null && appMode == AppExperienceMode.CLASSIC && transient.showOtherProfiles) ||
+                !SessionCategoryClassifier.isBot(row)
             profileMatches && cronAllowed && botAllowed
         }
         val filtered = if (queryTrimmed.isEmpty()) {
@@ -241,11 +311,18 @@ class ChatsHubViewModel private constructor(
                         isArchived = existing.isArchived,
                         gitBranch = hitRow.gitBranch ?: existing.gitBranch,
                         cwd = hitRow.cwd ?: existing.cwd,
+                        workspace = hitRow.workspace ?: existing.workspace,
+                        lastReadAtEpochMs = existing.lastReadAtEpochMs,
                     )
                 } ?: hitRow
-                val profileMatches = transient.showOtherProfiles || merged.profileName == profileName
+                val profileMatches = when {
+                    focusedBot != null -> merged.profileName == focusedBot
+                    appMode == AppExperienceMode.BOT_FIRST -> true
+                    else -> transient.showOtherProfiles || merged.profileName == profileName
+                }
                 val cronAllowed = transient.showCronSessions || !SessionCategoryClassifier.isCron(merged)
-                val botAllowed = transient.showOtherProfiles || !SessionCategoryClassifier.isBot(merged)
+                val botAllowed = (focusedBot == null && appMode == AppExperienceMode.CLASSIC && transient.showOtherProfiles) ||
+                    !SessionCategoryClassifier.isBot(merged)
                 val archiveMatches = merged.isArchived == transient.showArchivedSessions
                 if (profileMatches && cronAllowed && botAllowed && archiveMatches) merged else null
             }
@@ -274,14 +351,92 @@ class ChatsHubViewModel private constructor(
         val runningProfiles = allActiveSessions
             .filter { it.isRunning }
             .mapTo(HashSet()) { it.profileName }
-        val teammates = profiles.map { profile ->
-            TeammateChipState(
-                profile = profile,
-                isRunning = profile.profileName in runningProfiles,
-                unreadInboxCount = transient.unreadInboxCountByProfile[profile.profileName] ?: 0,
-                pendingAttentionCount = attentionCountByProfile[profile.profileName] ?: 0,
-                isActiveProfile = profile.profileName == profileName,
+        val teammates = profiles
+            .sortedWith(
+                compareBy<AgentProfileEntity>(
+                    { it.profileName != profileName },
+                    { it.profileName != MachineEntity.DEFAULT_PROFILE_NAME },
+                    { it.displayLabel().lowercase(Locale.ROOT) },
+                ),
             )
+            .map { profile ->
+                TeammateChipState(
+                    profile = profile,
+                    isRunning = profile.profileName in runningProfiles,
+                    unreadInboxCount = transient.unreadInboxCountByProfile[profile.profileName] ?: 0,
+                    pendingAttentionCount = attentionCountByProfile[profile.profileName] ?: 0,
+                    isActiveProfile = profile.profileName == profileName,
+                )
+            }
+
+        val botGroups = if (appMode == AppExperienceMode.BOT_FIRST) {
+            val allByProfile = categoryFiltered.groupBy { it.profileName }
+            val filteredByProfile = filtered.groupBy { it.profileName }
+            profiles
+                .filter { transient.showHiddenBots || !it.isHidden }
+                .mapNotNull { profile ->
+                    val allProfileSessions = allByProfile[profile.profileName].orEmpty()
+                    val matchedProfileSessions = filteredByProfile[profile.profileName].orEmpty()
+                    val botNameMatches = queryTrimmed.isNotEmpty() && (
+                        profile.displayLabel().contains(queryTrimmed, ignoreCase = true) ||
+                            profile.profileName.contains(queryTrimmed, ignoreCase = true)
+                        )
+                    if (queryTrimmed.isNotEmpty() && matchedProfileSessions.isEmpty() && !botNameMatches) {
+                        return@mapNotNull null
+                    }
+                    val displayPool = if (queryTrimmed.isNotEmpty() && matchedProfileSessions.isEmpty() && botNameMatches) {
+                        allProfileSessions
+                    } else if (queryTrimmed.isNotEmpty()) {
+                        matchedProfileSessions
+                    } else {
+                        allProfileSessions
+                    }
+                    val previewCap = when {
+                        queryTrimmed.isNotEmpty() -> 10
+                        profile.isPinned || profile.profileName == MachineEntity.DEFAULT_PROFILE_NAME -> 5
+                        else -> 3
+                    }
+                    val unreadInbox = transient.unreadInboxCountByProfile[profile.profileName] ?: 0
+                    val pendingAttention = attentionCountByProfile[profile.profileName] ?: 0
+                    val isRunning = profile.profileName in runningProfiles
+                    val hasUnreadSession = allProfileSessions.any {
+                        it.lastReadAtEpochMs > 0L && it.lastActiveAtEpochMs > it.lastReadAtEpochMs
+                    }
+                    val hasUnread = unreadInbox > 0 || hasUnreadSession
+                    if (transient.showAttentionOnly && !isRunning && !hasUnread && pendingAttention == 0) {
+                        return@mapNotNull null
+                    }
+                    val latestActivityMs = maxOf(
+                        allProfileSessions.maxOfOrNull { it.lastActiveAtEpochMs } ?: 0L,
+                        profile.canonicalSessionLastActiveMs ?: 0L,
+                    )
+                    BotRosterGroup(
+                        profile = profile,
+                        recentSessions = displayPool.take(previewCap),
+                        totalSessionCount = displayPool.size,
+                        isRunning = isRunning,
+                        hasUnread = hasUnread,
+                        unreadInboxCount = unreadInbox,
+                        pendingAttentionCount = pendingAttention,
+                        latestActivityMs = latestActivityMs,
+                        isCollapsed = profile.profileName in transient.collapsedBotProfiles,
+                    )
+                }
+                .sortedWith(
+                    compareBy<BotRosterGroup>(
+                        { !it.profile.isPinned },
+                        { -it.latestActivityMs },
+                        { it.profile.profileName != MachineEntity.DEFAULT_PROFILE_NAME },
+                        { it.profile.displayLabel().lowercase(Locale.ROOT) },
+                    ),
+                )
+        } else {
+            emptyList()
+        }
+
+        val focusedBotDisplayName = focusedBot?.let { focusedName ->
+            profiles.firstOrNull { it.profileName == focusedName }?.displayLabel()
+                ?: AgentProfileEntity.formatDefaultProfileDisplayName(focusedName)
         }
 
         ChatsHubUiState(
@@ -290,8 +445,15 @@ class ChatsHubViewModel private constructor(
             activeProfileName = profileName,
             activeAgentDisplayName = displayName,
             activeAgentShapeId = shapeId,
+            appMode = appMode,
             profiles = profiles,
             teammates = teammates,
+            botGroups = botGroups,
+            hiddenBotCount = profiles.count { it.isHidden },
+            showHiddenBots = transient.showHiddenBots,
+            showAttentionOnly = transient.showAttentionOnly,
+            focusedBotProfile = focusedBot,
+            focusedBotDisplayName = focusedBotDisplayName,
             openingTeammateProfile = transient.openingTeammateProfile,
             searchQuery = transient.searchQuery,
             showCronSessions = transient.showCronSessions,
@@ -320,43 +482,75 @@ class ChatsHubViewModel private constructor(
     )
 
     init {
-        // Refresh live + stored sessions whenever machine, profile, or Connected status settles.
+        // Refresh live + stored sessions whenever machine, mode, query, or Connected status settles.
         viewModelScope.launch {
+            val fetchTargetFlow = combine(
+                primaryMachineFlow,
+                effectiveAppModeFlow,
+                transientState.map { it.focusedBotProfile }.distinctUntilChanged(),
+            ) { machine, appMode, focusedBot ->
+                when {
+                    machine == null -> null
+                    appMode == AppExperienceMode.BOT_FIRST -> machine.machineId to (focusedBot ?: "__bot_first__")
+                    else -> machine.machineId to machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                }
+            }.distinctUntilChanged()
+
             combine(
-                primaryMachineFlow.map { m ->
-                    m?.let { it.machineId to it.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } }
-                }.distinctUntilChanged(),
+                fetchTargetFlow,
                 gatewaySessionEngine.connectionState.map { it is ConnectionStatus.Connected }.distinctUntilChanged(),
                 transientState
                     .map { it.searchQuery.trim() }
                     .distinctUntilChanged()
                     .debounce { query -> if (query.isEmpty()) 0L else 180L },
-                transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
-                profilesFlow.map { list -> list.map { it.profileName } }.distinctUntilChanged(),
-            ) { target, isConnected, query, showOtherProfiles, profileNames ->
+                combine(
+                    transientState.map {
+                        Triple(it.showOtherProfiles, it.showHiddenBots, it.focusedBotProfile)
+                    }.distinctUntilChanged(),
+                    effectiveAppModeFlow,
+                ) { flags, appMode ->
+                    RosterFetchModeConfig(
+                        appMode = appMode,
+                        showOtherProfiles = flags.first,
+                        showHiddenBots = flags.second,
+                        focusedBotProfile = flags.third,
+                    )
+                }.distinctUntilChanged(),
+                profilesFlow.map { list -> list.map { it.profileName to it.isHidden } }.distinctUntilChanged(),
+            ) { target, isConnected, query, modeCfg, profileEntries ->
                 RosterFetchRequest(
                     target = target,
                     isConnected = isConnected,
                     query = query,
-                    showOtherProfiles = showOtherProfiles,
-                    profileNames = profileNames,
+                    appMode = modeCfg.appMode,
+                    showOtherProfiles = modeCfg.showOtherProfiles,
+                    showHiddenBots = modeCfg.showHiddenBots,
+                    focusedBotProfile = modeCfg.focusedBotProfile,
+                    profileNames = profileEntries
+                        .filter { modeCfg.showHiddenBots || !it.second || modeCfg.appMode != AppExperienceMode.BOT_FIRST }
+                        .map { it.first },
                 )
             }.collectLatest { req ->
+                val machine = primaryMachineFlow.value
                 if (req.target != null && req.isConnected) {
-                    val siblingProfiles = if (req.showOtherProfiles) {
-                        req.profileNames.filterNot { it == req.target.second }
-                    } else {
-                        emptyList()
+                    val primaryProfile = req.focusedBotProfile
+                        ?: machine?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                        ?: MachineEntity.DEFAULT_PROFILE_NAME
+                    val siblingProfiles = when {
+                        req.focusedBotProfile != null -> emptyList()
+                        req.appMode == AppExperienceMode.BOT_FIRST -> req.profileNames.filterNot { it == primaryProfile }
+                        req.showOtherProfiles -> req.profileNames.filterNot { it == primaryProfile }
+                        else -> emptyList()
                     }
                     fetchAndMergeRoster(
                         machineId = req.target.first,
-                        profileName = req.target.second,
+                        profileName = primaryProfile,
                         query = req.query.takeIf { it.isNotBlank() },
                         siblingProfiles = siblingProfiles,
                     )
                     refreshTeammateInboxCounts(
                         machineId = req.target.first,
-                        profileNames = req.profileNames.ifEmpty { listOf(req.target.second) },
+                        profileNames = req.profileNames.ifEmpty { listOf(primaryProfile) },
                     )
                 }
             }
@@ -371,13 +565,18 @@ class ChatsHubViewModel private constructor(
                     .map { it.searchQuery.trim() }
                     .distinctUntilChanged()
                     .debounce { query -> if (query.length < 2) 0L else 250L },
-                transientState.map { it.showOtherProfiles }.distinctUntilChanged(),
-            ) { machine, isConnected, query, showOtherProfiles ->
+                combine(
+                    transientState.map { it.showOtherProfiles to it.focusedBotProfile }.distinctUntilChanged(),
+                    effectiveAppModeFlow,
+                ) { flags, appMode -> Triple(flags.first, flags.second, appMode) }.distinctUntilChanged(),
+            ) { machine, isConnected, query, modeTuple ->
                 RemoteSearchTrigger(
                     machine = machine,
                     isConnected = isConnected,
                     query = query,
-                    showOtherProfiles = showOtherProfiles,
+                    showOtherProfiles = modeTuple.first,
+                    focusedBotProfile = modeTuple.second,
+                    appMode = modeTuple.third,
                 )
             }.collectLatest { trigger ->
                 val client = restClient
@@ -394,10 +593,10 @@ class ChatsHubViewModel private constructor(
                 }
                 transientState.update { it.copy(isSearchingRemote = true) }
                 try {
-                    val profileParam = if (trigger.showOtherProfiles) {
-                        null
-                    } else {
-                        machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                    val profileParam = when {
+                        trigger.focusedBotProfile != null -> trigger.focusedBotProfile
+                        trigger.appMode == AppExperienceMode.BOT_FIRST || trigger.showOtherProfiles -> null
+                        else -> machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
                     }
                     val resp = client.searchSessions(
                         machine = machine,
@@ -529,18 +728,28 @@ class ChatsHubViewModel private constructor(
                     }
 
                     is GatewayEvent.SessionsChanged -> {
-                        val deletedForProfile = event.payload.changes
-                            .orEmpty()
-                            .filter { it.profile.isBlank() || it.profile == profileName }
-                            .flatMap { it.deletedIds.orEmpty() }
-                        for (deletedId in deletedForProfile) {
-                            sessionSummaryDao.deleteSession(machineId, profileName, deletedId)
+                        val currentUi = uiState.value
+                        val changes = event.payload.changes.orEmpty()
+                        for (change in changes) {
+                            val changeProfile = change.profile.ifBlank { profileName }
+                            for (deletedId in change.deletedIds.orEmpty()) {
+                                sessionSummaryDao.deleteSession(machineId, changeProfile, deletedId)
+                            }
                         }
                         if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                            val siblingProfiles = if (currentUi.appMode == AppExperienceMode.BOT_FIRST) {
+                                currentUi.profiles
+                                    .filter { currentUi.showHiddenBots || !it.isHidden }
+                                    .map { it.profileName }
+                                    .filterNot { it == profileName }
+                            } else {
+                                emptyList()
+                            }
                             fetchAndMergeRoster(
                                 machineId = machineId,
                                 profileName = profileName,
                                 query = transientState.value.searchQuery.trim().takeIf { it.isNotBlank() },
+                                siblingProfiles = siblingProfiles,
                             )
                         }
                     }
@@ -676,6 +885,75 @@ class ChatsHubViewModel private constructor(
 
     fun toggleShowArchivedSessions() {
         transientState.update { it.copy(showArchivedSessions = !it.showArchivedSessions) }
+    }
+
+    fun toggleBotPinned(profileName: String) {
+        val current = uiState.value
+        val machineId = current.machineId.takeIf { it.isNotBlank() } ?: return
+        val existing = current.profiles.firstOrNull { it.profileName == profileName } ?: return
+        viewModelScope.launch {
+            agentProfileDao.setPinned(
+                machineId = machineId,
+                profileName = profileName,
+                isPinned = !existing.isPinned,
+            )
+        }
+    }
+
+    fun toggleBotHidden(profileName: String) {
+        val current = uiState.value
+        val machineId = current.machineId.takeIf { it.isNotBlank() } ?: return
+        val existing = current.profiles.firstOrNull { it.profileName == profileName } ?: return
+        val nextHidden = !existing.isHidden
+        if (nextHidden && transientState.value.focusedBotProfile == profileName) {
+            transientState.update { it.copy(focusedBotProfile = null) }
+        }
+        viewModelScope.launch {
+            agentProfileDao.setHidden(
+                machineId = machineId,
+                profileName = profileName,
+                isHidden = nextHidden,
+            )
+        }
+    }
+
+    fun toggleBotCollapsed(profileName: String) {
+        transientState.update { state ->
+            val updated = if (profileName in state.collapsedBotProfiles) {
+                state.collapsedBotProfiles - profileName
+            } else {
+                state.collapsedBotProfiles + profileName
+            }
+            state.copy(collapsedBotProfiles = updated)
+        }
+    }
+
+    fun toggleShowHiddenBots() {
+        transientState.update { it.copy(showHiddenBots = !it.showHiddenBots) }
+    }
+
+    fun toggleShowAttentionOnly() {
+        transientState.update { it.copy(showAttentionOnly = !it.showAttentionOnly) }
+    }
+
+    fun focusBotSessions(profileName: String?) {
+        val cleanProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
+        transientState.update { it.copy(focusedBotProfile = cleanProfile) }
+    }
+
+    fun markSessionRead(session: SessionSummaryEntity) {
+        viewModelScope.launch {
+            sessionSummaryDao.markRead(
+                machineId = session.machineId,
+                profileName = session.profileName,
+                sessionId = session.sessionId,
+                readAtEpochMs = maxOf(System.currentTimeMillis(), session.lastActiveAtEpochMs),
+            )
+        }
+    }
+
+    internal fun setAppModeOverrideForTesting(mode: AppExperienceMode?) {
+        transientState.update { it.copy(appModeOverride = mode) }
     }
 
     fun dismissStatusNotice() {
@@ -938,15 +1216,22 @@ class ChatsHubViewModel private constructor(
     fun refreshRoster() {
         val current = uiState.value
         if (current.machineId.isBlank()) return
-        val siblingProfiles = if (current.showOtherProfiles) {
-            current.profiles.map { it.profileName }.filterNot { it == current.activeProfileName }
-        } else {
-            emptyList()
+        val primaryProfile = current.focusedBotProfile ?: current.activeProfileName
+        val siblingProfiles = when {
+            current.focusedBotProfile != null -> emptyList()
+            current.appMode == AppExperienceMode.BOT_FIRST -> current.profiles
+                .filter { current.showHiddenBots || !it.isHidden }
+                .map { it.profileName }
+                .filterNot { it == primaryProfile }
+            current.showOtherProfiles -> current.profiles
+                .map { it.profileName }
+                .filterNot { it == primaryProfile }
+            else -> emptyList()
         }
         viewModelScope.launch {
             fetchAndMergeRoster(
                 machineId = current.machineId,
-                profileName = current.activeProfileName,
+                profileName = primaryProfile,
                 query = current.searchQuery.trim().takeIf { it.isNotBlank() },
                 siblingProfiles = siblingProfiles,
             )
@@ -955,6 +1240,7 @@ class ChatsHubViewModel private constructor(
 
     fun loadOlderSessions() {
         val current = uiState.value
+        val targetProfile = current.focusedBotProfile ?: current.activeProfileName
         val cursor = current.nextCursor?.takeIf { it.isNotBlank() } ?: return
         if (current.machineId.isBlank() || current.isLoadingOlder) return
 
@@ -965,7 +1251,7 @@ class ChatsHubViewModel private constructor(
                     machineId = current.machineId,
                     method = GatewayMethods.SESSION_LIST,
                     params = CanonicalListParams(
-                        profile = current.activeProfileName,
+                        profile = targetProfile,
                         scope = "stored",
                         picker = true,
                         limit = DEFAULT_PAGE_LIMIT,
@@ -975,14 +1261,14 @@ class ChatsHubViewModel private constructor(
                 )
                 val now = System.currentTimeMillis()
                 val existingById = sessionSummaryDao
-                    .listForProfile(current.machineId, current.activeProfileName, includeArchived = true)
+                    .listForProfile(current.machineId, targetProfile, includeArchived = true)
                     .associateBy { it.sessionId }
                 val mapped = page.sessions
                     .filter { it.effectiveSessionId.isNotBlank() }
                     .map { row ->
                         mergeRowWithExisting(
                             machineId = current.machineId,
-                            profileName = current.activeProfileName,
+                            profileName = targetProfile,
                             storedRow = row,
                             liveRow = null,
                             existing = existingById[row.effectiveSessionId],
@@ -1673,6 +1959,9 @@ class ChatsHubViewModel private constructor(
         val resolvedSource = primary.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             ?: fallback.source?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             ?: existing?.source
+        val resolvedWorkspace = primary.workspace?.takeIf { it.isNotBlank() }
+            ?: fallback.workspace?.takeIf { it.isNotBlank() }
+            ?: existing?.workspace
         val resolvedBranch = primary.gitBranch?.takeIf { it.isNotBlank() }
             ?: fallback.gitBranch?.takeIf { it.isNotBlank() }
             ?: existing?.gitBranch
@@ -1717,6 +2006,8 @@ class ChatsHubViewModel private constructor(
             isArchived = resolvedArchived,
             lastActiveAtEpochMs = resolvedLastActiveMs,
             updatedAtEpochMs = nowEpochMs,
+            workspace = resolvedWorkspace,
+            lastReadAtEpochMs = existing?.lastReadAtEpochMs ?: resolvedLastActiveMs,
         )
     }
 
@@ -1764,6 +2055,7 @@ private fun mapSearchHitToEntity(
         isArchived = hit.archived,
         lastActiveAtEpochMs = lastActiveMs,
         updatedAtEpochMs = fallbackEpochMs,
+        lastReadAtEpochMs = lastActiveMs,
     )
 }
 
@@ -1821,11 +2113,28 @@ private fun buildAttentionItems(
         .sortedByDescending { it.isHighRisk }
 }
 
+private data class RosterObserveConfig(
+    val showOtherProfiles: Boolean,
+    val showArchived: Boolean,
+    val focusedBotProfile: String?,
+    val appMode: AppExperienceMode,
+)
+
+private data class RosterFetchModeConfig(
+    val appMode: AppExperienceMode,
+    val showOtherProfiles: Boolean,
+    val showHiddenBots: Boolean,
+    val focusedBotProfile: String?,
+)
+
 private data class RosterFetchRequest(
     val target: Pair<String, String>?,
     val isConnected: Boolean,
     val query: String,
+    val appMode: AppExperienceMode,
     val showOtherProfiles: Boolean,
+    val showHiddenBots: Boolean,
+    val focusedBotProfile: String?,
     val profileNames: List<String>,
 )
 
@@ -1834,4 +2143,6 @@ private data class RemoteSearchTrigger(
     val isConnected: Boolean,
     val query: String,
     val showOtherProfiles: Boolean,
+    val focusedBotProfile: String?,
+    val appMode: AppExperienceMode,
 )
