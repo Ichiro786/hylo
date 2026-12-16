@@ -2,6 +2,31 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.3.0] - 2026-12-16
+
+### Added
+- **Persistent Teammate Threads (Phase 1)**:
+  - Upgraded Room schema to v4 (`MIGRATION_3_4`) to persist canonical bot-chat session metadata (`AgentProfileEntity` & `AgentProfileDao`), added a `TEAMMATES` strip in `ChatsHubScreen`, quick DM triggers in `AgentSwitcherSheet`, `CanonicalTeammateCoordinator`, and a `RoutineDeliveriesHeaderStrip` in `ChatThreadScreen`.
+- **Live Browser Peek & "Take Control" Handoff (Phase 2)**:
+  - Added support for `browser.handoff` requests, `BrowserStreamClient`, `BrowserCoordinateMapper`, a `FLAG_SECURE`-hardened interactive `LiveBrowserSheet` modal, and live browser session controls in **Host > Runtime > Browsers**.
+- **Event-Driven Triggers & Unified Routines (Phase 3A)**:
+  - Added REST & WebSocket integration for `/api/triggers/*` and `triggers.changed` events alongside cron routines, including an event trigger editor (`EventTriggersSheet`), dry-run filter testing, delivery history logs, and `FLAG_SECURE` signing-secret reveal/rotation.
+
+### Changed
+- **Chats Hub Navigation**: Simplified Chats Hub chrome to a single primary FAB and shortened the cleanup action to `Clean (N)`.
+- **Agents Studio Polish**:
+  - Renamed the capabilities tab to `Tools` and upgraded its sub-tabs (`Skills`, `Toolsets`, `Plugins`, `MCP`) to compact Material 3 `FilterChip`s.
+  - Added real-time local `Installed Skills` filtering alongside remote Skills Hub search with `All | Enabled | Locked` chips, a single-line `New skill` action row, deduplicated skill subtitles, and tap-to-edit `SKILL.md` split rows.
+  - Updated **Models** routing studio with collapsible `Auxiliary Task Models` (normalized Title Case titles and `Auto (inherits default)` targets), `ctx 1M` context labels, configured MoA reference model pills, structured Fallback rows, semantic Credential Pool health pills (`dead`, `exhausted`, `ready`), and eliminated duplicate active hero profiles on the **Agents** tab.
+- **Routines & Kanban UX Polish**:
+  - Updated **Routines** with a single-line search pill, `Active | Paused | Errors` status filter chips, unbroken `FlowRow` run timestamps, grouped **Channels** + **Teammate Chat** delivery targets (deduplicating `Inbox`), friendly schedule presets, single-row capitalized Blueprints category chips, and a centered Inbox empty state.
+  - Separated the Kanban board switcher from a pinned `+ Task | Dispatch | + Board` action bar, added a scrollable column-jump chip strip with automatic scroll to the first non-empty column, expanded priority presets to `0–100` (`Normal`, `Medium`, `High`, `Urgent`), and redesigned Kanban Task Detail to open in a selectable Markdown **Read View** for body and comments with an `Edit` mode toggle.
+
+### Fixed
+- **Resilient Kanban JSON Decoding**:
+  - Enabled `coerceInputValues = true` in `HyloJson`, added `FlexibleJsonSerializers`, and hardened all Kanban response models (`Wave4RoutinesModels`) against float/ISO epochs, explicit nulls, SQLite booleans/JSON strings, and map-shaped columns/links.
+  - Added safe structural-only field path diagnostics for `MalformedResponse` errors in `HermesGatewayRestClient` without leaking response bodies or credentials, cleared stale Kanban columns on board switches, and kept custom `KSerializer` implementations in `app/proguard-rules.pro` for R8 release builds.
+
 ## [1.2.3] - 2026-12-16
 
 ### Fixed
