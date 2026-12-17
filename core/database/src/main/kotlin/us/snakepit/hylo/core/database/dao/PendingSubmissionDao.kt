@@ -117,6 +117,31 @@ interface PendingSubmissionDao {
     )
 
     @Query(
+        "SELECT * FROM pending_submissions " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId " +
+            "AND status = :status " +
+            "ORDER BY createdAtEpochMs ASC",
+    )
+    suspend fun listByStatusForSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        status: PendingSubmissionStatus,
+    ): List<PendingSubmissionEntity>
+
+    @Query(
+        "DELETE FROM pending_submissions " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId " +
+            "AND status = :status",
+    )
+    suspend fun deleteByStatusForSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        status: PendingSubmissionStatus,
+    )
+
+    @Query(
         "DELETE FROM pending_submissions " +
             "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId " +
             "AND status IN ('ADMITTED', 'FAILED_NON_ADMITTED')",

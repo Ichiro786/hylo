@@ -147,8 +147,21 @@ fun MarkdownContent(
         }
     }
 
-    val astBlocks = remember(markdown) {
-        parseMarkdownBlocks(markdown)
+    val (sealedPrefix, activeTail) = remember(markdown) {
+        splitMarkdownForIncrementalParse(markdown)
+    }
+    val sealedBlocks = remember(sealedPrefix) {
+        if (sealedPrefix.isBlank()) emptyList() else parseMarkdownBlocks(sealedPrefix)
+    }
+    val tailBlocks = remember(activeTail) {
+        if (activeTail.isBlank()) emptyList() else parseMarkdownBlocks(activeTail)
+    }
+    val astBlocks = remember(sealedBlocks, tailBlocks) {
+        when {
+            sealedBlocks.isEmpty() -> tailBlocks
+            tailBlocks.isEmpty() -> sealedBlocks
+            else -> sealedBlocks + tailBlocks
+        }
     }
 
     SelectionContainer(modifier = modifier.fillMaxWidth()) {
@@ -266,6 +279,91 @@ private val sharedMarkdownParser: Parser by lazy {
 }
 
 private val MATH_FENCE_LANGUAGES = setOf("math", "latex", "tex")
+
+private val REFERENCE_LINK_DEF_REGEX = Regex("(?m)^ {0,3}\\[[^\\]]+]:")
+private val CONTINUATION_MARKER_REGEX = Regex("^(?:[-*+]|\\d+[.)])(?:\\s|$).*")
+
+internal fun splitMarkdownForIncrementalParse(markdown: String): Pair<String, String> {
+    if (markdown.length < 400 || REFERENCE_LINK_DEF_REGEX.containsMatchIn(markdown)) {
+        return "" to markdown
+    }
+    var inCodeFenceChar: Char? = null
+    var codeFenceLen = 0
+    var inMathBlock = false
+    var prevWasBlank = false
+    var candidateBlankEnd = -1
+    var lastSafeSplit = -1
+    var idx = 0
+    val len = markdown.length
+
+    while (idx < len) {
+        val lineEnd = markdown.indexOf('\n', idx).let { if (it == -1) len else it + 1 }
+        val rawLine = markdown.substring(idx, lineEnd).trimEnd('\r', '\n')
+        val trimmed = rawLine.trim()
+
+        if (inCodeFenceChar != null) {
+            val fence = rawLine.trimStart()
+            var count = 0
+            while (count < fence.length && fence[count] == inCodeFenceChar) {
+                count++
+            }
+            if (count >= codeFenceLen && fence.substring(count).isBlank()) {
+                inCodeFenceChar = null
+                codeFenceLen = 0
+            }
+            prevWasBlank = false
+        } else {
+            val leadingTrim = rawLine.trimStart()
+            val leadingSpaces = rawLine.length - leadingTrim.length
+            val fenceChar = leadingTrim.firstOrNull()?.takeIf { it == '`' || it == '~' }
+            val fenceRun = if (fenceChar != null && leadingSpaces <= 3) {
+                var c = 0
+                while (c < leadingTrim.length && leadingTrim[c] == fenceChar) c++
+                if (c >= 3 && (fenceChar == '~' || !leadingTrim.substring(c).contains('`'))) c else 0
+            } else {
+                0
+            }
+            if (fenceRun >= 3) {
+                inCodeFenceChar = fenceChar
+                codeFenceLen = fenceRun
+                prevWasBlank = false
+            } else if (!inMathBlock && trimmed == "$$") {
+                inMathBlock = true
+                prevWasBlank = false
+            } else if (inMathBlock) {
+                if (trimmed == "$$" || (trimmed.endsWith("$$") && trimmed != "$$")) {
+                    inMathBlock = false
+                }
+                prevWasBlank = false
+            } else if (trimmed.isEmpty()) {
+                if (!prevWasBlank) {
+                    candidateBlankEnd = lineEnd
+                }
+                prevWasBlank = true
+            } else {
+                if (prevWasBlank && candidateBlankEnd > 0) {
+                    val isIndented = rawLine.startsWith("\t") || leadingSpaces >= 2
+                    val isContinuation = isIndented ||
+                        leadingTrim.startsWith(">") ||
+                        leadingTrim.startsWith("|") ||
+                        CONTINUATION_MARKER_REGEX.matches(leadingTrim)
+                    if (!isContinuation) {
+                        lastSafeSplit = candidateBlankEnd
+                    }
+                }
+                prevWasBlank = false
+                candidateBlankEnd = -1
+            }
+        }
+        idx = lineEnd
+    }
+
+    return if (lastSafeSplit in 1 until len) {
+        markdown.substring(0, lastSafeSplit) to markdown.substring(lastSafeSplit)
+    } else {
+        "" to markdown
+    }
+}
 
 internal fun parseMarkdownBlocks(raw: String): List<MdBlockNode> {
     val extracted = extractMarkdownMath(raw)
@@ -572,7 +670,9 @@ private fun MarkdownBlockView(
                 3 -> MaterialTheme.typography.titleMediumEmphasized
                 else -> MaterialTheme.typography.titleSmallEmphasized
             }
-            val annotated = buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            val annotated = remember(block.inlines, colorScheme, onOpenUrl) {
+                buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            }
             Text(
                 text = annotated,
                 style = style,
@@ -582,7 +682,9 @@ private fun MarkdownBlockView(
         }
 
         is MdBlockNode.ParagraphBlock -> {
-            val annotated = buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            val annotated = remember(block.inlines, colorScheme, onOpenUrl) {
+                buildInlineAnnotatedString(block.inlines, colorScheme, onOpenUrl)
+            }
             Text(
                 text = annotated,
                 style = MaterialTheme.typography.bodyLarge.copy(
@@ -925,8 +1027,11 @@ private fun MarkdownGfmTableCard(
                 ) {
                     for (col in 0 until colCount) {
                         val cellNodes = table.headers.getOrNull(col).orEmpty()
+                        val annotatedCell = remember(cellNodes, colorScheme, onOpenUrl) {
+                            buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl)
+                        }
                         Text(
-                            text = buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl),
+                            text = annotatedCell,
                             style = MaterialTheme.typography.labelLargeEmphasized,
                             color = colorScheme.onSurface,
                             modifier = Modifier.width(132.dp),
@@ -946,8 +1051,11 @@ private fun MarkdownGfmTableCard(
                 ) {
                     for (col in 0 until colCount) {
                         val cellNodes = rowCells.getOrNull(col).orEmpty()
+                        val annotatedCell = remember(cellNodes, colorScheme, onOpenUrl) {
+                            buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl)
+                        }
                         Text(
-                            text = buildInlineAnnotatedString(cellNodes, colorScheme, onOpenUrl),
+                            text = annotatedCell,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colorScheme.onSurface,
                             modifier = Modifier.width(132.dp),

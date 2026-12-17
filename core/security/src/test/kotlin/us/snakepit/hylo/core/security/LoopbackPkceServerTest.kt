@@ -233,4 +233,44 @@ class LoopbackPkceServerTest {
             }
         }
     }
+
+    @Test(timeout = 10_000)
+    fun loopbackServer_stalledSlowlorisConnectionDoesNotBlockValidCallback() = runBlocking {
+        val server = LoopbackPkceServer()
+        // Use a long client read timeout so a blocking accept loop would hang for >4s.
+        server.start(timeoutMs = 8_000L, clientReadTimeoutMs = 4_000).use { session ->
+            val callbackDeferred = async(Dispatchers.IO) {
+                session.awaitCallback()
+            }
+
+            // Open a stalled TCP connection that sends zero bytes and holds open.
+            val stalledSocket = Socket()
+            stalledSocket.connect(InetSocketAddress("127.0.0.1", session.port), 1_000)
+            try {
+                // Immediately issue a genuine OAuth callback on a second socket; it must complete
+                // quickly without waiting 4s for the stalled socket to time out.
+                val startMs = System.currentTimeMillis()
+                val validUrl = URL(
+                    "http://127.0.0.1:${session.port}/cb?code=gw_fast_path&state=${session.challenge.state}",
+                )
+                val validConn = (validUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 1_500
+                    readTimeout = 1_500
+                }
+                assertEquals(200, validConn.responseCode)
+                validConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                validConn.disconnect()
+
+                val result = withTimeout(1_500) { callbackDeferred.await() }
+                val elapsedMs = System.currentTimeMillis() - startMs
+                assertTrue("Expected fast completion (< 2s), took ${elapsedMs}ms", elapsedMs < 2_000L)
+                assertEquals("gw_fast_path", (result as LoopbackCallbackResult.Authorized).code)
+                assertTrue(session.isClosed)
+            } finally {
+                runCatching { stalledSocket.close() }
+            }
+        }
+    }
 }

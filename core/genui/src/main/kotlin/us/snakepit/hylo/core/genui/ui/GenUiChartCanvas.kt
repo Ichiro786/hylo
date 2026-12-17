@@ -182,12 +182,15 @@ fun GenUiChartBlockView(
                     modifier = Modifier
                         .weight(1f)
                         .height(chartHeight)
-                        .pointerInput(chart) {
+                        .pointerInput(chart, yExtent) {
                             detectTapGestures { tapOffset ->
                                 val hit = resolveTappedBucket(
                                     chart = chart,
                                     tapOffset = tapOffset,
                                     canvasSize = size,
+                                    extent = yExtent ?: (0.0 to 1.0),
+                                    horizontalPadPx = 6.dp.toPx(),
+                                    verticalPadPx = 4.dp.toPx(),
                                 )
                                 selectedIndex = if (hit == selectedIndex) -1 else hit
                             }
@@ -273,15 +276,15 @@ fun GenUiChartBlockView(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val isPieOrDonut = chart.kind == ChartKind.PIE || chart.kind == ChartKind.DONUT
-                    legendItems.forEachIndexed { idx, (label, swatchColor) ->
+                    legendItems.forEach { entry ->
                         val itemModifier = if (isPieOrDonut) {
                             Modifier
                                 .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                                 .clip(HyloShapeTokens.ExtraSmall)
                                 .clickable(role = Role.Button) {
-                                    selectedIndex = if (selectedIndex == idx) -1 else idx
+                                    selectedIndex = if (selectedIndex == entry.dataIndex) -1 else entry.dataIndex
                                 }
-                                .semantics { selected = selectedIndex == idx }
+                                .semantics { selected = selectedIndex == entry.dataIndex }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                         } else {
                             Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -295,10 +298,10 @@ fun GenUiChartBlockView(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(swatchColor),
+                                    .background(entry.color),
                             )
                             Text(
-                                text = label,
+                                text = entry.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -318,32 +321,95 @@ fun GenUiChartBlockView(
     }
 }
 
-private fun buildLegendItems(
+internal data class ChartLegendEntry(
+    val label: String,
+    val color: Color,
+    val dataIndex: Int,
+)
+
+internal data class WaterfallBarSpec(
+    val start: Double,
+    val end: Double,
+    val displayValue: Double?,
+    val isPositive: Boolean,
+    val isTotal: Boolean,
+)
+
+internal fun computeWaterfallBars(
+    pts: List<us.snakepit.hylo.core.genui.model.WaterfallPointSpec>,
+): List<WaterfallBarSpec> {
+    var running = 0.0
+    var moved = false
+    return pts.map { pt ->
+        if (pt.isTotal) {
+            if (!moved && pt.value != null) {
+                running = pt.value
+            }
+            val totalVal = running
+            WaterfallBarSpec(
+                start = 0.0,
+                end = totalVal,
+                displayValue = totalVal,
+                isPositive = totalVal >= 0.0,
+                isTotal = true,
+            )
+        } else if (pt.value != null) {
+            val before = running
+            running += pt.value
+            moved = true
+            WaterfallBarSpec(
+                start = before,
+                end = running,
+                displayValue = pt.value,
+                isPositive = pt.value >= 0.0,
+                isTotal = false,
+            )
+        } else {
+            WaterfallBarSpec(
+                start = running,
+                end = running,
+                displayValue = null,
+                isPositive = true,
+                isTotal = false,
+            )
+        }
+    }
+}
+
+internal fun buildLegendItems(
     chart: GenUiBlock.Chart,
     palette: GenUiColorPalette,
-): List<Pair<String, Color>> {
+): List<ChartLegendEntry> {
     if (chart.kind == ChartKind.PIE || chart.kind == ChartKind.DONUT) {
         val values = chart.series.firstOrNull()?.data.orEmpty()
         val positiveTotal = values.filterNotNull().filter { it > 0.0 }.sum().takeIf { it > 0.0 } ?: return emptyList()
         return chart.xLabels.mapIndexedNotNull { i, label ->
             val v = values.getOrNull(i)?.takeIf { it > 0.0 } ?: return@mapIndexedNotNull null
             val pct = ((v / positiveTotal) * 100.0).toInt()
-            "$label ($pct%)" to palette.seriesColor(i)
+            ChartLegendEntry(
+                label = "$label ($pct%)",
+                color = palette.seriesColor(i),
+                dataIndex = i,
+            )
         }
     }
     if (chart.kind == ChartKind.WATERFALL) {
         return listOf(
-            "Increase" to palette.good,
-            "Decrease" to palette.bad,
-            "Total" to palette.seriesColor(0),
+            ChartLegendEntry("Increase", palette.good, 0),
+            ChartLegendEntry("Decrease", palette.bad, 1),
+            ChartLegendEntry("Total", palette.seriesColor(0), 2),
         )
     }
     return chart.series.mapIndexed { idx, s ->
-        s.name to palette.seriesColor(idx)
+        ChartLegendEntry(
+            label = s.name,
+            color = palette.seriesColor(idx),
+            dataIndex = idx,
+        )
     }
 }
 
-private fun computeChartNumericExtent(chart: GenUiBlock.Chart): Pair<Double, Double>? {
+internal fun computeChartNumericExtent(chart: GenUiBlock.Chart): Pair<Double, Double>? {
     val values = mutableListOf<Double>()
     when (chart.kind) {
         ChartKind.PIE, ChartKind.DONUT -> return null
@@ -366,16 +432,11 @@ private fun computeChartNumericExtent(chart: GenUiBlock.Chart): Pair<Double, Dou
             }
         }
         ChartKind.WATERFALL -> {
-            var running = 0.0
             values += 0.0
-            chart.series.firstOrNull()?.waterfallPoints.orEmpty().forEach { p ->
-                if (p.isTotal) {
-                    if (p.value != null && running == 0.0) running = p.value
-                    values += running
-                } else if (p.value != null) {
-                    running += p.value
-                    values += running
-                }
+            val pts = chart.series.firstOrNull()?.waterfallPoints.orEmpty()
+            computeWaterfallBars(pts).forEach { bar ->
+                values += bar.start
+                values += bar.end
             }
         }
         ChartKind.RANGE -> {
@@ -404,19 +465,24 @@ private fun computeChartNumericExtent(chart: GenUiBlock.Chart): Pair<Double, Dou
     return minV to maxV
 }
 
-private fun resolveTappedBucket(
+internal fun resolveTappedBucket(
     chart: GenUiBlock.Chart,
     tapOffset: Offset,
     canvasSize: IntSize,
+    extent: Pair<Double, Double> = computeChartNumericExtent(chart) ?: (0.0 to 1.0),
+    horizontalPadPx: Float = 0f,
+    verticalPadPx: Float = 0f,
 ): Int {
     if (canvasSize.width <= 0 || canvasSize.height <= 0) return -1
+    val w = canvasSize.width.toFloat()
+    val h = canvasSize.height.toFloat()
     when (chart.kind) {
         ChartKind.PIE, ChartKind.DONUT -> {
             val values = chart.series.firstOrNull()?.data.orEmpty()
             val total = values.filterNotNull().filter { it > 0.0 }.sum()
             if (total <= 0.0) return -1
-            val cx = canvasSize.width / 2f
-            val cy = canvasSize.height / 2f
+            val cx = w / 2f
+            val cy = h / 2f
             val dx = tapOffset.x - cx
             val dy = tapOffset.y - cy
             val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 90.0 + 360.0) % 360.0
@@ -427,22 +493,52 @@ private fun resolveTappedBucket(
                 if (angleDeg in acc..(acc + sweep)) return i
                 acc += sweep
             }
-            return 0
+            return -1
         }
         ChartKind.HBAR -> {
-            val count = chart.xLabels.size.coerceAtLeast(1)
-            val bucket = ((tapOffset.y / canvasSize.height.toFloat()) * count).toInt()
+            val count = chart.xLabels.size
+            if (count <= 0) return -1
+            val bucket = ((tapOffset.y / h) * count).toInt()
+            return bucket.coerceIn(0, count - 1)
+        }
+        ChartKind.WATERFALL -> {
+            val count = chart.series.firstOrNull()?.waterfallPoints?.size ?: 0
+            if (count <= 0) return -1
+            val bucket = ((tapOffset.x / w) * count).toInt()
             return bucket.coerceIn(0, count - 1)
         }
         ChartKind.SCATTER -> {
             val pts = chart.series.flatMap { it.scatterPoints }
             if (pts.isEmpty()) return -1
-            val ratio = (tapOffset.x / canvasSize.width.toFloat()).coerceIn(0f, 0.999f)
-            return (ratio * pts.size).toInt().coerceIn(0, pts.lastIndex)
+            var minX = pts.minOf { it.x }
+            var maxX = pts.maxOf { it.x }
+            if (abs(maxX - minX) < 1e-9) {
+                minX -= 1.0
+                maxX += 1.0
+            }
+            val xSpan = maxX - minX
+            val (minV, maxV) = extent
+            val ySpan = (maxV - minV).takeIf { it > 1e-9 } ?: 1.0
+            val usableW = (w - 2f * horizontalPadPx).coerceAtLeast(1f)
+            val usableH = (h - 2f * verticalPadPx).coerceAtLeast(1f)
+            var bestIdx = -1
+            var bestDist = Double.POSITIVE_INFINITY
+            pts.forEachIndexed { idx, pt ->
+                val pyVal = pt.y ?: return@forEachIndexed
+                val px = (((pt.x - minX) / xSpan).coerceIn(0.0, 1.0) * usableW + horizontalPadPx).toFloat()
+                val py = (h - (((pyVal - minV) / ySpan).coerceIn(0.0, 1.0) * usableH) - verticalPadPx).toFloat()
+                val dist = hypot((tapOffset.x - px).toDouble(), (tapOffset.y - py).toDouble())
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = idx
+                }
+            }
+            return bestIdx
         }
         else -> {
-            val count = chart.xLabels.size.coerceAtLeast(1)
-            val bucket = ((tapOffset.x / canvasSize.width.toFloat()) * count).toInt()
+            val count = chart.xLabels.size
+            if (count <= 0) return -1
+            val bucket = ((tapOffset.x / w) * count).toInt()
             return bucket.coerceIn(0, count - 1)
         }
     }
@@ -467,7 +563,9 @@ private fun buildChartReadoutText(
         ChartKind.WATERFALL -> {
             val pts = chart.series.firstOrNull()?.waterfallPoints ?: return null
             val pt = pts.getOrNull(selectedIndex) ?: return null
-            val valStr = pt.value?.let { GenUiNumberFormatter.formatWithUnit(GenUiNumberFormatter.formatNumber(it), unit) }
+            val bar = computeWaterfallBars(pts).getOrNull(selectedIndex)
+            val displayVal = if (pt.isTotal) bar?.end ?: pt.value else pt.value
+            val valStr = displayVal?.let { GenUiNumberFormatter.formatWithUnit(GenUiNumberFormatter.formatNumber(it), unit) }
                 ?: if (pt.isTotal) "Total" else "–"
             "${pt.label}: $valStr"
         }
@@ -645,30 +743,25 @@ private fun DrawScope.drawChartByKind(
 
         ChartKind.WATERFALL -> {
             val pts = chart.series.firstOrNull()?.waterfallPoints.orEmpty()
-            val count = pts.size.coerceAtLeast(1)
+            val bars = computeWaterfallBars(pts)
+            val count = bars.size.coerceAtLeast(1)
             val slotW = w / count
             val barW = slotW * 0.66f
-            var running = 0.0
-            var moved = false
-            pts.forEachIndexed { i, pt ->
+            bars.forEachIndexed { i, bar ->
                 val x = i * slotW + (slotW - barW) / 2f
-                if (pt.isTotal) {
-                    if (!moved && pt.value != null) running = pt.value
+                if (bar.isTotal) {
                     val y0 = yFor(0.0)
-                    val y1 = yFor(running)
+                    val y1 = yFor(bar.end)
                     drawRoundRect(
                         color = palette.seriesColor(0),
                         topLeft = Offset(x, min(y0, y1)),
                         size = Size(barW, max(2.dp.toPx(), abs(y1 - y0))),
                         cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
                     )
-                } else if (pt.value != null) {
-                    val before = running
-                    running += pt.value
-                    moved = true
-                    val y0 = yFor(before)
-                    val y1 = yFor(running)
-                    val toneColor = if (pt.value >= 0.0) palette.good else palette.bad
+                } else if (bar.displayValue != null) {
+                    val y0 = yFor(bar.start)
+                    val y1 = yFor(bar.end)
+                    val toneColor = if (bar.isPositive) palette.good else palette.bad
                     drawRoundRect(
                         color = toneColor,
                         topLeft = Offset(x, min(y0, y1)),

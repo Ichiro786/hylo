@@ -1,7 +1,11 @@
 package us.snakepit.hylo.ui.onboarding
 
+import androidx.compose.runtime.Immutable
 import us.snakepit.hylo.core.network.GatewayHostProbe
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+import us.snakepit.hylo.core.protocol.NousCloudAgent
+import us.snakepit.hylo.core.protocol.NousDeviceCodeResponse
+import us.snakepit.hylo.core.protocol.NousPortalOrg
 
 object OnboardingTestTags {
     const val HERO_CARD = "onboarding_hero_card"
@@ -14,6 +18,8 @@ object OnboardingTestTags {
     const val CHECK_HOST_BUTTON = "check_host_button"
     const val BATTERY_OPTIMIZATION_CARD = "onboarding_battery_optimization_card"
     const val BATTERY_OPTIMIZATION_BUTTON = "onboarding_battery_optimization_button"
+    const val NOTIFICATION_PERMISSION_CARD = "onboarding_notification_permission_card"
+    const val NOTIFICATION_PERMISSION_BUTTON = "onboarding_notification_permission_button"
     const val PROBE_ERROR_CARD = "onboarding_probe_error_card"
     const val PROVIDER_CARD_PREFIX = "provider_card_"
     const val CANCEL_PKCE_BUTTON = "cancel_pkce_button"
@@ -21,7 +27,36 @@ object OnboardingTestTags {
     const val SESSION_TOKEN_INPUT = "session_token_input"
     const val VERIFY_SESSION_TOKEN_BUTTON = "verify_session_token_button"
     const val DISMISS_SESSION_TOKEN_SHEET_BUTTON = "dismiss_session_token_sheet_button"
+
+    // Nous Portal & Hermes Cloud Agents
+    const val NOUS_PORTAL_CARD = "onboarding_nous_portal_card"
+    const val NOUS_PORTAL_SIGN_IN_BUTTON = "onboarding_nous_portal_sign_in_button"
+    const val NOUS_PORTAL_DEVICE_CODE_CARD = "onboarding_nous_portal_device_code_card"
+    const val NOUS_PORTAL_USER_CODE_TEXT = "onboarding_nous_portal_user_code"
+    const val NOUS_PORTAL_OPEN_BROWSER_BUTTON = "onboarding_nous_portal_open_browser_button"
+    const val NOUS_PORTAL_CANCEL_LOGIN_BUTTON = "onboarding_nous_portal_cancel_login_button"
+    const val NOUS_PORTAL_SIGN_OUT_BUTTON = "onboarding_nous_portal_sign_out_button"
+    const val NOUS_PORTAL_REFRESH_AGENTS_BUTTON = "onboarding_nous_portal_refresh_agents_button"
+    const val NOUS_PORTAL_ORG_CHIP_PREFIX = "onboarding_nous_portal_org_"
+    const val NOUS_PORTAL_AGENT_ROW_PREFIX = "onboarding_nous_portal_agent_"
+    const val NOUS_PORTAL_CONNECT_AGENT_PREFIX = "onboarding_nous_portal_connect_agent_"
 }
+
+@Immutable
+data class NousPortalOnboardingState(
+    val isSignedIn: Boolean = false,
+    val accountLabel: String = "",
+    val selectedOrgName: String? = null,
+    val selectedOrgId: String? = null,
+    val availableOrgs: List<NousPortalOrg> = emptyList(),
+    val needsOrgSelection: Boolean = false,
+    val isStartingLogin: Boolean = false,
+    val activeDeviceCode: NousDeviceCodeResponse? = null,
+    val isLoadingAgents: Boolean = false,
+    val cloudAgents: List<NousCloudAgent> = emptyList(),
+    val connectingAgentId: String? = null,
+    val errorMessage: String? = null,
+)
 
 data class OnboardingProviderPresentation(
     val title: String,
@@ -74,6 +109,7 @@ data class OnboardingUiState(
     val statusNotice: String? = null,
     val lastAttemptedProvider: AuthProviderDescriptor? = null,
     val completedMachineId: String? = null,
+    val nousPortal: NousPortalOnboardingState = NousPortalOnboardingState(),
 ) {
     override fun toString(): String =
         "OnboardingUiState(reauthMachineId=$reauthMachineId, urlInput=$urlInput, " +

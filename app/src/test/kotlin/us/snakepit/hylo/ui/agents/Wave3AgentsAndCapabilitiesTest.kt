@@ -34,6 +34,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -689,5 +690,140 @@ class Wave3AgentsAndCapabilitiesTest {
         awaitCondition("reload.mcp RPC sent") {
             receivedRpcFrames.any { it["method"]?.jsonPrimitive?.content == GatewayMethods.RELOAD_MCP }
         }
+    }
+
+    @Test
+    fun switchingProfile_resetsStudioWorkingStateAndBlocksPartialLoadDestructiveSaves() {
+        runBlocking { seedMachineAndProfiles() }
+        val vm = mountStudio()
+        awaitCondition("connected") { sessionEngine.connectionState.value is ConnectionStatus.Connected }
+
+        composeTestRule.onNodeWithTag("${AgentsStudioTestTags.TAB_PREFIX}${AgentsStudioTab.MODELS.name}").performClick()
+        awaitCondition("models loaded") { vm.uiState.value.modelProviders.isNotEmpty() }
+
+        vm.openNewSkillEditor()
+        awaitCondition("skill editor opened") { vm.uiState.value.skillEditor != null }
+
+        // Switching active profile on same host resets stale studio state & editor
+        runBlocking {
+            val current = database.machineDao().getPrimaryMachine()!!
+            database.machineDao().upsertAsPrimary(current.copy(activeProfileName = "researcher"))
+        }
+        awaitCondition("studio switched to researcher and cleared stale state") {
+            vm.uiState.value.activeProfileName == "researcher" &&
+                vm.uiState.value.skillEditor == null
+        }
+
+        // Simulate partial /api/config/raw failure while keeping other model calls healthy -> saveFallbackProviders must refuse
+        val prevDispatcher = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.startsWith("/api/config") == true && request.method == "GET") {
+                    return MockResponse().setResponseCode(500).setBody("""{"detail":"config read failed"}""")
+                }
+                return prevDispatcher.dispatch(request)
+            }
+        }
+        vm.refreshModelRouting(forceModelRefresh = false)
+        awaitCondition("model routing reload finished after config failure") {
+            !vm.uiState.value.isLoadingModels
+        }
+        val putCallsBefore = receivedRestRequests.count { it.first.startsWith("PUT /api/config") }
+        vm.saveFallbackProviders(emptyList())
+        assertTrue(vm.uiState.value.isErrorNotice)
+        assertEquals(putCallsBefore, receivedRestRequests.count { it.first.startsWith("PUT /api/config") })
+    }
+
+    @Test
+    fun groupRooms_paginatedLogDrainsHasMoreAndEditMembersPreservesHandlesIdsTargetsAndRemote() {
+        runBlocking { seedMachineAndProfiles() }
+        val wsHolder = AtomicReference<WebSocket?>(null)
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                trackedSockets.add(webSocket)
+                wsHolder.set(webSocket)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true,"session_authority":true,"replay_epoch":"ep-room"}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = HyloJson.parseToJsonElement(text).jsonObject
+                receivedRpcFrames.add(frame)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val params = frame["params"]?.jsonObject
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"capabilities_result":{"server_requests":[]},"skin_etag":"","per_session_replay":[],"open_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-w3","profile_id":"default","authority_epoch":5,"capabilities":["sessions-v1"]}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Default","is_default":true}]}}""",
+                    )
+                    GatewayMethods.GROUPS_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"rooms":[{"room_id":"room_remote","name":"Remote Guild","members":[{"member_id":"lead_custom_id","profile":"default","handle":"architect","display_name":"Default"},{"member_id":"rem-sage-1","profile":"remote_sage","handle":"sage_peer","display_name":"Remote Sage","target":{"kind":"remote","profile":"remote_sage","peer_id":"peer-9"}}],"revision":4}]}}""",
+                    )
+                    GatewayMethods.GROUPS_STATE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"room":{"room_id":"room_remote","name":"Remote Guild","members":[{"member_id":"lead_custom_id","profile":"default","handle":"architect","display_name":"Default"},{"member_id":"rem-sage-1","profile":"remote_sage","handle":"sage_peer","display_name":"Remote Sage","target":{"kind":"remote","profile":"remote_sage","peer_id":"peer-9"}}],"revision":4},"driver_status":{"running":false,"working":false,"blocked":false,"pending_actions":[],"member_activity":[]},"context":{"purpose":"","notes":"","routing":"everyone","lead_member_id":""},"change_events":true}}""",
+                    )
+                    GatewayMethods.GROUPS_LOG -> {
+                        val sinceSeq = params?.get("since_seq")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                        val body = if (sinceSeq == 0L) {
+                            """{"events":[{"room_id":"room_remote","seq":1,"event_id":"e1","kind":"message.member","actor":{"kind":"member","id":"lead_custom_id","profile":"default","display_name":"Default"},"payload":{"text":"One"}}],"cursor":1,"latest_seq":3,"has_more":true}"""
+                        } else {
+                            """{"events":[{"room_id":"room_remote","seq":2,"event_id":"e2","kind":"message.member","actor":{"kind":"member","id":"rem-sage-1","profile":"remote_sage","display_name":"Remote Sage"},"payload":{"text":"Two"}},{"room_id":"room_remote","seq":3,"event_id":"e3","kind":"message.member","actor":{"kind":"member","id":"lead_custom_id","profile":"default","display_name":"Default"},"payload":{"text":"Three"}}],"cursor":3,"latest_seq":3,"has_more":false}"""
+                        }
+                        webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":$body}""")
+                    }
+                    GatewayMethods.GROUPS_MEMBERS_UPDATE -> {
+                        val members = params?.get("members")?.toString() ?: "[]"
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"room":{"room_id":"room_remote","name":"Remote Guild","members":$members,"revision":5}}}""",
+                        )
+                    }
+                }
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse().setResponseCode(200).setBody("""{"ticket":"wst-r"}""")
+                "/api/ws" -> MockResponse().setHeader("Sec-WebSocket-Protocol", "hermes.gateway.v1").withWebSocketUpgrade(listener)
+                else -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+            }
+        }
+
+        val vm = mountStudio()
+        awaitCondition("connected") { sessionEngine.connectionState.value is ConnectionStatus.Connected }
+        composeTestRule.onNodeWithTag("${AgentsStudioTestTags.TAB_PREFIX}${AgentsStudioTab.ROOMS.name}").performClick()
+        awaitCondition("remote guild listed") { vm.uiState.value.rooms.any { it.roomId == "room_remote" } }
+
+        composeTestRule.onNodeWithTag("${AgentsStudioTestTags.ROOM_ROW_PREFIX}room_remote").performClick()
+        awaitCondition("all 3 paginated room events loaded without skipping seq 2") {
+            vm.uiState.value.activeRoomEvents.size == 3 &&
+                vm.uiState.value.activeRoomEvents.any { it.seq == 2L } &&
+                vm.uiState.value.activeRoomCursor == 3L
+        }
+
+        // Open Settings -> Edit Members -> Save members immediately without unchecking uncached remote_sage
+        composeTestRule.onNodeWithTag(AgentsStudioTestTags.ROOM_MEMBERS_BUTTON).performClick()
+        composeTestRule.onNodeWithText("Edit members").performClick()
+        composeTestRule.onNodeWithTag(AgentsStudioTestTags.ROOM_CREATE_SUBMIT_BUTTON).performClick()
+
+        awaitCondition("groups.members.update preserves custom handle, memberId, target, and remote member") {
+            receivedRpcFrames.any { it["method"]?.jsonPrimitive?.content == GatewayMethods.GROUPS_MEMBERS_UPDATE }
+        }
+        val membersArray = receivedRpcFrames.last {
+            it["method"]?.jsonPrimitive?.content == GatewayMethods.GROUPS_MEMBERS_UPDATE
+        }["params"]!!.jsonObject["members"]!!.jsonArray
+        assertEquals(2, membersArray.size)
+        val rawMembersStr = membersArray.toString()
+        assertTrue(rawMembersStr.contains("\"member_id\":\"lead_custom_id\""))
+        assertTrue(rawMembersStr.contains("\"handle\":\"architect\""))
+        assertTrue(rawMembersStr.contains("\"member_id\":\"rem-sage-1\""))
+        assertTrue(rawMembersStr.contains("\"profile\":\"remote_sage\""))
+        assertTrue(rawMembersStr.contains("\"handle\":\"sage_peer\""))
+        assertTrue(rawMembersStr.contains("\"peer_id\":\"peer-9\""))
     }
 }

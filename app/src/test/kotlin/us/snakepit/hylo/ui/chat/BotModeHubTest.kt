@@ -42,6 +42,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,6 +61,7 @@ import us.snakepit.hylo.core.database.prefs.AppExperienceMode
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
@@ -536,5 +538,78 @@ class BotModeHubTest {
         }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue("Condition timed out after ${timeoutMs}ms", predicate())
+    }
+
+    @Test
+    fun chatsHub_messageStartAndCompleteUpdateIsRunningAcrossNonActiveProfiles() {
+        runBlocking {
+            val machine = MachineEntity(
+                machineId = "m1",
+                displayName = "Hub Host",
+                baseUrl = "http://127.0.0.1:${server.port}",
+                authKind = AuthKind.SESSION_TOKEN,
+                authProviderName = "token",
+                allowPrivateCleartext = true,
+                activeProfileName = "default",
+                isPrimary = true,
+                createdAtEpochMs = 1_000L,
+            )
+            database.machineDao().upsertAsPrimary(machine)
+            vault.saveSessionToken("m1", "tok-1")
+            database.agentProfileDao().upsertAll(
+                listOf(sampleProfile("default", "Default"), sampleProfile("research", "Research")),
+            )
+            database.sessionSummaryDao().upsert(
+                sampleSession(profileName = "research", sessionId = "sess-r1", title = "Research thread"),
+            )
+        }
+
+        val chatsHubVm = ChatsHubViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            sessionSummaryDao = database.sessionSummaryDao(),
+            gatewaySessionEngine = sessionEngine,
+            genUiLivingBoardRegistry = GenUiLivingBoardRegistry(),
+            preferencesRepository = preferencesRepository,
+        )
+        val collectJob = engineScope.launch { chatsHubVm.uiState.collect { } }
+        try {
+            sessionEngine.connect("m1")
+            waitUntil {
+                sessionEngine.connectionState.value is ConnectionStatus.Connected &&
+                    trackedSockets.isNotEmpty()
+            }
+
+            val ws = trackedSockets.last()
+            ws.send(
+                """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-r1","payload":{"display_text":"Working"}}}""",
+            )
+            waitUntil {
+                runBlocking {
+                    database.sessionSummaryDao().getSession("m1", "research", "sess-r1")?.isRunning == true
+                }
+            }
+            assertTrue(
+                runBlocking {
+                    database.sessionSummaryDao().getSession("m1", "research", "sess-r1")?.isRunning == true
+                },
+            )
+
+            ws.send(
+                """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-r1","payload":{"text":"Done"}}}""",
+            )
+            waitUntil {
+                runBlocking {
+                    database.sessionSummaryDao().getSession("m1", "research", "sess-r1")?.isRunning == false
+                }
+            }
+            assertFalse(
+                runBlocking {
+                    database.sessionSummaryDao().getSession("m1", "research", "sess-r1")?.isRunning ?: true
+                },
+            )
+        } finally {
+            collectJob.cancel()
+        }
     }
 }

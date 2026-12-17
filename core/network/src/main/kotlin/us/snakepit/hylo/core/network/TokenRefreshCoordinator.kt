@@ -23,6 +23,7 @@ import us.snakepit.hylo.core.protocol.AuthErrorResponse
 import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.protocol.NativeRefreshRequest
 import us.snakepit.hylo.core.protocol.NativeTokenResponse
+import us.snakepit.hylo.core.protocol.NousPortalDefaults
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
@@ -82,6 +83,7 @@ class TokenRefreshCoordinator(
     private val endpointSecurityValidator: EndpointSecurityValidator,
     private val json: Json = HyloJson,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val cloudPassMinter: (suspend (cloudAgentId: String) -> AuthRefreshOutcome)? = null,
 ) {
     private val httpClient: OkHttpClient = okHttpClient.newBuilder()
         .enforceCleartextEndpointSecurity(endpointSecurityValidator)
@@ -149,6 +151,42 @@ class TokenRefreshCoordinator(
                     provider = current.provider.orEmpty(),
                     userId = current.userId.orEmpty(),
                 )
+            }
+
+            if (current.provider == CredentialVault.NOUS_CLOUD_PASS_PROVIDER &&
+                !current.cloudAgentId.isNullOrBlank()
+            ) {
+                val minter = cloudPassMinter
+                if (minter == null) {
+                    credentialVault.clearAuthTokens(machineId)
+                    return@withLock emitSessionExpired(
+                        machineId = machineId,
+                        error = "session_expired",
+                        detail = "Nous Portal sign-in required to renew Cloud machine access.",
+                    )
+                }
+                return@withLock when (val outcome = minter(current.cloudAgentId!!)) {
+                    is AuthRefreshOutcome.Refreshed -> {
+                        credentialVault.saveCloudAgentPass(
+                            machineId = machineId,
+                            accessToken = outcome.accessToken,
+                            expiresAtEpochSeconds = outcome.expiresAtEpochSeconds,
+                            cloudAgentId = current.cloudAgentId!!,
+                            portalBaseUrl = current.portalBaseUrl ?: NousPortalDefaults.DEFAULT_PORTAL_URL,
+                            userId = outcome.userId.ifBlank { current.userId },
+                        )
+                        outcome
+                    }
+                    is AuthRefreshOutcome.SessionExpired -> {
+                        credentialVault.clearAuthTokens(machineId)
+                        emitSessionExpired(
+                            machineId = machineId,
+                            error = outcome.error,
+                            detail = outcome.detail,
+                        )
+                    }
+                    is AuthRefreshOutcome.TransientFailure -> outcome
+                }
             }
 
             if (currentRefresh.isNullOrEmpty()) {

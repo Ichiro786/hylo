@@ -88,6 +88,6 @@ class HyloQuickSettingsTileService : TileService() {
     }
 
     companion object {
-        private const val REQUEST_CODE_QS_TILE: Int = 5301
+        internal const val REQUEST_CODE_QS_TILE: Int = 5350
     }
 }

@@ -3,12 +3,15 @@ package us.snakepit.hylo.core.network
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.cash.turbine.test
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -1617,5 +1620,609 @@ class GatewaySessionEngineTest {
         assertTrue("Expected TransientFailure on truncated oversized payload, got $outcome", outcome is AuthRefreshOutcome.TransientFailure)
         val transient = outcome as AuthRefreshOutcome.TransientFailure
         assertTrue(transient.error is GatewayNetworkError.MalformedResponse)
+    }
+
+    @Test
+    fun sessionExpiredDuringHandshake_keepsReauthRequiredWithoutOverwritingConnected() = runTest {
+        val machine = seedMachine(accessToken = "at_expiring", refreshToken = "rt_expiring")
+        val wsListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"per_session_replay":[],"open_requests":[]}}""",
+                    )
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-exp","profile_id":"default","authority_epoch":1,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    // Empty profiles triggers fallback REST GET /api/profiles
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[]}}""",
+                    )
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_exp","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(wsListener)
+                "/api/profiles", "/auth/native/refresh" -> MockResponse()
+                    .setResponseCode(401)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":"invalid_grant","detail":"Session revoked"}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+        )
+        try {
+            engine.connect(machine.machineId)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (engine.connectionState.value !is ConnectionStatus.ReauthRequired && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "Expected ReauthRequired when fallback /api/profiles expires session, got ${engine.connectionState.value}",
+                engine.connectionState.value is ConnectionStatus.ReauthRequired,
+            )
+            // Ensure no delayed reconnect/handshake write overwrites ReauthRequired
+            Thread.sleep(150)
+            assertTrue(engine.connectionState.value is ConnectionStatus.ReauthRequired)
+        } finally {
+            engine.disconnect()
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun clientHello_serializesLiveEventsAndServerRequestsAfterReplayHydration() = runTest {
+        val machine = seedMachine()
+        val observedEvents = CopyOnWriteArrayList<Long>()
+        val wsListener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> {
+                        webSocket.send(
+                            """
+                            {
+                              "jsonrpc": "2.0",
+                              "id": "$id",
+                              "result": {
+                                "open_requests": [
+                                  {"id": "srq-replayed", "method": "approval", "params": {"session_id": "s-ord", "request_id": "srq-replayed", "command": "ls"}}
+                                ],
+                                "per_session_replay": [
+                                  {
+                                    "session_id": "s-ord",
+                                    "replay_epoch": "ep-ord",
+                                    "last_sequence": 1,
+                                    "latest_seq": 1,
+                                    "events": [
+                                      {"seq": 1, "type": "message.delta", "session_id": "s-ord", "payload": {"turn_id": "t1", "segment": 0, "offset": 0, "text": "hello "}}
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                        // Immediately follow with live seq=2 and live server request in the same reader burst
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"s-ord","seq":2,"replay_epoch":"ep-ord","payload":{"turn_id":"t1","segment":0,"offset":6,"text":"world"}}}""",
+                        )
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","id":"srq-live","method":"approval","params":{"session_id":"s-ord","request_id":"srq-live","command":"pwd"}}""",
+                        )
+                    }
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-ord","profile_id":"default","authority_epoch":1,"capabilities":[],"session_create":{"sources":[],"parameters":[]}}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                    )
+                }
+            }
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_ord","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(wsListener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+        )
+        engine.updateSessionCursor(machine.machineId, "s-ord", seq = 0L, epoch = "ep-ord")
+        val collectorJob = engineScope.launch {
+            engine.events.collect { env ->
+                env.seq?.let { observedEvents += it }
+            }
+        }
+        try {
+            engine.connect(machine.machineId)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while ((observedEvents.size < 2 || engine.pendingServerRequests.value.size < 2) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertEquals(listOf(1L, 2L), observedEvents.toList())
+            val pendingIds = engine.pendingServerRequests.value.map { it.id }.toSet()
+            assertTrue(pendingIds.contains("srq-replayed"))
+            assertTrue(pendingIds.contains("srq-live"))
+        } finally {
+            collectorJob.cancel()
+            engine.disconnect()
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun disconnectDuringConnecting_fencesInFlightTicketFromClobberingDisconnected() = runTest {
+        val machine = seedMachine()
+        val ticketGate = java.util.concurrent.CountDownLatch(1)
+        val ticketStarted = java.util.concurrent.CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
+                "/api/auth/ws-ticket" -> {
+                    ticketStarted.countDown()
+                    ticketGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    MockResponse()
+                        .setResponseCode(401)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"detail":"stale"}""")
+                }
+                "/auth/native/refresh" -> MockResponse()
+                    .setResponseCode(401)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":"invalid_grant"}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+        )
+        try {
+            engine.connect(machine.machineId)
+            assertTrue(ticketStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            engine.disconnect()
+            ticketGate.countDown()
+            Thread.sleep(150)
+            assertEquals(ConnectionStatus.Disconnected, engine.connectionState.value)
+        } finally {
+            ticketGate.countDown()
+            engine.disconnect()
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun ws4401_passesFailedAccessTokenToSingleflightRefresh_avoidingDuplicateRefresh() = runTest {
+        val machine = seedMachine(accessToken = "at_initial", refreshToken = "rt_initial")
+        val refreshCalls = AtomicInteger(0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path?.substringBefore('?')
+                return when (path) {
+                    "/auth/native/refresh" -> {
+                        refreshCalls.incrementAndGet()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """{"access_token":"at_rotated_ws","refresh_token":"rt_rotated_ws","expires_in":3600}""",
+                            )
+                    }
+                    "/api/auth/ws-ticket" -> {
+                        val ticket = if (request.getHeader("Authorization") == "Bearer at_rotated_ws") {
+                            "wst_fresh"
+                        } else {
+                            "wst_stale"
+                        }
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"ticket":"$ticket","ttl_seconds":30}""")
+                    }
+                    "/api/ws" -> {
+                        val proto = request.getHeader("Sec-WebSocket-Protocol").orEmpty()
+                        val isFresh = proto.contains("wst_fresh")
+                        MockResponse()
+                            .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                            .withWebSocketUpgrade(
+                                object : ServerWsListener() {
+                                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                                        super.onOpen(webSocket, response)
+                                        if (!isFresh) {
+                                            webSocket.close(4401, "token expired")
+                                        } else {
+                                            webSocket.send(
+                                                """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":false}}}""",
+                                            )
+                                        }
+                                    }
+
+                                    override fun onMessage(webSocket: WebSocket, text: String) {
+                                        val frame = parseJson(text)
+                                        val id = frame["id"]?.jsonPrimitive?.content ?: return
+                                        when (frame["method"]?.jsonPrimitive?.content) {
+                                            GatewayMethods.CLIENT_CAPABILITIES -> webSocket.send(
+                                                """{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""",
+                                            )
+                                            GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                                                """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-1","profile_id":"default","authority_epoch":1,"capabilities":[]}}""",
+                                            )
+                                            GatewayMethods.PROFILES_LIST -> webSocket.send(
+                                                """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+            initialBackoffMs = 50L,
+            jitterFactorProvider = { 0.0 },
+        )
+        try {
+            engine.connect(machine.machineId)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (engine.connectionState.value !is ConnectionStatus.Connected &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertTrue(engine.connectionState.value is ConnectionStatus.Connected)
+            assertEquals(1, refreshCalls.get())
+
+            // Calling refresh again with the already-rotated "at_initial" reuses singleflight result
+            val secondOutcome = refreshCoordinator.refresh(
+                machineId = machine.machineId,
+                baseUrl = baseUrl(),
+                allowPrivateCleartext = true,
+                failedAccessToken = "at_initial",
+            )
+            assertTrue(secondOutcome is AuthRefreshOutcome.Refreshed)
+            assertEquals(1, refreshCalls.get())
+        } finally {
+            engine.disconnect()
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun epochChanged_replayResetsDeduplicatorBeforeEvents_soNewEpochCursorsSurvive() = runTest {
+        val machine = seedMachine()
+        val observedDeltas = CopyOnWriteArrayList<Pair<Long?, String>>()
+        val deduplicator = StreamDeltaDeduplicator()
+
+        val listener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                when (frame["method"]?.jsonPrimitive?.content) {
+                    GatewayMethods.CLIENT_HELLO -> {
+                        webSocket.send(
+                            """
+                            {
+                              "jsonrpc":"2.0",
+                              "id":"$id",
+                              "result":{
+                                "open_requests":[],
+                                "per_session_replay":[
+                                  {
+                                    "session_id":"s-ep",
+                                    "replay_epoch":"ep-2",
+                                    "latest_seq":1,
+                                    "events":[
+                                      {
+                                        "type":"message.delta",
+                                        "session_id":"s-ep",
+                                        "seq":1,
+                                        "replay_epoch":"ep-2",
+                                        "payload":{"turn_id":"t-1","segment":0,"offset":0,"text":"replay-new"}
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                        // Duplicate chunk (offset=0, len=10) in ep-2 MUST be deduplicated (cursor survived),
+                        // while offset=10 in ep-2 must pass through.
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"s-ep","seq":1,"replay_epoch":"ep-2","payload":{"turn_id":"t-1","segment":0,"offset":0,"text":"replay-new"}}}""",
+                        )
+                        webSocket.send(
+                            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"s-ep","seq":2,"replay_epoch":"ep-2","payload":{"turn_id":"t-1","segment":0,"offset":10,"text":"-live"}}}""",
+                        )
+                    }
+                    GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-ep","profile_id":"default","authority_epoch":1,"capabilities":[]}}""",
+                    )
+                    GatewayMethods.PROFILES_LIST -> webSocket.send(
+                        """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                    )
+                }
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_ep","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(listener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+            deltaDeduplicator = deduplicator,
+        )
+        // Pre-seed old epoch seq=5 AND higher offset (17 chars) on turn t-1 so replay (10 chars)
+        // would be wrongly dropped if reset did not happen before replay.
+        engine.updateSessionCursor(machine.machineId, "s-ep", seq = 5L, epoch = "ep-1")
+        deduplicator.filterEvent(
+            machine.machineId,
+            "s-ep",
+            us.snakepit.hylo.core.protocol.GatewayEvent.MessageDelta(
+                us.snakepit.hylo.core.protocol.MessageDeltaPayload(
+                    turnId = "t-1",
+                    segment = 0,
+                    offset = 0,
+                    text = "stale-epoch-prior",
+                ),
+            ),
+        )
+        val collectJob = engineScope.launch {
+            engine.events.collect { env ->
+                val delta = env.event as? us.snakepit.hylo.core.protocol.GatewayEvent.MessageDelta ?: return@collect
+                observedDeltas += env.seq to delta.payload.text.orEmpty()
+            }
+        }
+        try {
+            engine.connect(machine.machineId)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (observedDeltas.size < 2 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertEquals(listOf(1L to "replay-new", 2L to "-live"), observedDeltas.toList())
+            assertEquals(15, deduplicator.getCursor(machine.machineId, "s-ep")?.end)
+        } finally {
+            collectJob.cancel()
+            engine.disconnect()
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun perMachineWatermarks_capsEntriesAt200() = runTest {
+        var nowMs = 1_000L
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+            clockEpochMs = {
+                nowMs += 10L
+                nowMs
+            },
+        )
+        try {
+            val totalInserted = GatewaySessionEngine.MAX_WATERMARKS_PER_MACHINE + 20
+            for (i in 1..totalInserted) {
+                engine.updateSessionCursor("m-cap", "s-$i", seq = i.toLong(), epoch = "ep-1")
+            }
+            val retainedCount = (1..totalInserted).count { i ->
+                engine.getSessionWatermark("m-cap", "s-$i") != null
+            }
+            assertEquals(GatewaySessionEngine.MAX_WATERMARKS_PER_MACHINE, retainedCount)
+            assertNull(engine.getSessionWatermark("m-cap", "s-1"))
+            assertNotNull(engine.getSessionWatermark("m-cap", "s-$totalInserted"))
+        } finally {
+            engineScope.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentRespondServerRequest_sendsOnlySingleWebSocketFrame() = runTest {
+        val machine = seedMachine()
+        val receivedResponses = CopyOnWriteArrayList<String>()
+
+        val listener = object : ServerWsListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                super.onOpen(webSocket, response)
+                webSocket.send(
+                    """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":false}}}""",
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = parseJson(text)
+                val id = frame["id"]?.jsonPrimitive?.content
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (id != null && method != null) {
+                    when (method) {
+                        GatewayMethods.CLIENT_CAPABILITIES -> webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""",
+                        )
+                        GatewayMethods.RUNTIME_DESCRIBE -> webSocket.send(
+                            """{"jsonrpc":"2.0","id":"$id","result":{"instance_id":"inst-1","profile_id":"default","authority_epoch":1,"capabilities":[]}}""",
+                        )
+                        GatewayMethods.PROFILES_LIST -> {
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"$id","result":{"profiles":[{"name":"default","display_name":"Hermes","is_default":true}]}}""",
+                            )
+                            webSocket.send(
+                                """{"jsonrpc":"2.0","id":"srq-once","method":"approval","params":{"session_id":"s-1","request_id":"srq-once","command":"ls","risk":"low"}}""",
+                            )
+                        }
+                    }
+                } else if (id == "srq-once") {
+                    receivedResponses += text
+                }
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_conc","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(listener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = GatewaySessionEngine(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            tokenRefreshCoordinator = refreshCoordinator,
+            endpointSecurityValidator = validator,
+            credentialVault = credentialVault,
+            machineDao = machineDao,
+            agentProfileDao = agentProfileDao,
+            scope = engineScope,
+        )
+        try {
+            engine.connect(machine.machineId)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (
+                (engine.connectionState.value !is ConnectionStatus.Connected ||
+                    engine.pendingServerRequests.value.none { it.id == "srq-once" }) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertTrue(engine.connectionState.value is ConnectionStatus.Connected)
+
+            val startGate = java.util.concurrent.CountDownLatch(1)
+            val doneGate = java.util.concurrent.CountDownLatch(2)
+            val results = CopyOnWriteArrayList<Boolean>()
+            repeat(2) {
+                Thread {
+                    startGate.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    results += engine.respondServerRequest(
+                        id = "srq-once",
+                        result = us.snakepit.hylo.core.protocol.ApprovalResult(
+                            choice = us.snakepit.hylo.core.protocol.ApprovalChoice.ONCE,
+                        ),
+                        serializer = us.snakepit.hylo.core.protocol.ApprovalResult.serializer(),
+                    )
+                    doneGate.countDown()
+                }.start()
+            }
+            startGate.countDown()
+            assertTrue(doneGate.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            Thread.sleep(100)
+
+            assertEquals(listOf(true, true), results.toList())
+            assertEquals(1, receivedResponses.size)
+        } finally {
+            engine.disconnect()
+            engineScope.cancel()
+        }
     }
 }

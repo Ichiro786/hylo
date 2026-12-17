@@ -6,7 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
-import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +58,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
@@ -93,6 +92,7 @@ import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.ui.common.EnforceWindowFlagSecure
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.protocol.ApprovalAccessLevel
 import us.snakepit.hylo.core.protocol.ApprovalChoice
@@ -119,6 +119,7 @@ fun ServerRequestDeck(
     modifier: Modifier = Modifier,
     onTakeBrowserControl: (request: PendingServerRequest, params: BrowserHandoffRequestParams) -> Unit = { _, _ -> },
     onCancelBrowserHandoff: (requestId: String) -> Unit = {},
+    profileName: String = "default",
 ) {
     val frontRequest = inlineRequests.firstOrNull() ?: return
     val totalCount = inlineRequests.size
@@ -130,6 +131,7 @@ fun ServerRequestDeck(
                 params = payload.params,
                 queueIndex = 0,
                 queueTotal = totalCount,
+                profileName = profileName,
                 onRespond = { result -> onRespondApproval(frontRequest.id, result) },
                 modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
             )
@@ -350,6 +352,7 @@ fun ApprovalCard(
     queueIndex: Int = 0,
     queueTotal: Int = 1,
     alwaysArmTimeoutMs: Long = DEFAULT_ALWAYS_ARM_TIMEOUT_MS,
+    profileName: String = "default",
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isHighRisk = remember(params) { params.isHighRiskApproval() }
@@ -534,6 +537,79 @@ fun ApprovalCard(
                         .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
                         .testTag(ChatTestTags.APPROVAL_DENY_REASON_INPUT),
                 )
+            }
+
+            AnimatedVisibility(visible = alwaysArmed) {
+                val scopeSummary = remember(params, profileName) {
+                    params.standingRuleScopeSummary(profileName)
+                }
+                val cleanProfile = profileName.trim().ifBlank { "default" }
+                val previewBg = if (isHighRisk) {
+                    colorScheme.errorContainer.copy(alpha = 0.55f)
+                } else {
+                    colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                }
+                val previewFg = if (isHighRisk) {
+                    colorScheme.onErrorContainer
+                } else {
+                    colorScheme.onSecondaryContainer
+                }
+                Surface(
+                    shape = HyloShapeTokens.Small,
+                    color = previewBg,
+                    contentColor = previewFg,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isHighRisk) {
+                            colorScheme.error.copy(alpha = 0.45f)
+                        } else {
+                            colorScheme.outlineVariant
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ChatTestTags.APPROVAL_ALWAYS_SCOPE_PREVIEW),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = if (isHighRisk) colorScheme.error else colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (isHighRisk) {
+                                    "High-risk standing rule preview"
+                                } else {
+                                    "Standing rule preview"
+                                },
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                color = previewFg,
+                            )
+                            Text(
+                                text = "Always allow: $scopeSummary",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = HyloMonoFontFamily,
+                                ),
+                                color = previewFg,
+                            )
+                            Text(
+                                text = "Saved under Agents › @$cleanProfile › Guardrails. Tier 0 protections still apply.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = previewFg.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
+                }
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1012,17 +1088,7 @@ fun SecretVaultSheet(
     onCancelRequest: (requestId: String) -> Unit,
 ) {
     val activityWindow = LocalContext.current.findActivity()?.window
-    DisposableEffect(activityWindow) {
-        val window = activityWindow
-        val wasAlreadySecure = window != null &&
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !wasAlreadySecure) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    EnforceWindowFlagSecure(activityWindow)
 
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,

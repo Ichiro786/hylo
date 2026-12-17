@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,6 +172,7 @@ class ChatsHubViewModel private constructor(
     )
 
     private val transientState = MutableStateFlow(LocalRosterTransientState())
+    private var manualRefreshJob: Job? = null
     private val teammateCoordinator = CanonicalTeammateCoordinator(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -552,6 +554,8 @@ class ChatsHubViewModel private constructor(
                         machineId = req.target.first,
                         profileNames = req.profileNames.ifEmpty { listOf(primaryProfile) },
                     )
+                } else {
+                    transientState.update { it.copy(isLoading = false) }
                 }
             }
         }
@@ -707,23 +711,45 @@ class ChatsHubViewModel private constructor(
 
                     is GatewayEvent.MessageStart -> {
                         if (sid.isNotBlank()) {
-                            sessionSummaryDao.setRunning(
-                                machineId = machineId,
-                                profileName = profileName,
-                                sessionId = sid,
-                                isRunning = true,
-                            )
+                            val wmProfile = gatewaySessionEngine.getSessionWatermark(machineId, sid)
+                                ?.profileName
+                                ?.takeIf { it.isNotBlank() }
+                            if (wmProfile != null) {
+                                sessionSummaryDao.setRunning(
+                                    machineId = machineId,
+                                    profileName = wmProfile,
+                                    sessionId = sid,
+                                    isRunning = true,
+                                )
+                            } else {
+                                sessionSummaryDao.setRunningAcrossProfiles(
+                                    machineId = machineId,
+                                    sessionId = sid,
+                                    isRunning = true,
+                                )
+                            }
                         }
                     }
 
                     is GatewayEvent.MessageComplete -> {
                         if (sid.isNotBlank()) {
-                            sessionSummaryDao.setRunning(
-                                machineId = machineId,
-                                profileName = profileName,
-                                sessionId = sid,
-                                isRunning = false,
-                            )
+                            val wmProfile = gatewaySessionEngine.getSessionWatermark(machineId, sid)
+                                ?.profileName
+                                ?.takeIf { it.isNotBlank() }
+                            if (wmProfile != null) {
+                                sessionSummaryDao.setRunning(
+                                    machineId = machineId,
+                                    profileName = wmProfile,
+                                    sessionId = sid,
+                                    isRunning = false,
+                                )
+                            } else {
+                                sessionSummaryDao.setRunningAcrossProfiles(
+                                    machineId = machineId,
+                                    sessionId = sid,
+                                    isRunning = false,
+                                )
+                            }
                         }
                     }
 
@@ -1228,7 +1254,8 @@ class ChatsHubViewModel private constructor(
                 .filterNot { it == primaryProfile }
             else -> emptyList()
         }
-        viewModelScope.launch {
+        manualRefreshJob?.cancel()
+        manualRefreshJob = viewModelScope.launch {
             fetchAndMergeRoster(
                 machineId = current.machineId,
                 profileName = primaryProfile,
@@ -1260,23 +1287,23 @@ class ChatsHubViewModel private constructor(
                     ),
                 )
                 val now = System.currentTimeMillis()
-                val existingById = sessionSummaryDao
-                    .listForProfile(current.machineId, targetProfile, includeArchived = true)
-                    .associateBy { it.sessionId }
-                val mapped = page.sessions
-                    .filter { it.effectiveSessionId.isNotBlank() }
-                    .map { row ->
-                        mergeRowWithExisting(
-                            machineId = current.machineId,
-                            profileName = targetProfile,
-                            storedRow = row,
-                            liveRow = null,
-                            existing = existingById[row.effectiveSessionId],
-                            nowEpochMs = now,
-                        )
-                    }
-                if (mapped.isNotEmpty()) {
-                    sessionSummaryDao.upsertAll(mapped)
+                sessionSummaryDao.mergeProfileSync(
+                    machineId = current.machineId,
+                    profileName = targetProfile,
+                    pruneMissing = false,
+                ) { existingById ->
+                    page.sessions
+                        .filter { it.effectiveSessionId.isNotBlank() }
+                        .map { row ->
+                            mergeRowWithExisting(
+                                machineId = current.machineId,
+                                profileName = targetProfile,
+                                storedRow = row,
+                                liveRow = null,
+                                existing = existingById[row.effectiveSessionId],
+                                nowEpochMs = now,
+                            )
+                        }
                 }
                 transientState.update {
                     it.copy(
@@ -1817,10 +1844,11 @@ class ChatsHubViewModel private constructor(
         } catch (err: Throwable) {
             transientState.update {
                 it.copy(
-                    isLoading = false,
                     statusNotice = err.message ?: "Unable to refresh sessions",
                 )
             }
+        } finally {
+            transientState.update { it.copy(isLoading = false) }
         }
     }
 
@@ -1901,10 +1929,6 @@ class ChatsHubViewModel private constructor(
         }
 
         val now = System.currentTimeMillis()
-        val existingById = sessionSummaryDao
-            .listForProfile(machineId, profileName, includeArchived = true)
-            .associateBy { it.sessionId }
-
         val storedById = allStoredRows
             .filter { it.effectiveSessionId.isNotBlank() }
             .associateBy { it.effectiveSessionId }
@@ -1917,19 +1941,22 @@ class ChatsHubViewModel private constructor(
             addAll(storedById.keys)
         }
 
-        val mergedEntities = orderedIds.map { sid ->
-            mergeRowWithExisting(
-                machineId = machineId,
-                profileName = profileName,
-                storedRow = storedById[sid],
-                liveRow = liveById[sid],
-                existing = existingById[sid],
-                nowEpochMs = now,
-            )
-        }
-
-        if (mergedEntities.isNotEmpty()) {
-            sessionSummaryDao.upsertAll(mergedEntities)
+        val isFullRosterSync = query.isNullOrBlank() && cursor == null
+        sessionSummaryDao.mergeProfileSync(
+            machineId = machineId,
+            profileName = profileName,
+            pruneMissing = isFullRosterSync,
+        ) { existingById ->
+            orderedIds.map { sid ->
+                mergeRowWithExisting(
+                    machineId = machineId,
+                    profileName = profileName,
+                    storedRow = storedById[sid],
+                    liveRow = liveById[sid],
+                    existing = existingById[sid],
+                    nowEpochMs = now,
+                )
+            }
         }
         return cursor
     }

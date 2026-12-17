@@ -1,12 +1,16 @@
 package us.snakepit.hylo.core.security
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -20,6 +24,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -91,6 +96,7 @@ class LoopbackPkceSession internal constructor(
     )
 
     suspend fun awaitCallback(): LoopbackCallbackResult = coroutineScope {
+        val sessionJob = currentCoroutineContext().job
         val cancelWatcher = launch(Dispatchers.Unconfined) {
             try {
                 awaitCancellation()
@@ -100,55 +106,88 @@ class LoopbackPkceSession internal constructor(
         }
         try {
             withContext(ioDispatcher) {
-                val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-                while (isActive && !closed.get()) {
-                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-                    if (remainingMs <= 0L) {
-                        close()
-                        throw LoopbackPkceTimeoutException()
-                    }
-                    serverSocket.soTimeout = remainingMs.coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
+                coroutineScope {
+                    val resultDeferred = CompletableDeferred<LoopbackCallbackResult>()
+                    val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
+                    val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+                    val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
 
-                    val clientSocket = try {
-                        serverSocket.accept()
-                    } catch (_: SocketTimeoutException) {
-                        if (deadlineNanos - System.nanoTime() <= 0L) {
-                            close()
-                            throw LoopbackPkceTimeoutException()
+                    try {
+                        while (isActive && !closed.get() && !resultDeferred.isCompleted) {
+                            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                            if (remainingMs <= 0L) {
+                                close()
+                                throw LoopbackPkceTimeoutException()
+                            }
+                            serverSocket.soTimeout = remainingMs.coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
+
+                            val clientSocket = try {
+                                serverSocket.accept()
+                            } catch (_: SocketTimeoutException) {
+                                if (resultDeferred.isCompleted) break
+                                if (deadlineNanos - System.nanoTime() <= 0L) {
+                                    close()
+                                    throw LoopbackPkceTimeoutException()
+                                }
+                                continue
+                            } catch (e: SocketException) {
+                                if (resultDeferred.isCompleted) break
+                                sessionJob.ensureActive()
+                                if (closed.get()) {
+                                    throw LoopbackPkceClosedException(cause = e)
+                                }
+                                throw e
+                            }
+
+                            val postAcceptRemainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                            if (postAcceptRemainingMs <= 0L) {
+                                runCatching { clientSocket.close() }
+                                if (resultDeferred.isCompleted) break
+                                close()
+                                throw LoopbackPkceTimeoutException()
+                            }
+
+                            if (!clientSlots.tryAcquire()) {
+                                runCatching { clientSocket.close() }
+                                continue
+                            }
+
+                            val effectiveReadTimeoutMs = minOf(
+                                clientReadTimeoutMs.toLong(),
+                                postAcceptRemainingMs,
+                            ).coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
+
+                            activeSockets.add(clientSocket)
+                            launch(ioDispatcher) {
+                                try {
+                                    val outcome = try {
+                                        handleClientConnection(clientSocket, effectiveReadTimeoutMs)
+                                    } catch (_: IOException) {
+                                        // Ignore speculative browser TCP preconnects, stalled probes, or aborts.
+                                        null
+                                    }
+                                    if (outcome != null && resultDeferred.complete(outcome)) {
+                                        close()
+                                    }
+                                } finally {
+                                    activeSockets.remove(clientSocket)
+                                    runCatching { clientSocket.close() }
+                                    clientSlots.release()
+                                }
+                            }
                         }
-                        continue
-                    } catch (e: SocketException) {
-                        if (!isActive || closed.get()) {
-                            ensureActive()
-                            throw LoopbackPkceClosedException(cause = e)
+
+                        if (resultDeferred.isCompleted) {
+                            resultDeferred.await()
+                        } else {
+                            sessionJob.ensureActive()
+                            throw LoopbackPkceClosedException()
                         }
-                        throw e
-                    }
-
-                    val postAcceptRemainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-                    if (postAcceptRemainingMs <= 0L) {
-                        runCatching { clientSocket.close() }
-                        close()
-                        throw LoopbackPkceTimeoutException()
-                    }
-                    val effectiveReadTimeoutMs = minOf(
-                        clientReadTimeoutMs.toLong(),
-                        postAcceptRemainingMs,
-                    ).coerceIn(1L, MAX_SO_TIMEOUT_MS).toInt()
-
-                    val outcome = try {
-                        clientSocket.use { handleClientConnection(it, effectiveReadTimeoutMs) }
-                    } catch (_: IOException) {
-                        // Ignore speculative browser TCP preconnects or aborted local probes and keep listening.
-                        null
-                    }
-                    if (outcome != null) {
-                        close()
-                        return@withContext outcome
+                    } finally {
+                        activeSockets.forEach { sock -> runCatching { sock.close() } }
+                        activeSockets.clear()
                     }
                 }
-                ensureActive()
-                throw LoopbackPkceClosedException()
             }
         } finally {
             cancelWatcher.cancel()
@@ -354,6 +393,7 @@ class LoopbackPkceSession internal constructor(
         const val DEFAULT_CLIENT_READ_TIMEOUT_MS = 2_000
         const val MAX_LINE_BYTES = 8_192
         private const val MAX_HEADER_LINES = 64
+        private const val MAX_CONCURRENT_CLIENTS = 8
         private val MAX_SO_TIMEOUT_MS = Int.MAX_VALUE.toLong()
 
         private sealed interface BoundedLineResult {

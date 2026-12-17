@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -27,6 +28,10 @@ import us.snakepit.hylo.core.database.dao.AgentProfileDao
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
+import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewayNetworkError
 import us.snakepit.hylo.core.network.GatewayNetworkException
@@ -86,14 +91,48 @@ import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class RoutinesViewModel @Inject constructor(
+class RoutinesViewModel private constructor(
     private val machineDao: MachineDao,
     private val agentProfileDao: AgentProfileDao,
     private val restClient: HermesGatewayRestClient,
     private val gatewaySessionEngine: GatewaySessionEngine,
+    private val preferencesRepository: HyloPreferencesRepository?,
+    @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
 
+    @Inject
+    constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+        preferencesRepository: HyloPreferencesRepository,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        preferencesRepository = preferencesRepository,
+        unusedConstructorTag = false,
+    )
+
+    internal constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        preferencesRepository = null,
+        unusedConstructorTag = true,
+    )
+
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
+    private val fallbackPreferences = MutableStateFlow(UserPreferences())
+    private val preferencesFlow = preferencesRepository?.preferences ?: fallbackPreferences
 
     private val profilesFlow = primaryMachineFlow
         .map { it?.machineId }
@@ -107,13 +146,17 @@ class RoutinesViewModel @Inject constructor(
     val uiState: StateFlow<RoutinesUiState> = combine(
         primaryMachineFlow,
         profilesFlow,
+        preferencesFlow,
         _state,
-    ) { machine, profiles, local ->
+    ) { machine, profiles, prefs, local ->
         val activeProfile = machine?.activeProfileName?.takeIf { it.isNotBlank() } ?: "default"
         local.copy(
             machine = machine,
             activeProfileName = activeProfile,
             profiles = profiles,
+            routineNotificationMode = prefs.routineNotificationMode,
+            routineApprovalsNotificationsEnabled = prefs.routineApprovalsNotificationsEnabled,
+            routineAlertOverrides = prefs.routineAlertOverrides,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -122,14 +165,32 @@ class RoutinesViewModel @Inject constructor(
     )
 
     private var currentMachine: MachineEntity? = null
+    private var tabRefreshJob: Job? = null
 
     init {
         viewModelScope.launch {
+            var previousMachineId: String? = null
+            var previousProfile: String? = null
             primaryMachineFlow
                 .distinctUntilChanged { a, b ->
                     a?.machineId == b?.machineId && a?.activeProfileName == b?.activeProfileName
                 }
-                .collect { machine ->
+                .collectLatest { machine ->
+                    val nextMachineId = machine?.machineId
+                    val nextProfile = machine?.activeProfileName?.takeIf { it.isNotBlank() } ?: "default"
+                    if (previousMachineId != null &&
+                        (previousMachineId != nextMachineId || previousProfile != nextProfile)
+                    ) {
+                        tabRefreshJob?.cancel()
+                        _state.update { prev ->
+                            RoutinesUiState(
+                                selectedTab = prev.selectedTab,
+                                routineFilter = prev.routineFilter,
+                            )
+                        }
+                    }
+                    previousMachineId = nextMachineId
+                    previousProfile = nextProfile
                     currentMachine = machine
                     if (machine != null) {
                         refreshActiveTab(machine)
@@ -172,21 +233,75 @@ class RoutinesViewModel @Inject constructor(
     fun selectTab(tab: RoutinesHubTab) {
         _state.update { it.copy(selectedTab = tab, errorMessage = null) }
         val machine = currentMachine ?: return
-        when (tab) {
-            RoutinesHubTab.CRON -> viewModelScope.launch { refreshCronJobs(machine) }
-            RoutinesHubTab.BLUEPRINTS -> viewModelScope.launch { refreshBlueprints(machine) }
-            RoutinesHubTab.INBOX -> viewModelScope.launch { refreshInbox() }
-            RoutinesHubTab.KANBAN -> viewModelScope.launch { refreshKanban(machine) }
+        tabRefreshJob?.cancel()
+        tabRefreshJob = viewModelScope.launch {
+            when (tab) {
+                RoutinesHubTab.CRON -> refreshCronJobs(machine)
+                RoutinesHubTab.BLUEPRINTS -> refreshBlueprints(machine)
+                RoutinesHubTab.INBOX -> refreshInbox()
+                RoutinesHubTab.KANBAN -> refreshKanban(machine)
+            }
         }
     }
 
     fun refreshCurrentTab() {
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshActiveTab(machine) }
+        tabRefreshJob?.cancel()
+        tabRefreshJob = viewModelScope.launch { refreshActiveTab(machine) }
     }
 
     fun clearBanner() {
         _state.update { it.copy(bannerMessage = null, errorMessage = null) }
+    }
+
+    fun setRoutineNotificationMode(mode: RoutineNotificationMode) {
+        if (preferencesRepository != null) {
+            viewModelScope.launch {
+                preferencesRepository.setRoutineNotificationMode(mode)
+            }
+        } else {
+            fallbackPreferences.update {
+                it.copy(
+                    routineNotificationMode = mode,
+                    cronNotificationsEnabled = mode != RoutineNotificationMode.OFF,
+                )
+            }
+        }
+    }
+
+    fun setRoutineApprovalsNotificationsEnabled(enabled: Boolean) {
+        if (preferencesRepository != null) {
+            viewModelScope.launch {
+                preferencesRepository.setRoutineApprovalsNotificationsEnabled(enabled)
+            }
+        } else {
+            fallbackPreferences.update {
+                it.copy(routineApprovalsNotificationsEnabled = enabled)
+            }
+        }
+    }
+
+    fun setRoutineAlertOverride(
+        routineKey: String,
+        override: RoutineAlertOverride?,
+    ) {
+        val trimmed = routineKey.trim()
+        if (trimmed.isEmpty()) return
+        if (preferencesRepository != null) {
+            viewModelScope.launch {
+                preferencesRepository.setRoutineAlertOverride(trimmed, override)
+            }
+        } else {
+            fallbackPreferences.update { current ->
+                val next = LinkedHashMap(current.routineAlertOverrides)
+                if (override == null) {
+                    next.remove(trimmed)
+                } else {
+                    next[trimmed] = override
+                }
+                current.copy(routineAlertOverrides = next)
+            }
+        }
     }
 
     private suspend fun refreshActiveTab(machine: MachineEntity) {

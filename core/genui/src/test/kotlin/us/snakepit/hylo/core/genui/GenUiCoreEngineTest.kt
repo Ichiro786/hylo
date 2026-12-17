@@ -2,11 +2,16 @@ package us.snakepit.hylo.core.genui
 
 import com.materialkolor.ktx.toHct
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -22,7 +27,12 @@ import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
 import us.snakepit.hylo.core.genui.math.GenUiFormulaEvaluator
 import us.snakepit.hylo.core.genui.model.ChartKind
+import us.snakepit.hylo.core.genui.model.ChartSeriesSpec
+import us.snakepit.hylo.core.genui.model.FormFieldKind
+import us.snakepit.hylo.core.genui.model.FormFieldSpec
 import us.snakepit.hylo.core.genui.model.GenUiBlock
+import us.snakepit.hylo.core.genui.model.ScatterPointSpec
+import us.snakepit.hylo.core.genui.model.WaterfallPointSpec
 import us.snakepit.hylo.core.genui.parser.GenUiBlockParser
 import us.snakepit.hylo.core.genui.parser.GenUiDirectiveParser
 import us.snakepit.hylo.core.genui.parser.MessageSegment
@@ -30,6 +40,7 @@ import us.snakepit.hylo.core.genui.safety.GenUiSafetyFilter
 import us.snakepit.hylo.core.genui.state.GenUiBoardDataSource
 import us.snakepit.hylo.core.genui.state.GenUiBoardLoadState
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
+import us.snakepit.hylo.core.genui.state.GenUiBoardStateHolder
 import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.genui.state.LivingBoardRole
@@ -195,6 +206,12 @@ class GenUiCoreEngineTest {
 
         val deeplyNested = "(".repeat(35) + "1" + ")".repeat(35)
         assertNull(GenUiFormulaEvaluator.evaluate(deeplyNested))
+
+        // Intermediate NaN/Infinity must never crash round() or distort if() semantics
+        assertNull(GenUiFormulaEvaluator.evaluate("round(1, (-1) ^ 0.5)"))
+        assertNull(GenUiFormulaEvaluator.evaluate("round(pow(-1, 0.5), 2)"))
+        assertNull(GenUiFormulaEvaluator.evaluate("if((-1) ^ 0.5, 1, 2)"))
+        assertNull(GenUiFormulaEvaluator.evaluate("0 * exp(1000)"))
     }
 
     @Test
@@ -457,5 +474,241 @@ class GenUiCoreEngineTest {
             registry.registerOccurrence(sessionId = "s1", blockId = "7f3a09bc", occurrenceKey = "msg_2"),
         )
         assertEquals(1, registry.observeRefreshPulse("s1", "7f3a09bc").value)
+    }
+
+    @Test
+    fun repository_rethrowsCancellationSerializesConcurrentLoadsAndNamespacesIncludedChecklists() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repoScope = TestScope(dispatcher)
+        val target = GenUiGatewayTarget(
+            machineId = "m1",
+            baseUrl = "https://gateway.example.com",
+            allowPrivateCleartext = false,
+            profile = "default",
+        )
+
+        val slowBoardGate = CompletableDeferred<Unit>()
+        val slowStateGate = CompletableDeferred<Unit>()
+        val fastBoard = HyloJson.decodeFromString(
+            GenUiBoardResponse.serializer(),
+            """
+            {
+              "version": 2,
+              "blocks": [
+                {"type": "checklist", "title": "Tasks", "items": ["A"]},
+                {"type": "checklist", "title": "Tasks", "items": ["A"]},
+                {"type": "include", "id": "22334455"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val includedBoard = HyloJson.decodeFromString(
+            GenUiBoardResponse.serializer(),
+            """
+            {
+              "version": 1,
+              "blocks": [
+                {"type": "checklist", "title": "Tasks", "items": ["A"]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val slowBoard = HyloJson.decodeFromString(
+            GenUiBoardResponse.serializer(),
+            """{"version": 1, "blocks": [{"type": "text", "text": "Stale v1"}]}""",
+        )
+
+        val dataSource = object : GenUiBoardDataSource {
+            override suspend fun getBoard(target: GenUiGatewayTarget, blockId: String, version: Int?): GenUiBoardResponse {
+                return when {
+                    blockId == "22334455" -> includedBoard
+                    version == 1 -> {
+                        slowBoardGate.await()
+                        slowBoard
+                    }
+                    else -> fastBoard
+                }
+            }
+
+            override suspend fun getBoardState(target: GenUiGatewayTarget, blockId: String): GenUiBoardStatePayload {
+                if (blockId == "aaaa1111") {
+                    slowStateGate.await()
+                }
+                return GenUiBoardStatePayload()
+            }
+
+            override suspend fun putBoardState(target: GenUiGatewayTarget, blockId: String, state: JsonObject) =
+                GenUiAckResponse(ok = true)
+
+            override suspend fun getBoardVersions(target: GenUiGatewayTarget, blockId: String) =
+                GenUiVersionsResponse(
+                    versions = listOf(
+                        GenUiVersionEntry(version = 1, current = false),
+                        GenUiVersionEntry(version = 2, current = true),
+                    ),
+                )
+
+            override suspend fun getBoardMarkdown(target: GenUiGatewayTarget, blockId: String, version: Int?) =
+                throw IOException("no markdown")
+        }
+
+        val repo = GenUiBoardRepository(dataSource = dataSource, scope = repoScope, statePutDebounceMs = 0L)
+
+        // 1. Cancelled getBoardState must rethrow CancellationException rather than caching Ready
+        val cancelJob = launch {
+            repo.loadOrRefreshBoard(target, "aaaa1111")
+        }
+        runCurrent()
+        cancelJob.cancel()
+        runCurrent()
+        assertTrue(repo.stateHolderFor(target, "aaaa1111").loadState.value is GenUiBoardLoadState.Loading)
+
+        // 2. Slower stale load must not overwrite newer forceRefresh load
+        val slowDeferred = async { repo.loadOrRefreshBoard(target, "bbbb2222", forceRefresh = true, version = 1) }
+        runCurrent()
+        val fastHolder = repo.loadOrRefreshBoard(target, "bbbb2222", forceRefresh = true, version = null)
+        val fastReady = fastHolder.loadState.value as GenUiBoardLoadState.Ready
+        assertEquals(2, fastReady.board.version)
+
+        slowBoardGate.complete(Unit)
+        slowDeferred.await()
+        val afterSlow = fastHolder.loadState.value as GenUiBoardLoadState.Ready
+        assertEquals(2, afterSlow.board.version)
+
+        // 3. Duplicate checklists and included checklists have distinct stateKey and identityStateKey
+        val checklists = afterSlow.board.blocks.filterIsInstance<GenUiBlock.Checklist>()
+        assertEquals(3, checklists.size)
+        assertEquals(3, checklists.map { it.stateKey }.toSet().size)
+        assertEquals(3, checklists.map { it.identityStateKey }.toSet().size)
+    }
+
+    @Test
+    fun parseBoard_extractsIso8601CalendarAndUpNextDatesAndHeadersStructuredTable() {
+        val parsed = GenUiBlockParser.parseJson(
+            """
+            {
+              "version": 1,
+              "blocks": [
+                {
+                  "type": "calendar",
+                  "date": "2026-12-16T10:30:00Z",
+                  "week": [{"date": "2026-12-17T00:00:00Z", "busy": true}],
+                  "events": [{"title": "Standup", "start": "09:30"}]
+                },
+                {
+                  "type": "upnext",
+                  "items": [{"date": "2026-12-20T09:15:00Z", "title": "Release"}]
+                },
+                {
+                  "type": "table",
+                  "filterable": true,
+                  "headers": [{"id": "svc", "label": "Service"}],
+                  "rows": [{"svc": "gateway"}]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val calendar = parsed.blocks[0] as GenUiBlock.Calendar
+        assertEquals("2026-12-16", calendar.dateIso)
+        assertEquals(listOf("2026-12-17"), calendar.week.map { it.dateIso })
+
+        val upNext = parsed.blocks[1] as GenUiBlock.UpNext
+        assertEquals("2026-12-20", upNext.items.single().dateIso)
+
+        val table = parsed.blocks[2] as GenUiBlock.StructuredTable
+        assertEquals(listOf("Service"), table.columns.map { it.label })
+    }
+
+    @Test
+    fun stateHolder_currentFormValuesIsPure_andChartsLegendScatterWaterfallMatchProjection() {
+        val holder = GenUiBoardStateHolder(blockId = "f1a2b3c4", onScheduleStatePut = {})
+        val form = GenUiBlock.Form(
+            id = "intake",
+            title = "Intake",
+            fields = listOf(
+                FormFieldSpec(
+                    id = "name",
+                    kind = FormFieldKind.TEXT,
+                    label = "Name",
+                    initialText = "Ada",
+                    required = true,
+                ),
+            ),
+            stateKey = "intake_0",
+            path = "0",
+        )
+        val values = holder.currentFormValues(form)
+        assertEquals(1, values.size)
+        assertTrue(holder.canSubmitForm(form))
+        assertTrue("currentFormValues/canSubmitForm must not mutate formDrafts", holder.formDrafts.isEmpty())
+
+        val palette = GenUiColorPalette.fromColorScheme(
+            HyloPaletteEngine.buildColorScheme(
+                seed = HyloColorTokens.CuratedAgentSeeds.first(),
+                darkTheme = false,
+            ),
+        )
+        val pieChart = GenUiBlock.Chart(
+            kind = ChartKind.PIE,
+            xLabels = listOf("Zero", "Alpha", "Beta"),
+            series = listOf(ChartSeriesSpec(name = "Mix", data = listOf(0.0, 40.0, 60.0))),
+            path = "p1",
+        )
+        val legend = us.snakepit.hylo.core.genui.ui.buildLegendItems(pieChart, palette)
+        assertEquals(listOf(1, 2), legend.map { it.dataIndex })
+
+        val scatter = GenUiBlock.Chart(
+            kind = ChartKind.SCATTER,
+            series = listOf(
+                ChartSeriesSpec(
+                    name = "Pts",
+                    scatterPoints = listOf(
+                        ScatterPointSpec(x = 0.5, y = 0.0, label = "Low"),
+                        ScatterPointSpec(x = 0.5, y = 100.0, label = "High"),
+                    ),
+                ),
+            ),
+            path = "s1",
+        )
+        val scatterExtent = us.snakepit.hylo.core.genui.ui.computeChartNumericExtent(scatter)!!
+        // Top half hit picks High (y=100, index 1); bottom half hit picks Low (y=0, index 0)
+        assertEquals(
+            1,
+            us.snakepit.hylo.core.genui.ui.resolveTappedBucket(
+                chart = scatter,
+                tapOffset = Offset(100f, 10f),
+                canvasSize = IntSize(200, 200),
+                extent = scatterExtent,
+            ),
+        )
+        assertEquals(
+            0,
+            us.snakepit.hylo.core.genui.ui.resolveTappedBucket(
+                chart = scatter,
+                tapOffset = Offset(100f, 190f),
+                canvasSize = IntSize(200, 200),
+                extent = scatterExtent,
+            ),
+        )
+
+        val waterfall = GenUiBlock.Chart(
+            kind = ChartKind.WATERFALL,
+            xLabels = listOf("Start", "Drop", "Net"),
+            series = listOf(
+                ChartSeriesSpec(
+                    name = "Delta",
+                    waterfallPoints = listOf(
+                        WaterfallPointSpec("Start", 100.0, isTotal = false),
+                        WaterfallPointSpec("Drop", -40.0, isTotal = false),
+                        WaterfallPointSpec("Net", null, isTotal = true),
+                    ),
+                ),
+            ),
+            path = "w1",
+        )
+        val wfBars = us.snakepit.hylo.core.genui.ui.computeWaterfallBars(waterfall.series.single().waterfallPoints)
+        assertEquals(60.0, wfBars.last().end, 1e-6)
+        assertEquals(100.0, us.snakepit.hylo.core.genui.ui.computeChartNumericExtent(waterfall)!!.second, 1e-6)
     }
 }

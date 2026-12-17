@@ -132,4 +132,48 @@ class HyloLatexMathTest {
         composeTestRule.onNodeWithText("α", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Inline: Ω", substring = true).assertIsDisplayed()
     }
+
+    @Test
+    fun deeplyNestedLatex_capsRecursionDuringParsingAndComposeRendering() {
+        val deepFracs = """\frac{""".repeat(80) + "x" + """}{y}""".repeat(80)
+        val deepRoots = """\sqrt[""".repeat(60) + "2" + """]{x}""".repeat(60)
+        val deepBraces = "{".repeat(100) + "z" + "}".repeat(100)
+
+        fun maxAstDepth(node: LatexNode): Int = when (node) {
+            is LatexNode.Group -> 1 + (node.children.maxOfOrNull(::maxAstDepth) ?: 0)
+            is LatexNode.Script -> 1 + maxOf(maxAstDepth(node.base), node.sub?.let(::maxAstDepth) ?: 0, node.sup?.let(::maxAstDepth) ?: 0)
+            is LatexNode.Fraction -> 1 + maxOf(maxAstDepth(node.numerator), maxAstDepth(node.denominator))
+            is LatexNode.Radical -> 1 + maxOf(node.index?.let(::maxAstDepth) ?: 0, maxAstDepth(node.radicand))
+            is LatexNode.BigOp -> 1 + maxOf(node.sub?.let(::maxAstDepth) ?: 0, node.sup?.let(::maxAstDepth) ?: 0)
+            is LatexNode.Delimited -> 1 + maxAstDepth(node.body)
+            is LatexNode.Accent -> 1 + maxAstDepth(node.body)
+            is LatexNode.Matrix -> 1 + (node.rows.flatten().maxOfOrNull(::maxAstDepth) ?: 0)
+            else -> 1
+        }
+
+        val parsedFracs = parseLatexMath(deepFracs)
+        val parsedRoots = parseLatexMath(deepRoots)
+        val parsedBraces = parseLatexMath(deepBraces)
+        assertTrue(parsedFracs.isNotEmpty())
+        assertTrue(parsedRoots.isNotEmpty())
+        assertTrue(parsedBraces.isNotEmpty())
+        assertTrue(parsedFracs.maxOf(::maxAstDepth) <= 26)
+        assertTrue(parsedRoots.maxOf(::maxAstDepth) <= 26)
+        assertTrue(parsedBraces.maxOf(::maxAstDepth) <= 26)
+
+        val inlineText = buildAnnotatedString {
+            appendLatexInlineMath(deepFracs, Color.Black)
+        }.text
+        assertTrue(inlineText.contains("x"))
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                Column {
+                    HyloLatexBlockMathView(latex = deepFracs)
+                    HyloLatexBlockMathView(latex = deepRoots)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+    }
 }

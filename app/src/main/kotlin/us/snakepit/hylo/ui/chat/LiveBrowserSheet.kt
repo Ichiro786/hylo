@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
-import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -117,6 +117,7 @@ import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import us.snakepit.hylo.ui.common.EnforceWindowFlagSecure
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.BrowserCoordinateMapper
 import us.snakepit.hylo.core.network.BrowserStreamClientFactory
@@ -153,17 +154,7 @@ fun LiveBrowserSheet(
     val coroutineScope = rememberCoroutineScope()
 
     val activityWindow = context.findLiveBrowserActivity()?.window
-    DisposableEffect(activityWindow) {
-        val window = activityWindow
-        val wasAlreadySecure = window != null &&
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !wasAlreadySecure) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    EnforceWindowFlagSecure(activityWindow)
 
     val streamClient = remember(streamClientFactory, machine.machineId, browserSessionId) {
         streamClientFactory?.create()
@@ -191,9 +182,25 @@ fun LiveBrowserSheet(
 
     LaunchedEffect(streamState.latestFrame) {
         val frame = streamState.latestFrame ?: return@LaunchedEffect
+        val maxFrameBytes = 8 * 1024 * 1024
+        if (frame.imageBytes.isEmpty() || frame.imageBytes.size > maxFrameBytes) {
+            return@LaunchedEffect
+        }
         val decoded = try {
             withContext(Dispatchers.Default) {
-                BitmapFactory.decodeByteArray(frame.imageBytes, 0, frame.imageBytes.size)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(frame.imageBytes, 0, frame.imageBytes.size, bounds)
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                if (maxDim <= 0) return@withContext null
+                var sampleSize = 1
+                while ((maxDim / sampleSize) > 2048) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                }
+                BitmapFactory.decodeByteArray(frame.imageBytes, 0, frame.imageBytes.size, decodeOpts)
+                    ?.asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -273,12 +280,7 @@ fun LiveBrowserSheet(
         ),
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        DisposableEffect(dialogWindow) {
-            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            onDispose {
-                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
+        EnforceWindowFlagSecure(dialogWindow)
 
         val colorScheme = MaterialTheme.colorScheme
         val meta = streamState.meta
@@ -618,6 +620,9 @@ fun LiveBrowserSheet(
                 }
 
                 // Interactive Screencast Canvas
+                val latestBitmap by rememberUpdatedState(currentBitmap)
+                val latestContainerSize by rememberUpdatedState(containerSize)
+                val latestMeta by rememberUpdatedState(meta)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -650,17 +655,19 @@ fun LiveBrowserSheet(
                                 }
                             }
                         }
-                        .pointerInput(streamState.interactive, currentBitmap, containerSize) {
+                        .pointerInput(streamState.interactive) {
                             detectTapGestures { offset ->
                                 if (!streamState.interactive) return@detectTapGestures
-                                val bmp = currentBitmap
-                                val imgW = bmp?.width ?: (meta?.viewportWidth ?: 1280)
-                                val imgH = bmp?.height ?: (meta?.viewportHeight ?: 800)
+                                val bmp = latestBitmap
+                                val activeContainer = latestContainerSize
+                                val activeMeta = latestMeta
+                                val imgW = bmp?.width ?: (activeMeta?.viewportWidth ?: 1280)
+                                val imgH = bmp?.height ?: (activeMeta?.viewportHeight ?: 800)
                                 val norm = BrowserCoordinateMapper.mapTouchToNormalized(
                                     tapX = offset.x,
                                     tapY = offset.y,
-                                    containerWidth = containerSize.width.toFloat(),
-                                    containerHeight = containerSize.height.toFloat(),
+                                    containerWidth = activeContainer.width.toFloat(),
+                                    containerHeight = activeContainer.height.toFloat(),
                                     imageWidth = imgW,
                                     imageHeight = imgH,
                                     zoom = zoom,

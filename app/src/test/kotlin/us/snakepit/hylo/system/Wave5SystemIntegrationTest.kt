@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.SpannableString
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -37,6 +38,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,9 +48,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import us.snakepit.hylo.ForegroundActivityTracker
 import us.snakepit.hylo.R
 import us.snakepit.hylo.core.database.HyloDatabase
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
@@ -84,6 +88,7 @@ import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
 import us.snakepit.hylo.system.notifications.HyloNotificationActionReceiver
 import us.snakepit.hylo.system.notifications.LiveTurnSnapshot
 import us.snakepit.hylo.system.notifications.LiveTurnStage
+import us.snakepit.hylo.system.tile.HyloQuickSettingsTileService
 import us.snakepit.hylo.system.widget.HyloWidgetUpdater
 import us.snakepit.hylo.system.widget.WidgetSnapshot
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
@@ -491,6 +496,8 @@ class Wave5SystemIntegrationTest {
         liveUpdateManager.ensureChannelsCreated()
         val channelIds = shadowNm.notificationChannels.map { (it as android.app.NotificationChannel).id }.toSet()
         assertTrue(HyloLiveUpdateManager.CHANNEL_CRON_BACKGROUND in channelIds)
+        assertTrue(HyloLiveUpdateManager.CHANNEL_CHAT_REPLIES in channelIds)
+        assertTrue(HyloLiveUpdateManager.CHANNEL_ROUTINE_APPROVALS in channelIds)
 
         val lowRiskReq = PendingServerRequest(
             id = "req-low",
@@ -773,16 +780,31 @@ class Wave5SystemIntegrationTest {
     }
 
     @Test
-    fun wave6_cronBackgroundAndMessageCompleteAlertsRespectToggle() {
+    fun wave6_cronBackgroundAndMessageCompleteAlertsRespectSeparatedToggles() {
         val app = context as android.app.Application
         Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val notificationManager = context.getSystemService(NotificationManager::class.java)
         val shadowNm = Shadows.shadowOf(notificationManager)
 
-        liveUpdateManager.setCronNotificationsEnabledForTest(false)
+        // Disable both routine updates and chat replies -> nothing posts
+        liveUpdateManager.setPreferencesForTest(
+            us.snakepit.hylo.core.database.prefs.UserPreferences(
+                chatRepliesNotificationsEnabled = false,
+                routineNotificationMode = us.snakepit.hylo.core.database.prefs.RoutineNotificationMode.OFF,
+            ),
+        )
         liveUpdateManager.handleGatewayEvent(
             sessionId = "sess-cron",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "ops",
+                    jobId = "job-1",
+                    jobName = "Morning Brief",
+                    status = "completed",
+                    preview = "Summary ready",
+                    executionId = "exec-1",
+                ),
+            ),
         )
         liveUpdateManager.handleGatewayEvent(
             sessionId = "sess-bg",
@@ -790,12 +812,31 @@ class Wave5SystemIntegrationTest {
         )
         assertTrue(shadowNm.allNotifications.isEmpty())
 
-        liveUpdateManager.setCronNotificationsEnabledForTest(true)
+        // Enable both -> specific routine notification and active chat notifications post on separate channels
+        liveUpdateManager.setPreferencesForTest(
+            us.snakepit.hylo.core.database.prefs.UserPreferences(
+                chatRepliesNotificationsEnabled = true,
+                routineNotificationMode = us.snakepit.hylo.core.database.prefs.RoutineNotificationMode.ALL,
+            ),
+        )
         liveUpdateManager.handleGatewayEvent(
             sessionId = "sess-cron",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "ops",
+                    jobId = "job-1",
+                    jobName = "Morning Brief",
+                    status = "completed",
+                    preview = "3 items reviewed",
+                    executionId = "exec-2",
+                ),
+            ),
         )
-        assertNotNull(shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID))
+        val expectedCronId = HyloLiveUpdateManager.routineNotificationId("cron:ops:job-1:exec-2")
+        val routineNotif = shadowNm.getNotification(expectedCronId)
+        assertNotNull(routineNotif)
+        assertEquals("@ops · Morning Brief", routineNotif.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("3 items reviewed", routineNotif.extras.getString(Notification.EXTRA_TEXT))
 
         liveUpdateManager.handleGatewayEvent(
             sessionId = "sess-bg",
@@ -805,6 +846,7 @@ class Wave5SystemIntegrationTest {
         )
         val bgNotif = shadowNm.getNotification(HyloLiveUpdateManager.completionNotificationId("bg:bg-1"))
         assertNotNull(bgNotif)
+        assertEquals(HyloLiveUpdateManager.CHANNEL_CHAT_REPLIES, bgNotif.channelId)
         assertFalse(bgNotif.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("**"))
 
         liveUpdateManager.setAppInForeground(false)
@@ -825,6 +867,7 @@ class Wave5SystemIntegrationTest {
             HyloLiveUpdateManager.completionNotificationId("reply:m-1:sess-bg-reply"),
         )
         assertNotNull(replyNotif)
+        assertEquals(HyloLiveUpdateManager.CHANNEL_CHAT_REPLIES, replyNotif.channelId)
         assertEquals(1, NotificationCompat.getActionCount(replyNotif))
         assertEquals("Reply", NotificationCompat.getAction(replyNotif, 0)?.title?.toString())
     }
@@ -920,7 +963,7 @@ class Wave5SystemIntegrationTest {
     }
 
     @Test
-    fun cronAndBackgroundAlertsSuppressInForegroundAndRespectCooldownWithOnlyAlertOnce() {
+    fun cronAndBackgroundAlertsSuppressInForegroundAndDeduplicateSpecificRuns() {
         val app = context as android.app.Application
         Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val notificationManager = context.getSystemService(NotificationManager::class.java)
@@ -940,46 +983,483 @@ class Wave5SystemIntegrationTest {
         manager.setAppInForeground(true)
         manager.handleGatewayEvent(
             sessionId = "sess-fg",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("ops"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "ops",
+                    jobId = "job-fg",
+                    jobName = "Health Check",
+                    status = "completed",
+                    executionId = "exec-fg",
+                ),
+            ),
         )
         manager.handleGatewayEvent(
             sessionId = "sess-fg",
             event = GatewayEvent.BackgroundComplete(SideAgentCompletePayload(taskId = "bg-fg", text = "Done")),
         )
-        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID))
-        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.completionNotificationId("bg:bg-fg")))
+        assertTrue(shadowNm.allNotifications.isEmpty())
 
-        // Background posts CronChanged with FLAG_ONLY_ALERT_ONCE and coalesces rapid duplicates
+        // Background posts specific per-run notification with FLAG_ONLY_ALERT_ONCE and deduplicates identical runs
         manager.setAppInForeground(false)
         manager.handleGatewayEvent(
             sessionId = "sess-bg",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("first"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "ops",
+                    jobId = "job-digest",
+                    jobName = "Daily Digest",
+                    status = "completed",
+                    preview = "First summary",
+                    executionId = "exec-100",
+                ),
+            ),
         )
-        val firstCron = shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
+        val firstId = HyloLiveUpdateManager.routineNotificationId("cron:ops:job-digest:exec-100")
+        val firstCron = shadowNm.getNotification(firstId)
         assertNotNull(firstCron)
         assertTrue((firstCron.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
-        assertTrue(firstCron.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("first"))
+        assertEquals("@ops · Daily Digest", firstCron.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("First summary", firstCron.extras.getString(Notification.EXTRA_TEXT))
 
-        // Second CronChanged within cooldown is ignored
-        nowMs += 500L
+        // Duplicate delivery of the same executionId is ignored
         manager.handleGatewayEvent(
             sessionId = "sess-bg",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("second"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "ops",
+                    jobId = "job-digest",
+                    jobName = "Daily Digest",
+                    status = "completed",
+                    preview = "Duplicate summary",
+                    executionId = "exec-100",
+                ),
+            ),
         )
-        assertTrue(
-            shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
-                ?.extras?.getString(Notification.EXTRA_TEXT).orEmpty().contains("first"),
+        assertEquals(
+            "First summary",
+            shadowNm.getNotification(firstId)?.extras?.getString(Notification.EXTRA_TEXT),
         )
 
-        // After cooldown elapses, the next CronChanged updates cleanly
-        nowMs += HyloLiveUpdateManager.CRON_ALERT_MIN_INTERVAL_MS
+        // Distinct routine gets its own notification ID without overwriting the first
         manager.handleGatewayEvent(
             sessionId = "sess-bg",
-            event = GatewayEvent.CronChanged(CronChangedPayload(profiles = listOf("third"))),
+            event = GatewayEvent.CronChanged(
+                CronChangedPayload(
+                    profile = "radar",
+                    jobId = "job-watch",
+                    jobName = "Price Watch",
+                    status = "failed",
+                    error = "HTTP 503 upstream",
+                    executionId = "exec-101",
+                ),
+            ),
         )
-        assertTrue(
-            shadowNm.getNotification(HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID)
-                ?.extras?.getString(Notification.EXTRA_TEXT).orEmpty().contains("third"),
+        val secondId = HyloLiveUpdateManager.routineNotificationId("cron:radar:job-watch:exec-101")
+        assertNotEquals(firstId, secondId)
+        assertNotNull(shadowNm.getNotification(firstId))
+        val secondCron = shadowNm.getNotification(secondId)
+        assertNotNull(secondCron)
+        assertEquals("@radar · Price Watch failed", secondCron.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("HTTP 503 upstream", secondCron.extras.getString(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun notificationQuickReply_failureKeepsNotificationAndQueuesOutbox_andColdStartReconnects() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+        liveUpdateManager.ensureChannelsCreated()
+
+        // Part 1: Failed Quick Reply keeps the notification visible and persists in PendingSubmissionDao
+        runBlocking {
+            database.machineDao().upsertAsPrimary(
+                MachineEntity(
+                    machineId = "m-fail",
+                    displayName = "Offline Host",
+                    baseUrl = "https://offline.invalid",
+                    authKind = AuthKind.NATIVE_PKCE,
+                    authProviderName = "nous",
+                    allowPrivateCleartext = false,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    createdAtEpochMs = 1_000L,
+                ),
+            )
+        }
+        val dummyFailureNotif = Notification.Builder(context, HyloLiveUpdateManager.CHANNEL_CRON_BACKGROUND)
+            .setSmallIcon(R.drawable.ic_hylo_notification)
+            .setContentTitle("Reply ready")
+            .setContentText("Tap reply")
+            .build()
+        notificationManager.notify(5499, dummyFailureNotif)
+        assertNotNull(shadowNm.getNotification(5499))
+
+        val offlineReceiver = HyloNotificationActionReceiver().apply {
+            gatewaySessionEngine = sessionEngine
+            engineScope = this@Wave5SystemIntegrationTest.engineScope
+            pendingSubmissionDao = database.pendingSubmissionDao()
+            coldStartConnectTimeoutMs = 150L
+        }
+        val offlineIntent = HyloSystemIntents.notificationQuickReplyIntent(
+            context = context,
+            machineId = "m-fail",
+            profileName = "default",
+            sessionId = "s-fail",
+            notificationId = 5499,
         )
+        val offlineBundle = Bundle().apply {
+            putCharSequence(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY, "Retry later please")
+        }
+        val offlineSent = runBlocking { offlineReceiver.handleAction(context, offlineIntent, offlineBundle) }
+        assertFalse(offlineSent)
+        assertNotNull(shadowNm.getNotification(5499))
+
+        val queuedOutbox = runBlocking {
+            database.pendingSubmissionDao().listByStatusForSession(
+                machineId = "m-fail",
+                profileName = "default",
+                sessionId = "s-fail",
+                status = PendingSubmissionStatus.PENDING,
+            )
+        }
+        assertEquals(1, queuedOutbox.size)
+        assertEquals("Retry later please", queuedOutbox.single().text)
+
+        // Part 2: Cold start Quick Reply while Disconnected connects first, submits prompt, and cancels notification
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val receivedClientMessages = CopyOnWriteArrayList<String>()
+        val activeSocketRef = java.util.concurrent.atomic.AtomicReference<WebSocket?>(null)
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                activeSocketRef.set(webSocket)
+                webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}""")
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = HyloJson.parseToJsonElement(text).jsonObject
+                val id = frame["id"]?.jsonPrimitive?.content
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (id != null && method != null) {
+                    when (method) {
+                        GatewayMethods.CLIENT_CAPABILITIES ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"server_requests":[]}}""")
+                        GatewayMethods.RUNTIME_DESCRIBE ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"authority_epoch":1}}""")
+                        GatewayMethods.PROFILES_LIST ->
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"profiles":[]}}""")
+                        GatewayMethods.PROMPT_SUBMIT -> {
+                            receivedClientMessages += text
+                            webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"status":"accepted"}}""")
+                        }
+                    }
+                }
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/auth/ws-ticket" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ticket":"wst_cold","ttl_seconds":30}""")
+                "/api/ws" -> MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", HERMES_GATEWAY_SUBPROTOCOL)
+                    .withWebSocketUpgrade(listener)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val vault = InMemoryCredentialVault()
+        val validator = EndpointSecurityValidator { host -> listOf(InetAddress.getByName(host)) }
+        val localClient = OkHttpClient.Builder()
+            .enforceCleartextEndpointSecurity(validator)
+            .build()
+        val refresh = TokenRefreshCoordinator(localClient, vault, validator)
+        val rest = HermesGatewayRestClient(localClient, vault, validator, refresh)
+        val coldEngine = GatewaySessionEngine(
+            okHttpClient = localClient,
+            restClient = rest,
+            tokenRefreshCoordinator = refresh,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            scope = engineScope,
+        )
+
+        try {
+            runBlocking {
+                val machine = MachineEntity(
+                    machineId = "m-cold",
+                    displayName = "Cold Host",
+                    baseUrl = "http://127.0.0.1:${server.port}",
+                    authKind = AuthKind.NATIVE_PKCE,
+                    authProviderName = "nous",
+                    allowPrivateCleartext = true,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    createdAtEpochMs = 2_000L,
+                )
+                database.machineDao().upsertAsPrimary(machine)
+                vault.saveNativeTokens(machine.machineId, "at_cold", "rt_cold")
+            }
+
+            assertTrue(coldEngine.connectionState.value is ConnectionStatus.Disconnected)
+            notificationManager.notify(5501, dummyFailureNotif)
+            assertNotNull(shadowNm.getNotification(5501))
+
+            val coldReceiver = HyloNotificationActionReceiver().apply {
+                gatewaySessionEngine = coldEngine
+                engineScope = this@Wave5SystemIntegrationTest.engineScope
+                pendingSubmissionDao = database.pendingSubmissionDao()
+                coldStartConnectTimeoutMs = 3_000L
+            }
+            val coldIntent = HyloSystemIntents.notificationQuickReplyIntent(
+                context = context,
+                machineId = "m-cold",
+                profileName = "default",
+                sessionId = "s-cold",
+                notificationId = 5501,
+            )
+            val coldBundle = Bundle().apply {
+                putCharSequence(HyloSystemIntents.KEY_REMOTE_INPUT_REPLY, "Cold start reply")
+            }
+            val coldSent = runBlocking { coldReceiver.handleAction(context, coldIntent, coldBundle) }
+            assertTrue(coldSent)
+            assertNull(shadowNm.getNotification(5501))
+            assertTrue(
+                receivedClientMessages.any {
+                    it.contains(GatewayMethods.PROMPT_SUBMIT) && it.contains("Cold start reply")
+                },
+            )
+        } finally {
+            coldEngine.disconnect()
+            activeSocketRef.get()?.close(1000, "done")
+            localClient.dispatcher.executorService.shutdown()
+            localClient.connectionPool.evictAll()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun subagentCompletionPreservesParentTurnAndDefersBackgroundReply() {
+        val app = context as android.app.Application
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val shadowNm = Shadows.shadowOf(notificationManager)
+
+        var nowMs = 10_000L
+        val manager = HyloLiveUpdateManager(
+            context = context,
+            machineDao = database.machineDao(),
+            gatewaySessionEngine = sessionEngine,
+            scope = engineScope,
+            monotonicClockMs = { nowMs },
+        )
+
+        // 1. Active main turn moves THINKING -> TOOL_RUNNING("shell") -> SUBAGENT -> restored TOOL_RUNNING("shell")
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub",
+            event = GatewayEvent.MessageStart(MessageStartPayload(displayText = "Thinking")),
+        )
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub",
+            event = GatewayEvent.ToolStart(ToolStartPayload(toolId = "t-shell", name = "shell")),
+        )
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_START,
+                payload = SubagentEventPayload(subagentId = "sub-1", goal = "Search logs"),
+            ),
+        )
+        assertEquals(LiveTurnStage.SUBAGENT, manager.activeTurn.value?.stage)
+        assertEquals(
+            "Search logs",
+            shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+                ?.extras?.getString(Notification.EXTRA_TEXT),
+        )
+
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_COMPLETE,
+                payload = SubagentEventPayload(subagentId = "sub-1", status = "completed"),
+            ),
+        )
+        val restoredNotif = shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID)
+        assertNotNull(restoredNotif)
+        assertEquals(LiveTurnStage.TOOL_RUNNING, manager.activeTurn.value?.stage)
+        assertEquals("Running shell", restoredNotif?.extras?.getString(Notification.EXTRA_TEXT))
+
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "Done")),
+        )
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+
+        // 2. MessageComplete before final subagent finishes defers background reply notification until last subagent ends
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.setAppInForeground(false)
+        manager.setCronNotificationsEnabledForTest(true)
+        manager.publishLiveUpdate(
+            LiveTurnSnapshot(
+                machineId = "m-sub",
+                profileName = "default",
+                sessionId = "sess-sub-bg",
+                title = "Build check",
+                stage = LiveTurnStage.STREAMING,
+            ),
+        )
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub-bg",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_START,
+                payload = SubagentEventPayload(subagentId = "sub-2", goal = "Verify artifacts"),
+            ),
+        )
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub-bg",
+            event = GatewayEvent.MessageComplete(MessageCompletePayload(text = "Final answer")),
+        )
+        assertNotNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.completionNotificationId("reply:m-sub:sess-sub-bg")))
+
+        nowMs += HyloLiveUpdateManager.LIVE_UPDATE_MIN_INTERVAL_MS
+        manager.handleGatewayEvent(
+            sessionId = "sess-sub-bg",
+            event = GatewayEvent.SubagentActivity(
+                kind = GatewayEvent.EVENT_SUBAGENT_COMPLETE,
+                payload = SubagentEventPayload(subagentId = "sub-2", status = "completed"),
+            ),
+        )
+        assertNull(shadowNm.getNotification(HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID))
+        val deferredReply = shadowNm.getNotification(
+            HyloLiveUpdateManager.completionNotificationId("reply:m-sub:sess-sub-bg"),
+        )
+        assertNotNull(deferredReply)
+        assertTrue(deferredReply.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Final answer"))
+    }
+
+    @Test
+    fun parseSystemAction_supportsSpannableTextFiltersMimeAndCapsMultipleImages() {
+        val textShare = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, SpannableString("Subject"))
+            putExtra(Intent.EXTRA_TEXT, SpannableString("Body text"))
+        }
+        val textAction = HyloSystemIntents.parseSystemAction(context, textShare) as? HyloSystemAction.StartNewChat
+        assertNotNull(textAction)
+        assertEquals("Subject\nBody text", textAction?.initialText)
+        assertTrue(textAction?.requiresConfirmation == true)
+
+        val pdfShare = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://external.provider/report.pdf"))
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, pdfShare))
+
+        val sixImages = ArrayList(
+            (1..6).map { Uri.parse("content://external.provider/img/$it.jpg") },
+        )
+        val multiShare = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, sixImages)
+        }
+        val multiAction = HyloSystemIntents.parseSystemAction(context, multiShare) as? HyloSystemAction.StartNewChat
+        assertNotNull(multiAction)
+        assertEquals(HyloSystemIntents.MAX_SHARED_IMAGES, multiAction?.sharedImageUris?.size)
+        assertEquals(2, multiAction?.droppedImageCount)
+    }
+
+    @Test
+    fun notificationAndPendingIntentRanges_areStrictlyDisjoint() {
+        val liveUpdateRange =
+            HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_ID..HyloLiveUpdateManager.LIVE_UPDATE_NOTIFICATION_MAX_ID
+        val cronRange = HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID..HyloLiveUpdateManager.CRON_CHANGED_NOTIFICATION_ID
+        val qsTileRange = HyloQuickSettingsTileService.REQUEST_CODE_QS_TILE..HyloQuickSettingsTileService.REQUEST_CODE_QS_TILE
+        val widgetQuickCodes = listOf(
+            HyloWidgetUpdater.REQ_QUICK_NEW_CHAT,
+            HyloWidgetUpdater.REQ_QUICK_AGENTS,
+            HyloWidgetUpdater.REQ_QUICK_ROUTINES,
+            HyloWidgetUpdater.REQ_QUICK_HOST,
+            HyloWidgetUpdater.REQ_RECENTS_NEW_CHAT,
+        )
+        val widgetRecentsRange = HyloWidgetUpdater.REQ_RECENTS_ROW_BASE..(HyloWidgetUpdater.REQ_RECENTS_ROW_BASE + 15)
+        val approvalRange =
+            HyloLiveUpdateManager.APPROVAL_NOTIFICATION_BASE_ID..(HyloLiveUpdateManager.APPROVAL_NOTIFICATION_BASE_ID + 0x0FFF)
+        val approvalActionRange = (approvalRange.first * 10 + 1)..(approvalRange.last * 10 + 3)
+        val completionRange =
+            HyloLiveUpdateManager.COMPLETION_NOTIFICATION_BASE_ID..(HyloLiveUpdateManager.COMPLETION_NOTIFICATION_BASE_ID + 0x0FFF)
+        val completionActionRange = (completionRange.first * 10 + 4)..(completionRange.last * 10 + 4)
+        val routineRange =
+            HyloLiveUpdateManager.ROUTINE_NOTIFICATION_BASE_ID..(HyloLiveUpdateManager.ROUTINE_NOTIFICATION_BASE_ID + 0x0FFF)
+
+        val namedRanges = listOf(
+            "liveUpdate" to liveUpdateRange,
+            "cron" to cronRange,
+            "qsTile" to qsTileRange,
+            "widgetQuick" to (widgetQuickCodes.min()..widgetQuickCodes.max()),
+            "widgetRecents" to widgetRecentsRange,
+            "approval" to approvalRange,
+            "approvalActions" to approvalActionRange,
+            "completion" to completionRange,
+            "completionActions" to completionActionRange,
+            "routine" to routineRange,
+        )
+        assertEquals(widgetQuickCodes.size, widgetQuickCodes.toSet().size)
+        for (i in namedRanges.indices) {
+            for (j in i + 1 until namedRanges.size) {
+                val (nameA, rangeA) = namedRanges[i]
+                val (nameB, rangeB) = namedRanges[j]
+                val overlaps = maxOf(rangeA.first, rangeB.first) <= minOf(rangeA.last, rangeB.last)
+                assertFalse("Ranges $nameA ($rangeA) and $nameB ($rangeB) overlap", overlaps)
+            }
+        }
+        assertTrue(HyloLiveUpdateManager.approvalNotificationId("req-alpha") in approvalRange)
+        assertTrue(HyloLiveUpdateManager.completionNotificationId("reply:m1:s1") in completionRange)
+    }
+
+    @Test
+    fun foregroundActivityTracker_ignoresConfigChangeRotationAndTracksRealBackgrounding() {
+        class RotatingActivity(var rotating: Boolean = false) : android.app.Activity() {
+            override fun isChangingConfigurations(): Boolean = rotating
+        }
+
+        val transitions = mutableListOf<Boolean>()
+        val tracker = ForegroundActivityTracker { inForeground -> transitions.add(inForeground) }
+        assertFalse(tracker.isForeground)
+
+        val first = RotatingActivity()
+        tracker.onActivityStarted(first)
+        assertTrue(tracker.isForeground)
+        assertEquals(listOf(true), transitions)
+
+        // Configuration change rotation stops old activity with isChangingConfigurations == true
+        first.rotating = true
+        tracker.onActivityStopped(first)
+        assertTrue(tracker.isForeground)
+        assertEquals(listOf(true), transitions)
+
+        val recreated = RotatingActivity()
+        tracker.onActivityStarted(recreated)
+        assertTrue(tracker.isForeground)
+        assertEquals(listOf(true), transitions)
+
+        // Real backgrounding stops with isChangingConfigurations == false (counter decremented during rotation)
+        tracker.onActivityStopped(recreated)
+        assertFalse(tracker.isForeground)
+        assertEquals(listOf(true, false), transitions)
+
+        tracker.onActivityStarted(recreated)
+        assertTrue(tracker.isForeground)
+        assertEquals(listOf(true, false, true), transitions)
     }
 }

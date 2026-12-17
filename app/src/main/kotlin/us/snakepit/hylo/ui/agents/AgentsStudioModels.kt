@@ -4,8 +4,11 @@ import androidx.compose.runtime.Immutable
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.protocol.AgentPluginHubItem
+import us.snakepit.hylo.core.protocol.ApprovalRuleItem
+import us.snakepit.hylo.core.protocol.ApprovalRuleSimulateResponse
 import us.snakepit.hylo.core.protocol.AuxiliaryTaskSlot
 import us.snakepit.hylo.core.protocol.CredentialPoolProvider
+import us.snakepit.hylo.core.protocol.DEFAULT_TIER0_PROTECTED_FLOOR
 import us.snakepit.hylo.core.protocol.InstalledSkillItem
 import us.snakepit.hylo.core.protocol.McpOAuthFlowSnapshot
 import us.snakepit.hylo.core.protocol.McpProbeTool
@@ -84,6 +87,12 @@ object AgentsStudioTestTags {
     const val MODELS_MOA_TOGGLE = "models_moa_toggle"
     const val MODELS_MOA_SAVE_BUTTON = "models_moa_save_button"
     const val MODELS_CRED_POOL_ADD_BUTTON = "models_cred_pool_add_button"
+    const val MODELS_NOUS_ACCOUNT_CARD = "models_nous_account_card"
+    const val MODELS_NOUS_SIGN_IN_BUTTON = "models_nous_sign_in_button"
+    const val MODELS_NOUS_DISCONNECT_BUTTON = "models_nous_disconnect_button"
+    const val MODELS_NOUS_DISCONNECT_CONFIRM_BUTTON = "models_nous_disconnect_confirm_button"
+    const val MODELS_NOUS_DEVICE_CODE_CARD = "models_nous_device_code_card"
+    const val MODELS_NOUS_PHONE_CONTEXT_BANNER = "models_nous_phone_context_banner"
 
     // Pillar 4: Capabilities (Skills, Toolsets, Plugins, MCP)
     const val SKILLS_CAROUSEL = "skills_hub_carousel"
@@ -99,6 +108,24 @@ object AgentsStudioTestTags {
     const val MCP_ROW_PREFIX = "mcp_row_"
     const val MCP_TEST_BUTTON_PREFIX = "mcp_test_button_"
     const val MCP_OAUTH_BUTTON_PREFIX = "mcp_oauth_button_"
+
+    // Phase 4: Guardrails (approval_rules_v1)
+    const val AGENT_GUARDRAILS_BUTTON = "agents_guardrails_button"
+    const val GUARDRAILS_SHEET = "agents_guardrails_sheet"
+    const val GUARDRAILS_TIER0_CARD = "agents_guardrails_tier0_card"
+    const val GUARDRAILS_UNAVAILABLE_BANNER = "agents_guardrails_unavailable"
+    const val GUARDRAILS_RULE_ROW_PREFIX = "agents_guardrails_rule_"
+    const val GUARDRAILS_RULE_TOGGLE_PREFIX = "agents_guardrails_toggle_"
+    const val GUARDRAILS_RULE_DELETE_PREFIX = "agents_guardrails_delete_"
+    const val GUARDRAILS_COMPILE_INPUT = "agents_guardrails_compile_input"
+    const val GUARDRAILS_COMPILE_BUTTON = "agents_guardrails_compile_button"
+    const val GUARDRAILS_COMPILED_PREVIEW = "agents_guardrails_compiled_preview"
+    const val GUARDRAILS_SAVE_COMPILED_PREFIX = "agents_guardrails_save_compiled_"
+    const val GUARDRAILS_DISMISS_COMPILED_PREFIX = "agents_guardrails_dismiss_compiled_"
+    const val GUARDRAILS_SIMULATE_TOGGLE = "agents_guardrails_simulate_toggle"
+    const val GUARDRAILS_SIMULATE_INPUT = "agents_guardrails_simulate_input"
+    const val GUARDRAILS_SIMULATE_BUTTON = "agents_guardrails_simulate_button"
+    const val GUARDRAILS_SIMULATE_RESULT = "agents_guardrails_simulate_result"
 }
 
 @Immutable
@@ -109,6 +136,27 @@ data class SoulEditorState(
     val existsOnHost: Boolean = false,
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
+    val machineId: String = "",
+)
+
+@Immutable
+data class GuardrailsEditorState(
+    val profileName: String,
+    val displayName: String,
+    val machineId: String = "",
+    val isLoading: Boolean = true,
+    val isMutating: Boolean = false,
+    val unavailableReason: String? = null,
+    val errorMessage: String? = null,
+    val tier0Summary: List<String> = DEFAULT_TIER0_PROTECTED_FLOOR,
+    val rules: List<ApprovalRuleItem> = emptyList(),
+    val compileInput: String = "",
+    val isCompiling: Boolean = false,
+    val compiledProposals: List<ApprovalRuleItem> = emptyList(),
+    val compileWarnings: List<String> = emptyList(),
+    val compileRejectedTier0: List<String> = emptyList(),
+    val isSimulating: Boolean = false,
+    val simulationResult: ApprovalRuleSimulateResponse? = null,
 )
 
 @Immutable
@@ -119,6 +167,8 @@ data class SkillEditorState(
     val isNew: Boolean = false,
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
+    val machineId: String = "",
+    val profileName: String = "",
 )
 
 @Immutable
@@ -165,6 +215,30 @@ data class PendingRoutingModelConfirm(
     val model: String,
     val task: String,
     val message: String,
+    val machineId: String = "",
+    val profileName: String = "",
+)
+
+@Immutable
+data class NousGatewayAccountState(
+    val supported: Boolean = false,
+    val loggedIn: Boolean = false,
+    val accountEmail: String? = null,
+    val planName: String? = null,
+    val grantExpiresAt: String? = null,
+    val grantExpiring: Boolean = false,
+    val disconnectable: Boolean = false,
+    val disconnectHint: String? = null,
+    val isStartingLogin: Boolean = false,
+    val activeSessionId: String? = null,
+    val userCode: String? = null,
+    val launchUrl: String? = null,
+    val isDisconnecting: Boolean = false,
+    val phoneAccountLabel: String? = null,
+    val tokenPreview: String? = null,
+    val sourceLabel: String? = null,
+    val inheritedFromDefault: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 @Immutable
@@ -181,6 +255,7 @@ data class AgentsStudioUiState(
     val isLoadingProfiles: Boolean = false,
     val isMutatingProfile: Boolean = false,
     val soulEditor: SoulEditorState? = null,
+    val guardrailsEditor: GuardrailsEditorState? = null,
     val lastExportedArchivePath: String? = null,
 
     // Pillar 2: Multi-Bot Group Rooms
@@ -210,6 +285,7 @@ data class AgentsStudioUiState(
     val usageBars: UsageBarsResult? = null,
     val quotaRings: List<QuotaRingMetric> = emptyList(),
     val pendingModelConfirm: PendingRoutingModelConfirm? = null,
+    val nousGatewayAccount: NousGatewayAccountState = NousGatewayAccountState(),
 
     // Pillar 4: Capabilities Hub
     val isLoadingSkills: Boolean = false,

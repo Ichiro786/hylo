@@ -298,15 +298,22 @@ object GenUiFormulaEvaluator {
                 }
                 bound
             }
-            is FormulaAst.Negate -> -evalNode(node.operand, variables, budget, depth + 1)
+            is FormulaAst.Negate -> {
+                val negated = -evalNode(node.operand, variables, budget, depth + 1)
+                if (!negated.isFinite()) throw FormulaEvaluationException("Non-finite negated value.")
+                negated
+            }
             is FormulaAst.Binary -> {
                 val left = evalNode(node.left, variables, budget, depth + 1)
                 val right = evalNode(node.right, variables, budget, depth + 1)
-                evalBinary(node.op, left, right)
+                val result = evalBinary(node.op, left, right)
+                if (!result.isFinite()) throw FormulaEvaluationException("Non-finite result for '${node.op}'.")
+                result
             }
             is FormulaAst.Call -> {
                 if (node.functionName == "if") {
                     val cond = evalNode(node.args[0], variables, budget, depth + 1)
+                    if (!cond.isFinite()) throw FormulaEvaluationException("Non-finite if() condition.")
                     if (cond != 0.0) {
                         evalNode(node.args[1], variables, budget, depth + 1)
                     } else {
@@ -316,7 +323,11 @@ object GenUiFormulaEvaluator {
                     val evaluatedArgs = node.args.map { arg ->
                         evalNode(arg, variables, budget, depth + 1)
                     }
-                    evalHelper(node.functionName, evaluatedArgs, budget)
+                    val result = evalHelper(node.functionName, evaluatedArgs, budget)
+                    if (!result.isFinite()) {
+                        throw FormulaEvaluationException("Non-finite result from '${node.functionName}()'.")
+                    }
+                    result
                 }
             }
         }
@@ -382,6 +393,9 @@ object GenUiFormulaEvaluator {
     }
 
     private fun roundTo(x: Double, digits: Double): Double {
+        if (!x.isFinite() || !digits.isFinite()) {
+            throw FormulaEvaluationException("Non-finite round() argument.")
+        }
         val roundedDigits = digits.roundToLong().coerceIn(-12L, 12L).toInt()
         val scale = 10.0.pow(roundedDigits.toDouble())
         if (!scale.isFinite() || scale == 0.0) return x

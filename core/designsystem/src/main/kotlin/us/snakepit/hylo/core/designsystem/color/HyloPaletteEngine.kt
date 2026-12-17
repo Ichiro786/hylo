@@ -1,5 +1,6 @@
 package us.snakepit.hylo.core.designsystem.color
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import androidx.compose.material3.ColorScheme
@@ -85,12 +86,9 @@ object HyloPaletteEngine {
             )
 
             PaletteSource.Dynamic -> {
+                // `sdkInt` defaults to Build.VERSION.SDK_INT in production and is injectable for tests.
                 if (context != null && sdkInt >= Build.VERSION_CODES.S) {
-                    val dynamicBase = if (darkTheme) {
-                        dynamicDarkColorScheme(context)
-                    } else {
-                        dynamicLightColorScheme(context)
-                    }
+                    val dynamicBase = resolveDynamicBaseScheme(context = context, darkTheme = darkTheme)
                     enforceExpressiveContrastAndSurfaces(
                         scheme = dynamicBase,
                         darkTheme = darkTheme,
@@ -123,6 +121,14 @@ object HyloPaletteEngine {
             )
         }
     }
+
+    @SuppressLint("NewApi")
+    private fun resolveDynamicBaseScheme(context: Context, darkTheme: Boolean): ColorScheme =
+        if (darkTheme) {
+            dynamicDarkColorScheme(context)
+        } else {
+            dynamicLightColorScheme(context)
+        }
 
     internal fun contrastRatio(foreground: Color, background: Color): Double {
         val l1 = foreground.luminance().toDouble()

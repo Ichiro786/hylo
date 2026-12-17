@@ -2,6 +2,9 @@
 
 package us.snakepit.hylo.ui.agents
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,11 +25,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +64,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -78,6 +88,7 @@ fun ModelRoutingStudioPane(
     uiState: AgentsStudioUiState,
     viewModel: AgentsStudioViewModel,
     modifier: Modifier = Modifier,
+    onLaunchExternalUrl: (String) -> Unit = {},
 ) {
     var pickerTargetScope by remember { mutableStateOf<Pair<String, String>?>(null) } // (scope, task)
     var showAddCredentialDialog by remember { mutableStateOf(false) }
@@ -159,14 +170,29 @@ fun ModelRoutingStudioPane(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Live Account Quotas",
-                            style = MaterialTheme.typography.titleSmallEmphasized,
-                        )
-                        val spendable = uiState.usageBars?.totalSpendableDisplay
-                        if (!spendable.isNullOrBlank()) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = spendable,
+                                text = "Live Account Quotas",
+                                style = MaterialTheme.typography.titleSmallEmphasized,
+                            )
+                            val planSummary = listOfNotNull(
+                                uiState.usageBars?.planName?.trim()?.takeIf { it.isNotEmpty() },
+                                uiState.usageBars?.renewsDisplay?.trim()?.takeIf { it.isNotEmpty() },
+                            ).joinToString(" · ")
+                            if (planSummary.isNotEmpty()) {
+                                Text(
+                                    text = planSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        val spendable = uiState.usageBars?.totalSpendableDisplay
+                        val showTopRightTotal = !spendable.isNullOrBlank() &&
+                            !(uiState.quotaRings.size == 1 && uiState.quotaRings.first().valueLabel.trim() == spendable.trim())
+                        if (showTopRightTotal) {
+                            Text(
+                                text = "Total $spendable",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = HyloMonoFontFamily),
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -204,6 +230,19 @@ fun ModelRoutingStudioPane(
             }
         }
 
+        if (uiState.nousGatewayAccount.supported) {
+            item(key = "nous_portal_subscription") {
+                NousGatewayAccountCard(
+                    account = uiState.nousGatewayAccount,
+                    machineDisplayName = uiState.machineDisplayName,
+                    onStartSignIn = { viewModel.startGatewayNousLogin(onLaunchExternalUrl) },
+                    onOpenBrowser = { url -> onLaunchExternalUrl(url) },
+                    onCancelSignIn = viewModel::cancelGatewayNousLogin,
+                    onDisconnect = viewModel::disconnectGatewayNousAccount,
+                )
+            }
+        }
+
         // Profile Default Model & Capabilities Card
         item(key = "main_model_card") {
             Surface(
@@ -224,8 +263,16 @@ fun ModelRoutingStudioPane(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Default Profile Model", style = MaterialTheme.typography.titleSmallEmphasized)
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "${uiState.activeProviderSlug.ifBlank { "auto" }} / ${uiState.activeModelId.ifBlank { "unconfigured" }}",
+                                text = uiState.activeProviderSlug.ifBlank { "auto" },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = uiState.activeModelId.ifBlank { "unconfigured" },
                                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = HyloMonoFontFamily),
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 2,
@@ -956,11 +1003,29 @@ private fun RoutingModelPickerSheet(
                 val allModels = (provider.featuredModels.orEmpty() + provider.models).distinct()
                     .filter { needle.isEmpty() || it.lowercase().contains(needle) || provider.name.lowercase().contains(needle) }
                 if (allModels.isNotEmpty()) {
-                    Text(
-                        text = provider.name.ifBlank { provider.slug },
-                        style = MaterialTheme.typography.labelLargeEmphasized,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = provider.name.ifBlank { provider.slug },
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (provider.slug.equals("nous", ignoreCase = true)) {
+                            Surface(
+                                shape = HyloShapeTokens.ExtraSmall,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ) {
+                                Text(
+                                    text = "Subscription",
+                                    style = MaterialTheme.typography.labelSmallEmphasized,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                     allModels.take(12).forEach { modelId ->
                         OutlinedButton(
                             onClick = {
@@ -1111,4 +1176,449 @@ private fun AddFallbackDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+internal fun NousGatewayAccountCard(
+    account: NousGatewayAccountState,
+    onStartSignIn: () -> Unit,
+    onOpenBrowser: (String) -> Unit,
+    onCancelSignIn: () -> Unit,
+    onDisconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+    machineDisplayName: String = "this gateway",
+) {
+    val context = LocalContext.current
+    var copiedCode by remember(account.userCode) { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
+    val cleanHostName = machineDisplayName.trim().ifBlank { "this gateway" }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(AgentsStudioTestTags.MODELS_NOUS_ACCOUNT_CARD),
+        shape = HyloShapeTokens.LargeIncreased,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column {
+                        Text(
+                            text = "Nous Portal",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (account.loggedIn) {
+                            Text(
+                                text = account.accountEmail
+                                    ?: account.sourceLabel
+                                    ?: "Authorized",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = cleanHostName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            val subtitle = if (!account.phoneAccountLabel.isNullOrBlank()) {
+                                "Not authorized on $cleanHostName yet"
+                            } else {
+                                "Authorize $cleanHostName for Nous models & quotas"
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                val plan = account.planName
+                if (!plan.isNullOrBlank()) {
+                    Surface(
+                        shape = HyloShapeTokens.ExtraSmall,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                        Text(
+                            text = plan,
+                            style = MaterialTheme.typography.labelSmallEmphasized,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (account.loggedIn && account.inheritedFromDefault) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CapabilityPill(label = "Inherited from default")
+                }
+            }
+
+            if (!account.loggedIn &&
+                !account.phoneAccountLabel.isNullOrBlank() &&
+                account.activeSessionId == null &&
+                !account.isStartingLogin
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(AgentsStudioTestTags.MODELS_NOUS_PHONE_CONTEXT_BANNER),
+                    shape = HyloShapeTokens.Medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = "Hylo is signed into Nous Portal (${account.phoneAccountLabel}) on this phone for Hermes Cloud. " +
+                            "Self-hosted servers use a separate token grant so rotating refresh tokens don't conflict — tap below to approve $cleanHostName.",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (!account.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = HyloShapeTokens.Small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Text(
+                        text = account.errorMessage,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
+            if (account.loggedIn && account.grantExpiring) {
+                Surface(
+                    shape = HyloShapeTokens.Small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = buildString {
+                                append("Portal grant expiring")
+                                val exp = account.grantExpiresAt
+                                if (!exp.isNullOrBlank()) {
+                                    append(" (")
+                                    append(exp)
+                                    append(")")
+                                }
+                                append(". Re-sign in soon.")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onStartSignIn,
+                            enabled = !account.isStartingLogin,
+                            modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                        ) {
+                            Text("Re-sign in")
+                        }
+                    }
+                }
+            }
+
+            val userCode = account.userCode
+            if (account.activeSessionId != null && !userCode.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(AgentsStudioTestTags.MODELS_NOUS_DEVICE_CODE_CARD),
+                    shape = HyloShapeTokens.Medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Approve Gateway Nous Portal sign-in",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = userCode,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = HyloMonoFontFamily),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            IconButton(
+                                onClick = {
+                                    val clipboard =
+                                        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(
+                                        ClipData.newPlainText("Nous verification code", userCode),
+                                    )
+                                    copiedCode = true
+                                },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedCode) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.ContentCopy
+                                    },
+                                    contentDescription = if (copiedCode) "Copied code" else "Copy verification code",
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HyloLoadingIndicator(
+                                modifier = Modifier.size(16.dp),
+                                contentDescription = "Waiting for Nous Portal approval",
+                            )
+                            Text(
+                                text = "Waiting for approval in Nous Portal...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancelSignIn,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cancel")
+                            }
+
+                            Button(
+                                onClick = {
+                                    val url = account.launchUrl
+                                    if (!url.isNullOrBlank()) {
+                                        onOpenBrowser(url)
+                                    }
+                                },
+                                enabled = !account.launchUrl.isNullOrBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open browser")
+                            }
+                        }
+                    }
+                }
+            } else if (account.isStartingLogin || account.activeSessionId != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HyloLoadingIndicator(
+                        modifier = Modifier.size(20.dp),
+                        contentDescription = "Starting Nous Portal sign-in",
+                    )
+                    Text(
+                        text = "Waiting for Nous Portal authorization...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = onCancelSignIn,
+                        modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            } else if (account.loggedIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val leftLabel = when {
+                        !account.tokenPreview.isNullOrBlank() -> "Token ${account.tokenPreview}"
+                        !account.disconnectable && !account.disconnectHint.isNullOrBlank() -> account.disconnectHint
+                        else -> ""
+                    }
+                    if (leftLabel.isNotEmpty()) {
+                        Text(
+                            text = leftLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    if (account.disconnectable) {
+                        TextButton(
+                            onClick = { showDisconnectConfirm = true },
+                            enabled = !account.isDisconnecting,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag(AgentsStudioTestTags.MODELS_NOUS_DISCONNECT_BUTTON),
+                        ) {
+                            Text(
+                                text = if (account.isDisconnecting) "Disconnecting..." else "Disconnect",
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                            )
+                        }
+                    }
+                }
+                if (!account.disconnectable &&
+                    !account.tokenPreview.isNullOrBlank() &&
+                    !account.disconnectHint.isNullOrBlank()
+                ) {
+                    Text(
+                        text = account.disconnectHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onStartSignIn,
+                    shape = HyloShapeTokens.Full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(AgentsStudioTestTags.MODELS_NOUS_SIGN_IN_BUTTON),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (!account.phoneAccountLabel.isNullOrBlank()) {
+                            "Authorize $cleanHostName"
+                        } else {
+                            "Sign in on $cleanHostName"
+                        },
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDisconnectConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            title = {
+                Text(
+                    text = "Disconnect Nous Portal?",
+                    style = MaterialTheme.typography.titleLargeEmphasized,
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove Nous Portal authorization from $cleanHostName? " +
+                        "Your phone's Nous Portal sign-in for Hermes Cloud will stay intact.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisconnectConfirm = false
+                        onDisconnect()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(AgentsStudioTestTags.MODELS_NOUS_DISCONNECT_CONFIRM_BUTTON),
+                ) {
+                    Text("Disconnect", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDisconnectConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }

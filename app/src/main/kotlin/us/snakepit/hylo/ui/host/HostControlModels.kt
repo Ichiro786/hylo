@@ -5,14 +5,18 @@ import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.ChatStyle
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
 import us.snakepit.hylo.core.protocol.AnalyticsUsageResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStatusResponse
 import us.snakepit.hylo.core.protocol.BrowserSessionDescriptor
 import us.snakepit.hylo.core.protocol.ConfigIssueItem
 import us.snakepit.hylo.core.protocol.ConfigSchemaField
+import us.snakepit.hylo.core.protocol.CronJobItem
 import us.snakepit.hylo.core.protocol.CuratorStatusResponse
 import us.snakepit.hylo.core.protocol.DelegationStatusResult
 import us.snakepit.hylo.core.protocol.EnvVarEntry
+import us.snakepit.hylo.core.protocol.EventTriggerItem
 import us.snakepit.hylo.core.protocol.FsListEntry
 import us.snakepit.hylo.core.protocol.FsReadTextResponse
 import us.snakepit.hylo.core.protocol.GitBranchEntry
@@ -63,6 +67,19 @@ enum class OpsSubMode(val label: String) {
 
 internal const val APP_ANDROID16_CATEGORY_KEY = "__app_android16_system__"
 internal const val APP_CHAT_SETTINGS_CATEGORY_KEY = "__app_chat_settings__"
+internal const val APP_NOTIFICATIONS_CATEGORY_KEY = "__app_notifications__"
+
+sealed interface NotificationSettingsAction {
+    data class SetChatRepliesEnabled(val enabled: Boolean) : NotificationSettingsAction
+    data class SetChatApprovalsEnabled(val enabled: Boolean) : NotificationSettingsAction
+    data class SetRoutineNotificationMode(val mode: RoutineNotificationMode) : NotificationSettingsAction
+    data class SetRoutineApprovalsEnabled(val enabled: Boolean) : NotificationSettingsAction
+    data class SetRoutineAlertOverride(
+        val routineKey: String,
+        val override: RoutineAlertOverride?,
+    ) : NotificationSettingsAction
+    data object ClearAllRoutineAlertOverrides : NotificationSettingsAction
+}
 
 sealed interface ChatSettingsAction {
     data class SetChatStyle(val style: ChatStyle) : ChatSettingsAction
@@ -147,6 +164,10 @@ data class HostControlUiState(
     val envVars: Map<String, EnvVarEntry> = emptyMap(),
     val envSearchQuery: String = "",
     val revealedEnvValues: Map<String, String> = emptyMap(),
+    // Notification routine picker cache
+    val notificationCronJobs: List<CronJobItem> = emptyList(),
+    val notificationEventTriggers: List<EventTriggerItem> = emptyList(),
+    val isLoadingNotificationRoutines: Boolean = false,
     // Ops: Analytics, Logs & Maintenance
     val analyticsDays: Int = 30,
     val usageAnalytics: AnalyticsUsageResponse? = null,
@@ -156,7 +177,11 @@ data class HostControlUiState(
     val logLines: List<String> = emptyList(),
     val updateCheck: HermesUpdateCheckResponse? = null,
     val activeOpsAction: BackgroundActionStatusResponse? = null,
-)
+) {
+    override fun toString(): String =
+        "HostControlUiState(machineId=${machine?.machineId}, profile=$activeProfileName, tab=$selectedTab, " +
+            "revealedEnvCount=${revealedEnvValues.size}, isLoading=$isLoading, isBusy=$isBusy)"
+}
 
 object HostControlTestTags {
     const val ROOT = "host_control_root"
@@ -196,6 +221,14 @@ object HostControlTestTags {
     const val APP_PIN_WIDGET_ROW = "host_app_pin_widget_row"
     const val APP_LINK_PREVIEWS_SWITCH = "host_app_link_previews_switch"
     const val APP_CRON_NOTIFICATIONS_SWITCH = "host_app_cron_notifications_switch"
+    const val APP_NOTIFICATIONS_ROW = "host_app_notifications_row"
+    const val NOTIFICATIONS_SETTINGS_SCREEN = "host_notifications_settings_screen"
+    const val NOTIF_CHAT_REPLIES_SWITCH = "host_notif_chat_replies_switch"
+    const val NOTIF_CHAT_APPROVALS_SWITCH = "host_notif_chat_approvals_switch"
+    const val NOTIF_ROUTINE_APPROVALS_SWITCH = "host_notif_routine_approvals_switch"
+    const val NOTIF_ROUTINE_MODE_PREFIX = "host_notif_routine_mode_"
+    const val NOTIF_ROUTINE_ROW_PREFIX = "host_notif_routine_row_"
+    const val NOTIF_ROUTINE_RESET_OVERRIDES = "host_notif_routine_reset_overrides"
     const val APP_BATTERY_OPTIMIZATION_ROW = "host_app_battery_optimization_row"
     const val APP_SYSTEM_BATTERY_OPTIMIZATION_ROW = "host_app_system_battery_optimization_row"
     const val APP_MODE_ROW = "host_app_mode_row"

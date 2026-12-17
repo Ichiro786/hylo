@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import android.os.PersistableBundle
-import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +43,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Science
@@ -64,7 +64,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,8 +83,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.ui.host.formatRoutineAlertBadgeLabel
+import us.snakepit.hylo.ui.host.routineAlertBadgeStyle
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
@@ -100,6 +103,7 @@ import us.snakepit.hylo.core.protocol.EventTriggerDeliveryItem
 import us.snakepit.hylo.core.protocol.EventTriggerFilter
 import us.snakepit.hylo.core.protocol.EventTriggerItem
 import us.snakepit.hylo.core.protocol.EventTriggerTestResponse
+import us.snakepit.hylo.ui.common.EnforceWindowFlagSecure
 
 @Composable
 internal fun EventTriggerCard(
@@ -108,6 +112,10 @@ internal fun EventTriggerCard(
     index: Int,
     count: Int,
     isBusy: Boolean,
+    alertOverride: RoutineAlertOverride? = null,
+    effectiveAlertBehavior: RoutineAlertOverride = RoutineAlertOverride.SILENT,
+    globalAlertMode: RoutineNotificationMode = RoutineNotificationMode.SELECTED_ONLY,
+    onConfigureAlerts: () -> Unit = {},
     onTest: () -> Unit,
     onPauseOrResume: () -> Unit,
     onOpenDeliveries: () -> Unit,
@@ -293,6 +301,28 @@ internal fun EventTriggerCard(
                     Text("Logs")
                 }
 
+                val (_, _, alertIcon) = routineAlertBadgeStyle(effectiveAlertBehavior)
+                val alertLabel = formatRoutineAlertBadgeLabel(
+                    override = alertOverride,
+                    effective = effectiveAlertBehavior,
+                    globalMode = globalAlertMode,
+                )
+                OutlinedButton(
+                    onClick = {
+                        haptics(HyloHapticEvent.TICK)
+                        onConfigureAlerts()
+                    },
+                    border = BorderStroke(1.dp, cardBorderColor),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag("${RoutinesTestTags.TRIGGER_ALERT_BUTTON_PREFIX}${trigger.id}"),
+                ) {
+                    Icon(alertIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(alertLabel)
+                }
+
                 var overflowExpanded by remember { mutableStateOf(false) }
                 Box {
                     IconButton(
@@ -311,6 +341,14 @@ internal fun EventTriggerCard(
                         expanded = overflowExpanded,
                         onDismissRequest = { overflowExpanded = false },
                     ) {
+                        HyloSegmentedMenuItem(
+                            text = "Notifications",
+                            icon = Icons.Rounded.Notifications,
+                            onClick = {
+                                overflowExpanded = false
+                                onConfigureAlerts()
+                            },
+                        )
                         HyloSegmentedMenuItem(
                             text = "Edit",
                             icon = Icons.Rounded.Edit,
@@ -693,17 +731,7 @@ internal fun EventTriggerSecretDialog(
 ) {
     val context = LocalContext.current
     val activityWindow = context.findRoutinesActivity()?.window
-    DisposableEffect(activityWindow) {
-        val window = activityWindow
-        val wasAlreadySecure = window != null &&
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !wasAlreadySecure) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    EnforceWindowFlagSecure(activityWindow)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -713,12 +741,7 @@ internal fun EventTriggerSecretDialog(
         ),
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        DisposableEffect(dialogWindow) {
-            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            onDispose {
-                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
+        EnforceWindowFlagSecure(dialogWindow)
 
         Surface(
             shape = HyloShapeTokens.ExtraLarge,

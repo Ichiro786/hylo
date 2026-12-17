@@ -38,6 +38,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
@@ -74,7 +77,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationKey
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.ui.host.RoutineAlertOverrideSheet
+import us.snakepit.hylo.ui.host.RoutineGlobalPolicySheet
+import us.snakepit.hylo.ui.host.formatRoutineAlertBadgeLabel
+import us.snakepit.hylo.ui.host.routineAlertBadgeStyle
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
@@ -114,6 +124,8 @@ internal fun CronRoutinesPane(
     var isCreateTriggerOpen by rememberSaveable { mutableStateOf(false) }
     var editingTrigger by remember { mutableStateOf<EventTriggerItem?>(null) }
     var pendingDeleteTrigger by remember { mutableStateOf<EventTriggerItem?>(null) }
+    var showAlertsPolicySheet by rememberSaveable { mutableStateOf(false) }
+    var alertSheetTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) } // (routineKey, title, profile)
     var cronStatusFilterName by rememberSaveable { mutableStateOf(CronStatusFilter.ALL.name) }
     val cronStatusFilter = CronStatusFilter.entries.firstOrNull { it.name == cronStatusFilterName }
         ?: CronStatusFilter.ALL
@@ -204,11 +216,41 @@ internal fun CronRoutinesPane(
                         }
                     }
                 }
-                if (uiState.routineFilter == RoutineListFilter.ALL && triggersSupported) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                val enabledOverrideCount = uiState.routineAlertOverrides.values.count {
+                    it == RoutineAlertOverride.ALWAYS || it == RoutineAlertOverride.FAILURES_ONLY
+                }
+                val alertsChipLabel = when (uiState.routineNotificationMode) {
+                    RoutineNotificationMode.OFF -> "Alerts: Off"
+                    RoutineNotificationMode.SELECTED_ONLY ->
+                        if (enabledOverrideCount > 0) "Alerts: Selected ($enabledOverrideCount)" else "Alerts: Silent"
+                    RoutineNotificationMode.FAILURES_ONLY -> "Alerts: Failures"
+                    RoutineNotificationMode.ALL -> "Alerts: All"
+                }
+                val alertsChipIcon = when (uiState.routineNotificationMode) {
+                    RoutineNotificationMode.OFF -> Icons.Rounded.NotificationsOff
+                    RoutineNotificationMode.SELECTED_ONLY ->
+                        if (enabledOverrideCount > 0) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff
+                    RoutineNotificationMode.FAILURES_ONLY,
+                    RoutineNotificationMode.ALL,
+                    -> Icons.Rounded.NotificationsActive
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = { showAlertsPolicySheet = true },
+                        shape = HyloShapeTokens.Full,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                            .testTag(RoutinesTestTags.ROUTINE_ALERTS_POLICY_CHIP),
                     ) {
+                        Icon(alertsChipIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(alertsChipLabel, style = MaterialTheme.typography.labelLargeEmphasized)
+                    }
+                    if (uiState.routineFilter == RoutineListFilter.ALL && triggersSupported) {
                         FilledTonalButton(
                             onClick = { isCreateTriggerOpen = true },
                             shape = HyloShapeTokens.Full,
@@ -483,12 +525,19 @@ internal fun CronRoutinesPane(
                     items = filteredTriggers,
                     key = { _, trigger -> "trigger_${trigger.id.ifBlank { trigger.name }}" },
                 ) { idx, trigger ->
+                    val triggerKey = RoutineNotificationKey.trigger(trigger.effectiveProfile, trigger.id)
                     EventTriggerCard(
                         trigger = trigger,
                         profiles = uiState.profiles,
                         index = idx,
                         count = filteredTriggers.size,
                         isBusy = uiState.isBusy,
+                        alertOverride = uiState.routineAlertOverrideFor(triggerKey),
+                        effectiveAlertBehavior = uiState.effectiveRoutineBehavior(triggerKey),
+                        globalAlertMode = uiState.routineNotificationMode,
+                        onConfigureAlerts = {
+                            alertSheetTarget = Triple(triggerKey, trigger.displayTitle, trigger.effectiveProfile)
+                        },
                         onTest = { viewModel.openTriggerTestDialog(trigger) },
                         onPauseOrResume = { viewModel.pauseOrResumeEventTrigger(trigger) },
                         onOpenDeliveries = { viewModel.openTriggerDeliveries(trigger) },
@@ -514,11 +563,18 @@ internal fun CronRoutinesPane(
                     items = filteredJobs,
                     key = { _, job -> "cron_${job.id.ifBlank { job.name }}" },
                 ) { idx, job ->
+                    val cronKey = RoutineNotificationKey.cron(job.effectiveProfile, job.id)
                     CronJobCard(
                         job = job,
                         index = idx,
                         count = filteredJobs.size,
                         isBusy = uiState.isBusy,
+                        alertOverride = uiState.routineAlertOverrideFor(cronKey),
+                        effectiveAlertBehavior = uiState.effectiveRoutineBehavior(cronKey),
+                        globalAlertMode = uiState.routineNotificationMode,
+                        onConfigureAlerts = {
+                            alertSheetTarget = Triple(cronKey, job.displayTitle, job.effectiveProfile)
+                        },
                         onTrigger = { viewModel.triggerCronRoutine(job) },
                         onPauseOrResume = { viewModel.pauseOrResumeCronRoutine(job) },
                         onOpenRuns = { viewModel.openCronJobRuns(job) },
@@ -754,6 +810,34 @@ internal fun CronRoutinesPane(
             onDismiss = viewModel::clearRevealedTriggerSecret,
         )
     }
+
+    if (showAlertsPolicySheet) {
+        RoutineGlobalPolicySheet(
+            currentMode = uiState.routineNotificationMode,
+            routineApprovalsEnabled = uiState.routineApprovalsNotificationsEnabled,
+            onSelectMode = { mode ->
+                viewModel.setRoutineNotificationMode(mode)
+            },
+            onToggleRoutineApprovals = { enabled ->
+                viewModel.setRoutineApprovalsNotificationsEnabled(enabled)
+            },
+            onDismiss = { showAlertsPolicySheet = false },
+        )
+    }
+
+    alertSheetTarget?.let { (routineKey, routineTitle, profileName) ->
+        RoutineAlertOverrideSheet(
+            routineTitle = routineTitle,
+            profileName = profileName,
+            globalMode = uiState.routineNotificationMode,
+            currentOverride = uiState.routineAlertOverrideFor(routineKey),
+            onSelectOverride = { nextOverride ->
+                alertSheetTarget = null
+                viewModel.setRoutineAlertOverride(routineKey, nextOverride)
+            },
+            onDismiss = { alertSheetTarget = null },
+        )
+    }
 }
 
 @Composable
@@ -762,6 +846,10 @@ private fun CronJobCard(
     index: Int,
     count: Int,
     isBusy: Boolean,
+    alertOverride: RoutineAlertOverride? = null,
+    effectiveAlertBehavior: RoutineAlertOverride = RoutineAlertOverride.SILENT,
+    globalAlertMode: RoutineNotificationMode = RoutineNotificationMode.SELECTED_ONLY,
+    onConfigureAlerts: () -> Unit = {},
     onTrigger: () -> Unit,
     onPauseOrResume: () -> Unit,
     onOpenRuns: () -> Unit,
@@ -927,6 +1015,28 @@ private fun CronJobCard(
                     Text(if (isPaused) "Resume" else "Pause")
                 }
 
+                val (_, _, alertIcon) = routineAlertBadgeStyle(effectiveAlertBehavior)
+                val alertLabel = formatRoutineAlertBadgeLabel(
+                    override = alertOverride,
+                    effective = effectiveAlertBehavior,
+                    globalMode = globalAlertMode,
+                )
+                OutlinedButton(
+                    onClick = {
+                        haptics(HyloHapticEvent.TICK)
+                        onConfigureAlerts()
+                    },
+                    border = BorderStroke(1.dp, cardBorderColor),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag("${RoutinesTestTags.CRON_ALERT_BUTTON_PREFIX}${job.id}"),
+                ) {
+                    Icon(alertIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(alertLabel)
+                }
+
                 var cronOverflowExpanded by remember { mutableStateOf(false) }
                 Box {
                     IconButton(
@@ -942,6 +1052,14 @@ private fun CronJobCard(
                         expanded = cronOverflowExpanded,
                         onDismissRequest = { cronOverflowExpanded = false },
                     ) {
+                        HyloSegmentedMenuItem(
+                            text = "Notifications",
+                            icon = Icons.Rounded.Notifications,
+                            onClick = {
+                                cronOverflowExpanded = false
+                                onConfigureAlerts()
+                            },
+                        )
                         HyloSegmentedMenuItem(
                             text = "Runs",
                             icon = Icons.Rounded.History,

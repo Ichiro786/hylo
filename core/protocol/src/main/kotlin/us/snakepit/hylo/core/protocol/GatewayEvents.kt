@@ -326,12 +326,34 @@ data class GroupsChangedPayload(
 data class CronChangedPayload(
     val profiles: List<String>? = null,
     @SerialName("broadcast_id") val broadcastId: String? = null,
+    val profile: String? = null,
+    @SerialName("job_id") val jobId: String? = null,
+    @SerialName("job_name") val jobName: String? = null,
+    @SerialName("run_session_id") val runSessionId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("execution_id") val executionId: String? = null,
+    val status: String? = null,
+    val action: String? = null,
+    val preview: String? = null,
+    val error: String? = null,
+    val deliver: String? = null,
 )
 
 @Serializable
 data class TriggersChangedPayload(
     val profiles: List<String>? = null,
     @SerialName("broadcast_id") val broadcastId: String? = null,
+    val profile: String? = null,
+    @SerialName("trigger_id") val triggerId: String? = null,
+    @SerialName("trigger_name") val triggerName: String? = null,
+    @SerialName("run_session_id") val runSessionId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("delivery_id") val deliveryId: String? = null,
+    val status: String? = null,
+    val action: String? = null,
+    val preview: String? = null,
+    val error: String? = null,
+    val deliver: String? = null,
 )
 
 @Serializable
@@ -602,6 +624,7 @@ sealed interface GatewayEvent {
     data class Unknown(
         val name: String,
         val rawPayload: JsonElement,
+        val decodeError: String? = null,
     ) : GatewayEvent {
         override val eventName: String
             get() = name
@@ -653,121 +676,125 @@ fun decodeGatewayEvent(
     eventName: String,
     payloadElement: JsonElement,
     json: Json = HyloJson,
-): GatewayEvent = runCatching {
-    when (eventName) {
-        GatewayEvent.EVENT_GATEWAY_READY -> GatewayEvent.GatewayReady(
-            payload = json.decodeFromJsonElement(GatewayReadyPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_SKIN_CHANGED -> GatewayEvent.SkinChanged(
-            payload = json.decodeFromJsonElement(SkinPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_MESSAGE_START -> GatewayEvent.MessageStart(
-            payload = json.decodeFromJsonElement(MessageStartPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_MESSAGE_DELTA -> GatewayEvent.MessageDelta(
-            payload = json.decodeFromJsonElement(MessageDeltaPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_MESSAGE_INTERIM -> GatewayEvent.MessageInterim(
-            payload = json.decodeFromJsonElement(MessageInterimPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_REASONING_DELTA -> GatewayEvent.ReasoningDelta(
-            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_REASONING_AVAILABLE -> GatewayEvent.ReasoningAvailable(
-            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_THINKING_DELTA -> GatewayEvent.ThinkingDelta(
-            payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TOOL_GENERATING -> GatewayEvent.ToolGenerating(
-            payload = json.decodeFromJsonElement(ToolGeneratingPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TOOL_START -> GatewayEvent.ToolStart(
-            payload = json.decodeFromJsonElement(ToolStartPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TOOL_PROGRESS -> GatewayEvent.ToolProgress(
-            payload = json.decodeFromJsonElement(ToolProgressPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TOOL_COMPLETE -> GatewayEvent.ToolComplete(
-            payload = json.decodeFromJsonElement(ToolCompletePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_MESSAGE_COMPLETE -> GatewayEvent.MessageComplete(
-            payload = json.decodeFromJsonElement(MessageCompletePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_SESSION_TITLE -> GatewayEvent.SessionTitle(
-            payload = json.decodeFromJsonElement(SessionTitlePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_SESSION_USAGE -> GatewayEvent.SessionUsage(
-            payload = json.decodeFromJsonElement(SessionUsagePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_STATUS_UPDATE -> GatewayEvent.StatusUpdate(
-            payload = json.decodeFromJsonElement(StatusUpdatePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_PLUGIN_CARD -> GatewayEvent.PluginCard(
-            payload = json.decodeFromJsonElement(PluginCardPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_REQUEST_CANCEL -> GatewayEvent.RequestCancel(
-            payload = json.decodeFromJsonElement(RequestCancelPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_APPROVAL_REQUEST -> GatewayEvent.ApprovalRequest(
-            payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_APPROVAL_SETTLED -> GatewayEvent.ApprovalSettled(
-            payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_CLARIFY_REQUEST -> GatewayEvent.ClarifyRequest(
-            payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_CLARIFY_SETTLED -> GatewayEvent.ClarifySettled(
-            payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_SESSIONS_CHANGED -> GatewayEvent.SessionsChanged(
-            payload = json.decodeFromJsonElement(SessionsChangedPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_GROUPS_CHANGED -> GatewayEvent.GroupsChanged(
-            payload = json.decodeFromJsonElement(GroupsChangedPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_CRON_CHANGED -> GatewayEvent.CronChanged(
-            payload = json.decodeFromJsonElement(CronChangedPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TRIGGERS_CHANGED -> GatewayEvent.TriggersChanged(
-            payload = json.decodeFromJsonElement(TriggersChangedPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_SUBAGENT_SPAWN_REQUESTED,
-        GatewayEvent.EVENT_SUBAGENT_START,
-        GatewayEvent.EVENT_SUBAGENT_PROGRESS,
-        GatewayEvent.EVENT_SUBAGENT_THINKING,
-        GatewayEvent.EVENT_SUBAGENT_TOOL,
-        GatewayEvent.EVENT_SUBAGENT_COMPLETE -> GatewayEvent.SubagentActivity(
-            kind = eventName,
-            payload = json.decodeFromJsonElement(SubagentEventPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_AGENT_TERMINAL_OUTPUT -> GatewayEvent.AgentTerminalOutput(
-            payload = json.decodeFromJsonElement(AgentTerminalOutputPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_TERMINAL_CLOSE -> GatewayEvent.TerminalClose(
-            payload = json.decodeFromJsonElement(TerminalClosePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_BTW_COMPLETE -> GatewayEvent.BtwComplete(
-            payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_BACKGROUND_COMPLETE -> GatewayEvent.BackgroundComplete(
-            payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
-            payload = json.decodeFromJsonElement(ErrorPayload.serializer(), payloadElement),
-        )
-        GatewayEvent.EVENT_NOTICE -> GatewayEvent.Notice(
-            payload = json.decodeFromJsonElement(NoticePayload.serializer(), payloadElement),
-        )
-        else -> GatewayEvent.Unknown(
+): GatewayEvent {
+    val effectivePayload = if (payloadElement is JsonNull) JsonObject(emptyMap()) else payloadElement
+    return runCatching {
+        when (eventName) {
+            GatewayEvent.EVENT_GATEWAY_READY -> GatewayEvent.GatewayReady(
+                payload = json.decodeFromJsonElement(GatewayReadyPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_SKIN_CHANGED -> GatewayEvent.SkinChanged(
+                payload = json.decodeFromJsonElement(SkinPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_MESSAGE_START -> GatewayEvent.MessageStart(
+                payload = json.decodeFromJsonElement(MessageStartPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_MESSAGE_DELTA -> GatewayEvent.MessageDelta(
+                payload = json.decodeFromJsonElement(MessageDeltaPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_MESSAGE_INTERIM -> GatewayEvent.MessageInterim(
+                payload = json.decodeFromJsonElement(MessageInterimPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_REASONING_DELTA -> GatewayEvent.ReasoningDelta(
+                payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_REASONING_AVAILABLE -> GatewayEvent.ReasoningAvailable(
+                payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_THINKING_DELTA -> GatewayEvent.ThinkingDelta(
+                payload = json.decodeFromJsonElement(StreamDeltaPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TOOL_GENERATING -> GatewayEvent.ToolGenerating(
+                payload = json.decodeFromJsonElement(ToolGeneratingPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TOOL_START -> GatewayEvent.ToolStart(
+                payload = json.decodeFromJsonElement(ToolStartPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TOOL_PROGRESS -> GatewayEvent.ToolProgress(
+                payload = json.decodeFromJsonElement(ToolProgressPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TOOL_COMPLETE -> GatewayEvent.ToolComplete(
+                payload = json.decodeFromJsonElement(ToolCompletePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_MESSAGE_COMPLETE -> GatewayEvent.MessageComplete(
+                payload = json.decodeFromJsonElement(MessageCompletePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_SESSION_TITLE -> GatewayEvent.SessionTitle(
+                payload = json.decodeFromJsonElement(SessionTitlePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_SESSION_USAGE -> GatewayEvent.SessionUsage(
+                payload = json.decodeFromJsonElement(SessionUsagePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_STATUS_UPDATE -> GatewayEvent.StatusUpdate(
+                payload = json.decodeFromJsonElement(StatusUpdatePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_PLUGIN_CARD -> GatewayEvent.PluginCard(
+                payload = json.decodeFromJsonElement(PluginCardPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_REQUEST_CANCEL -> GatewayEvent.RequestCancel(
+                payload = json.decodeFromJsonElement(RequestCancelPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_APPROVAL_REQUEST -> GatewayEvent.ApprovalRequest(
+                payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_APPROVAL_SETTLED -> GatewayEvent.ApprovalSettled(
+                payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_CLARIFY_REQUEST -> GatewayEvent.ClarifyRequest(
+                payload = json.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_CLARIFY_SETTLED -> GatewayEvent.ClarifySettled(
+                payload = json.decodeFromJsonElement(CanonicalPromptSettledPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_SESSIONS_CHANGED -> GatewayEvent.SessionsChanged(
+                payload = json.decodeFromJsonElement(SessionsChangedPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_GROUPS_CHANGED -> GatewayEvent.GroupsChanged(
+                payload = json.decodeFromJsonElement(GroupsChangedPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_CRON_CHANGED -> GatewayEvent.CronChanged(
+                payload = json.decodeFromJsonElement(CronChangedPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TRIGGERS_CHANGED -> GatewayEvent.TriggersChanged(
+                payload = json.decodeFromJsonElement(TriggersChangedPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_SUBAGENT_SPAWN_REQUESTED,
+            GatewayEvent.EVENT_SUBAGENT_START,
+            GatewayEvent.EVENT_SUBAGENT_PROGRESS,
+            GatewayEvent.EVENT_SUBAGENT_THINKING,
+            GatewayEvent.EVENT_SUBAGENT_TOOL,
+            GatewayEvent.EVENT_SUBAGENT_COMPLETE -> GatewayEvent.SubagentActivity(
+                kind = eventName,
+                payload = json.decodeFromJsonElement(SubagentEventPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_AGENT_TERMINAL_OUTPUT -> GatewayEvent.AgentTerminalOutput(
+                payload = json.decodeFromJsonElement(AgentTerminalOutputPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_TERMINAL_CLOSE -> GatewayEvent.TerminalClose(
+                payload = json.decodeFromJsonElement(TerminalClosePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_BTW_COMPLETE -> GatewayEvent.BtwComplete(
+                payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_BACKGROUND_COMPLETE -> GatewayEvent.BackgroundComplete(
+                payload = json.decodeFromJsonElement(SideAgentCompletePayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_ERROR -> GatewayEvent.Error(
+                payload = json.decodeFromJsonElement(ErrorPayload.serializer(), effectivePayload),
+            )
+            GatewayEvent.EVENT_NOTICE -> GatewayEvent.Notice(
+                payload = json.decodeFromJsonElement(NoticePayload.serializer(), effectivePayload),
+            )
+            else -> GatewayEvent.Unknown(
+                name = eventName,
+                rawPayload = effectivePayload,
+            )
+        }
+    }.getOrElse { err ->
+        GatewayEvent.Unknown(
             name = eventName,
-            rawPayload = payloadElement,
+            rawPayload = effectivePayload,
+            decodeError = err::class.simpleName ?: "DecodeError",
         )
     }
-}.getOrElse {
-    GatewayEvent.Unknown(
-        name = eventName,
-        rawPayload = payloadElement,
-    )
 }

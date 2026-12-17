@@ -291,7 +291,7 @@ fun parseIncomingRpcFrame(
             val eventType = (paramsObj["type"] as? JsonPrimitive)?.contentOrNull
                 ?: (paramsObj["name"] as? JsonPrimitive)?.contentOrNull
                 ?: "unknown"
-            val payloadElement = paramsObj["payload"] ?: JsonObject(emptyMap())
+            val payloadElement = paramsObj["payload"]?.takeUnless { it is JsonNull } ?: JsonObject(emptyMap())
             IncomingRpcFrame.EventNotification(
                 event = decodeGatewayEvent(eventType, payloadElement, json),
                 sessionId = sessionId,

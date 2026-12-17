@@ -175,11 +175,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
+import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
 import us.snakepit.hylo.core.database.prefs.ChatDisplayOverrides
 import us.snakepit.hylo.core.database.prefs.ChatStyle
 import us.snakepit.hylo.core.database.prefs.EffectiveChatDisplaySettings
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
+import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.designsystem.component.HyloBackdropState
 import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloFloatingComposerBar
@@ -362,7 +365,12 @@ fun ChatThreadScreen(
             chatBackdropState.invalidate()
         }
     }
-    LaunchedEffect(uiState.timeline, uiState.pendingOutbox, uiState.isRunning) {
+    LaunchedEffect(
+        uiState.activeSessionId,
+        uiState.timeline.size,
+        uiState.pendingOutbox.size,
+        uiState.isRunning,
+    ) {
         chatBackdropState.invalidate()
     }
 
@@ -410,12 +418,18 @@ fun ChatThreadScreen(
         }
     }
 
-    // Map occurrenceKey -> LazyColumn item index so Living Board "Updated above · vN" pills jump smoothly.
+    // Resolve occurrenceKey -> LazyColumn item index lazily on click so token streaming never
+    // rebuilds a HashMap or invalidates historical AssistantTurnBlock lambdas on every frame.
     val headerOffset = if (uiState.canLoadOlderTranscript) 1 else 0
-    val occurrenceKeyToTimelineIdx = remember(uiState.timeline, headerOffset) {
-        val indexMap = HashMap<String, Int>()
-        uiState.timeline.forEachIndexed { itemIdx, item ->
-            if (item is TimelineItem.AssistantTurn) {
+    val latestTimeline by rememberUpdatedState(uiState.timeline)
+    val latestHeaderOffset by rememberUpdatedState(headerOffset)
+    val onJumpToOwner: (String) -> Unit = remember(coroutineScope, listState) {
+        { ownerKey ->
+            var targetIndex: Int? = null
+            val timeline = latestTimeline
+            val offset = latestHeaderOffset
+            outer@ for (itemIdx in timeline.indices) {
+                val item = timeline[itemIdx] as? TimelineItem.AssistantTurn ?: continue
                 for (part in item.parts) {
                     when (part) {
                         is AssistantTurnPart.ProseSegment -> {
@@ -423,22 +437,32 @@ fun ChatThreadScreen(
                                 text = part.rawText,
                                 isStreaming = item.isTurnStreaming && !part.isSealed,
                             )
-                            segments.forEachIndexed { segIdx, seg ->
-                                if (seg is MessageSegment.GenUiBoard) {
-                                    indexMap["${part.partId}_seg_${segIdx}_${seg.blockId}"] =
-                                        headerOffset + itemIdx
+                            for (segIdx in segments.indices) {
+                                val seg = segments[segIdx]
+                                if (seg is MessageSegment.GenUiBoard &&
+                                    "${part.partId}_seg_${segIdx}_${seg.blockId}" == ownerKey
+                                ) {
+                                    targetIndex = offset + itemIdx
+                                    break@outer
                                 }
                             }
                         }
                         is AssistantTurnPart.PluginBoard -> {
-                            indexMap["${part.partId}_plugin_${part.blockId}"] = headerOffset + itemIdx
+                            if ("${part.partId}_plugin_${part.blockId}" == ownerKey) {
+                                targetIndex = offset + itemIdx
+                                break@outer
+                            }
                         }
                         is AssistantTurnPart.ToolGroup -> Unit
                     }
                 }
             }
+            if (targetIndex != null) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(targetIndex)
+                }
+            }
         }
-        indexMap
     }
 
     val totalTimelineCount = headerOffset + uiState.timeline.size + uiState.pendingOutbox.size
@@ -644,6 +668,7 @@ fun ChatThreadScreen(
                                                 genUiTarget = uiState.genUiTarget,
                                                 genUiRepository = genUiRepository,
                                                 genUiLivingRegistry = genUiLivingRegistry,
+                                                availableProfiles = uiState.availableProfiles,
                                                 isExpandedWidth = isExpandedWidth,
                                                 canRegenerate = !uiState.isRunning &&
                                                     hasRegeneratableUserRow &&
@@ -661,14 +686,7 @@ fun ChatThreadScreen(
                                                     }
                                                 },
                                                 onPrefillComposer = onDraftChanged,
-                                                onJumpToOwner = { ownerKey ->
-                                                    val targetIndex = occurrenceKeyToTimelineIdx[ownerKey]
-                                                    if (targetIndex != null) {
-                                                        coroutineScope.launch {
-                                                            listState.animateScrollToItem(targetIndex)
-                                                        }
-                                                    }
-                                                },
+                                                onJumpToOwner = onJumpToOwner,
                                             )
                                         }
                                     }
@@ -897,6 +915,7 @@ fun ChatThreadScreen(
                         inlineRequests = uiState.inlineServerRequests,
                         onRespondApproval = onRespondApproval,
                         onRespondClarify = onRespondClarify,
+                        profileName = uiState.profileName,
                         onTakeBrowserControl = { req, _ ->
                             activeBrowserHandoffId = req.id
                         },
@@ -1779,12 +1798,13 @@ private fun PendingOutboxCapsule(
 }
 
 @Composable
-private fun AssistantTurnBlock(
+internal fun AssistantTurnBlock(
     turn: TimelineItem.AssistantTurn,
     sessionId: String,
     genUiTarget: GenUiGatewayTarget?,
     genUiRepository: GenUiBoardRepository,
     genUiLivingRegistry: GenUiLivingBoardRegistry,
+    availableProfiles: List<AgentProfileEntity> = emptyList(),
     isExpandedWidth: Boolean = false,
     canRegenerate: Boolean = false,
     chatStyle: ChatStyle = ChatStyle.STANDARD,
@@ -1946,7 +1966,31 @@ private fun AssistantTurnBlock(
 
                 is AssistantTurnPart.ToolGroup -> {
                     if (!shouldFoldFinishedActivity && displaySettings.showToolCalls) {
-                        GroupedToolCallsPill(group = part)
+                        val toolChunks = remember(part.tools) { splitToolGroupChunks(part.tools) }
+                        toolChunks.forEachIndexed { chunkIdx, chunk ->
+                            when (chunk) {
+                                is ToolGroupChunk.Ping -> {
+                                    AgentPingToolPill(
+                                        tool = chunk.tool,
+                                        availableProfiles = availableProfiles,
+                                    )
+                                }
+
+                                is ToolGroupChunk.Regular -> {
+                                    val chunkPartId = if (toolChunks.size == 1) {
+                                        part.partId
+                                    } else {
+                                        "${part.partId}_c$chunkIdx"
+                                    }
+                                    GroupedToolCallsPill(
+                                        group = AssistantTurnPart.ToolGroup(
+                                            partId = chunkPartId,
+                                            tools = chunk.tools,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2382,6 +2426,248 @@ private fun GroupedToolCallsPill(
     }
 }
 
+private sealed interface ToolGroupChunk {
+    data class Ping(val tool: ToolCallItem) : ToolGroupChunk
+    data class Regular(val tools: List<ToolCallItem>) : ToolGroupChunk
+}
+
+private fun splitToolGroupChunks(tools: List<ToolCallItem>): List<ToolGroupChunk> {
+    if (tools.none { it.isAgentPing }) {
+        return listOf(ToolGroupChunk.Regular(tools))
+    }
+    val chunks = mutableListOf<ToolGroupChunk>()
+    val regularRun = mutableListOf<ToolCallItem>()
+    for (tool in tools) {
+        if (tool.isAgentPing) {
+            if (regularRun.isNotEmpty()) {
+                chunks += ToolGroupChunk.Regular(regularRun.toList())
+                regularRun.clear()
+            }
+            chunks += ToolGroupChunk.Ping(tool)
+        } else {
+            regularRun += tool
+        }
+    }
+    if (regularRun.isNotEmpty()) {
+        chunks += ToolGroupChunk.Regular(regularRun.toList())
+    }
+    return chunks
+}
+
+@Composable
+internal fun AgentPingToolPill(
+    tool: ToolCallItem,
+    availableProfiles: List<AgentProfileEntity> = emptyList(),
+) {
+    val meta = tool.pingMeta ?: AgentPingToolMeta(
+        targetProfile = "teammate",
+        question = tool.argSummary,
+    )
+    val matchedProfile = availableProfiles.firstOrNull {
+        it.profileName.equals(meta.targetProfile, ignoreCase = true)
+    }
+    val cleanHandle = matchedProfile?.profileName
+        ?: meta.targetProfile.trim().removePrefix("@").ifBlank { "teammate" }
+    val targetDisplayName = matchedProfile?.displayLabel()
+        ?: AgentProfileEntity.formatDefaultProfileDisplayName(cleanHandle)
+    val targetShapeId = AgentShapeId.fromIdOrDefault(
+        matchedProfile?.shapeId ?: AgentIdentityDefaults.defaultShapeIdForProfile(cleanHandle),
+    )
+    val targetSeedColor = Color(
+        matchedProfile?.seedColorArgb ?: AgentIdentityDefaults.defaultSeedArgbForProfile(cleanHandle),
+    )
+
+    var expanded by rememberSaveable("ping_${tool.id}") { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = HyloMotion.spatialFast(),
+        label = "agent_ping_chevron",
+    )
+    val colorScheme = MaterialTheme.colorScheme
+    val isActive = tool.isRunning
+    val isFailed = tool.status == ToolExecutionStatus.FAILED
+    val borderColor = if (isFailed) {
+        colorScheme.error.copy(alpha = 0.55f)
+    } else {
+        targetSeedColor.copy(alpha = 0.48f)
+    }
+
+    Surface(
+        shape = HyloShapeTokens.Large,
+        color = colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${ChatTestTags.CHAT_AGENT_PING_PILL_PREFIX}${tool.id}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AgentPolygonAvatar(
+                    shapeId = targetShapeId,
+                    contentDescription = null,
+                    monogram = targetDisplayName.take(1).uppercase(),
+                    active = isActive,
+                    visualSize = 32.dp,
+                    containerColor = targetSeedColor.copy(alpha = 0.24f),
+                    contentColor = colorScheme.onSurface,
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                isActive -> "Asking $targetDisplayName…"
+                                isFailed -> "Couldn't reach $targetDisplayName"
+                                else -> "Asked $targetDisplayName"
+                            },
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            color = if (isFailed) colorScheme.error else colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Surface(
+                            shape = HyloShapeTokens.ExtraSmall,
+                            color = targetSeedColor.copy(alpha = 0.18f),
+                        ) {
+                            Text(
+                                text = "@$cleanHandle",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = HyloMonoFontFamily,
+                                ),
+                                color = colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (meta.readOnly) {
+                            Surface(
+                                shape = HyloShapeTokens.ExtraSmall,
+                                color = colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    text = "Read-only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val previewQuestion = meta.question.ifBlank { tool.argSummary }
+                    if (previewQuestion.isNotBlank()) {
+                        Text(
+                            text = previewQuestion,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                val duration = tool.durationSeconds
+                if (duration != null && !isActive) {
+                    Text(
+                        text = String.format(Locale.US, "%.1fs", duration),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = HyloMonoFontFamily,
+                        ),
+                        color = colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(chevronRotation),
+                )
+            }
+
+            if (isActive) {
+                HyloWavyProgressBar(
+                    color = targetSeedColor,
+                    trackColor = targetSeedColor.copy(alpha = 0.2f),
+                    contentDescription = "Waiting for @$cleanHandle",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .testTag("${ChatTestTags.CHAT_TOOL_WAVY_BAR_PREFIX}${tool.id}"),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = HyloMotion.spatialDefault()) +
+                    fadeIn(animationSpec = HyloMotion.effectsFast()),
+                exit = shrinkVertically(animationSpec = HyloMotion.spatialDefault()) +
+                    fadeOut(animationSpec = HyloMotion.effectsFast()),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (meta.callChain.isNotEmpty()) {
+                        Text(
+                            text = "Chain: ${meta.callChain.joinToString(" → ") { "@${it.removePrefix("@")}" }}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = HyloMonoFontFamily,
+                            ),
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!meta.contextSummary.isNullOrBlank()) {
+                        Text(
+                            text = "Context: ${meta.contextSummary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val replyBody = tool.outputPreview?.takeIf { it.isNotBlank() }
+                        ?: if (isActive) {
+                            "Waiting for @$cleanHandle to reply…"
+                        } else {
+                            "No reply text returned."
+                        }
+                    Surface(
+                        shape = HyloShapeTokens.Small,
+                        color = colorScheme.surfaceContainerLowest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = replyBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isFailed) colorScheme.error else colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CompactionDividerRow(
     item: TimelineItem.CompactionDivider,
@@ -2565,15 +2851,35 @@ private fun FloatingComposerDock(
     val composerFieldState = remember(uiState.activeSessionId) {
         TextFieldState(initialText = uiState.draftText)
     }
+    var lastExternalDraft by remember(uiState.activeSessionId) {
+        mutableStateOf(uiState.draftText)
+    }
+    val pendingEchoedDrafts = remember(uiState.activeSessionId) {
+        ArrayDeque<String>()
+    }
     val latestOnDraftChanged by rememberUpdatedState(onDraftChanged)
     val latestOnAttachPhotos by rememberUpdatedState(onAttachPhotos)
     LaunchedEffect(uiState.activeSessionId, uiState.draftText) {
+        val echoIdx = pendingEchoedDrafts.indexOf(uiState.draftText)
+        if (echoIdx >= 0) {
+            repeat(echoIdx + 1) { pendingEchoedDrafts.removeFirst() }
+            lastExternalDraft = uiState.draftText
+            return@LaunchedEffect
+        }
+        lastExternalDraft = uiState.draftText
         if (composerFieldState.text.toString() != uiState.draftText) {
+            pendingEchoedDrafts.clear()
             composerFieldState.setTextAndPlaceCursorAtEnd(uiState.draftText)
         }
     }
-    LaunchedEffect(composerFieldState) {
+    LaunchedEffect(uiState.activeSessionId, composerFieldState) {
         snapshotFlow { composerFieldState.text.toString() }.collect { latest ->
+            if (latest != lastExternalDraft || pendingEchoedDrafts.isNotEmpty()) {
+                while (pendingEchoedDrafts.size >= 64) {
+                    pendingEchoedDrafts.removeFirst()
+                }
+                pendingEchoedDrafts.addLast(latest)
+            }
             latestOnDraftChanged(latest)
         }
     }
@@ -3873,12 +4179,42 @@ private fun SessionModelPickerSheet(
                 ) {
                     for ((provider, models) in filteredProviders) {
                         item(key = "provider_hdr_${provider.slug}") {
-                            Text(
-                                text = provider.name.ifBlank { provider.slug }.uppercase(Locale.US),
-                                style = MaterialTheme.typography.labelSmallEmphasized,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = provider.name.ifBlank { provider.slug }.uppercase(Locale.US),
+                                    style = MaterialTheme.typography.labelSmallEmphasized,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (provider.slug.equals("nous", ignoreCase = true)) {
+                                    Surface(
+                                        shape = HyloShapeTokens.ExtraSmall,
+                                        color = if (provider.authenticated == true) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        },
+                                        contentColor = if (provider.authenticated == true) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                    ) {
+                                        Text(
+                                            text = if (provider.authenticated == true) {
+                                                "Subscription · Active"
+                                            } else {
+                                                "Subscription"
+                                            },
+                                            style = MaterialTheme.typography.labelSmallEmphasized,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                         item(key = "provider_group_${provider.slug}") {
                             Column(

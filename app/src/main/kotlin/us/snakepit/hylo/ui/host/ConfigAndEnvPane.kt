@@ -7,7 +7,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
-import android.view.WindowManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -173,6 +172,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloGroupedRowContainer
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardGroup
 import us.snakepit.hylo.core.designsystem.component.HyloSegmentedCardItem
 import us.snakepit.hylo.core.designsystem.component.HyloSplitSwitchDivider
+import us.snakepit.hylo.ui.common.EnforceWindowFlagSecure
 import us.snakepit.hylo.core.designsystem.component.LocalHyloFloatingBarInset
 import us.snakepit.hylo.core.designsystem.motion.HyloHapticEvent
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
@@ -220,6 +220,7 @@ internal fun ConfigAndEnvPane(
         appMode = appMode,
     ),
     onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -266,6 +267,7 @@ internal fun ConfigAndEnvPane(
                 onAppModeChange = onAppModeChange,
                 userPreferences = userPreferences,
                 onChatSettingsAction = onChatSettingsAction,
+                onNotificationSettingsAction = onNotificationSettingsAction,
             )
             ConfigSubMode.RAW_YAML -> RawYamlConfigSubPane(uiState = uiState, viewModel = viewModel)
             ConfigSubMode.ENV -> EnvSecretsSubPane(uiState = uiState, viewModel = viewModel)
@@ -286,6 +288,7 @@ private fun SchemaConfigSubPane(
     onAppModeChange: (AppExperienceMode) -> Unit,
     userPreferences: UserPreferences,
     onChatSettingsAction: (ChatSettingsAction) -> Unit,
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showIssuesSheet by remember { mutableStateOf(false) }
@@ -404,9 +407,9 @@ private fun SchemaConfigSubPane(
             )
     }
 
-    val matchesAppCronNotifications = remember(trimmedQuery) {
+    val matchesAppNotifications = remember(trimmedQuery) {
         trimmedQuery.isNotBlank() &&
-            "App settings Cron & background alerts Notify on finished cron runs, subagents & background replies".contains(
+            "App settings Notifications Alerts Chat replies Chat approvals Routine alerts Routine approvals Silent Cron triggers".contains(
                 trimmedQuery,
                 ignoreCase = true,
             )
@@ -442,7 +445,7 @@ private fun SchemaConfigSubPane(
             matchesAppAppearance ||
             matchesAppAndroid16 ||
             matchesAppLinkPreviews ||
-            matchesAppCronNotifications ||
+            matchesAppNotifications ||
             matchesAppBatteryOptimization
 
     val spatialSpec = HyloMotion.spatialDefault<IntOffset>()
@@ -485,6 +488,28 @@ private fun SchemaConfigSubPane(
                 onChatSettingsAction(action)
                 if (action is ChatSettingsAction.SetDefaultLinkPreviews) {
                     onLinkPreviewsChange(action.enabled)
+                }
+            },
+            onBack = {
+                haptics(HyloHapticEvent.TICK)
+                viewModel.selectConfigCategory(null)
+            },
+            calmerMotion = calmerMotion,
+            categoryBackEdge = categoryBackEdge,
+            categoryBackProgress = categoryBackProgress,
+        )
+    } else if (animatedCategory == APP_NOTIFICATIONS_CATEGORY_KEY) {
+        NotificationSettingsSubScreen(
+            preferences = userPreferences,
+            cronJobs = uiState.notificationCronJobs,
+            eventTriggers = uiState.notificationEventTriggers,
+            isLoadingRoutines = uiState.isLoadingNotificationRoutines,
+            onAction = { action ->
+                onNotificationSettingsAction(action)
+                if (action is NotificationSettingsAction.SetRoutineNotificationMode) {
+                    onCronNotificationsChange(
+                        action.mode != us.snakepit.hylo.core.database.prefs.RoutineNotificationMode.OFF,
+                    )
                 }
             },
             onBack = {
@@ -763,7 +788,7 @@ private fun SchemaConfigSubPane(
                             showAndroid16 = matchesAppAndroid16,
                             showLinkPreviews = matchesAppLinkPreviews,
                             showChatSettings = matchesChatSettings,
-                            showCronNotifications = matchesAppCronNotifications,
+                            showNotifications = matchesAppNotifications,
                             showBatteryOptimization = matchesAppBatteryOptimization,
                             batteryOptimizationIgnored = batteryOptimizationIgnored,
                             userPreferences = userPreferences,
@@ -777,13 +802,15 @@ private fun SchemaConfigSubPane(
                                 searchQuery = ""
                                 viewModel.selectConfigCategory(APP_CHAT_SETTINGS_CATEGORY_KEY)
                             },
+                            onOpenNotifications = {
+                                searchQuery = ""
+                                viewModel.selectConfigCategory(APP_NOTIFICATIONS_CATEGORY_KEY)
+                            },
                             onOpenBatteryOptimizationSettings = {
                                 HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
                             },
                             linkPreviewsEnabled = linkPreviewsEnabled,
                             onLinkPreviewsChange = onLinkPreviewsChange,
-                            cronNotificationsEnabled = cronNotificationsEnabled,
-                            onCronNotificationsChange = onCronNotificationsChange,
                         )
                     }
                 }
@@ -853,7 +880,7 @@ private fun SchemaConfigSubPane(
                         showAndroid16 = true,
                         showLinkPreviews = true,
                         showChatSettings = true,
-                        showCronNotifications = true,
+                        showNotifications = true,
                         showBatteryOptimization = true,
                         batteryOptimizationIgnored = batteryOptimizationIgnored,
                         userPreferences = userPreferences,
@@ -865,13 +892,14 @@ private fun SchemaConfigSubPane(
                         onOpenChatSettings = {
                             viewModel.selectConfigCategory(APP_CHAT_SETTINGS_CATEGORY_KEY)
                         },
+                        onOpenNotifications = {
+                            viewModel.selectConfigCategory(APP_NOTIFICATIONS_CATEGORY_KEY)
+                        },
                         onOpenBatteryOptimizationSettings = {
                             HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
                         },
                         linkPreviewsEnabled = linkPreviewsEnabled,
                         onLinkPreviewsChange = onLinkPreviewsChange,
-                        cronNotificationsEnabled = cronNotificationsEnabled,
-                        onCronNotificationsChange = onCronNotificationsChange,
                     )
                 }
                 if (groupedSections.isEmpty()) {
@@ -974,7 +1002,7 @@ private fun AppSettingsGroup(
     showAndroid16: Boolean,
     showLinkPreviews: Boolean,
     showChatSettings: Boolean,
-    showCronNotifications: Boolean,
+    showNotifications: Boolean,
     showBatteryOptimization: Boolean,
     batteryOptimizationIgnored: Boolean,
     userPreferences: UserPreferences,
@@ -982,11 +1010,10 @@ private fun AppSettingsGroup(
     onOpenAppearanceSheet: () -> Unit,
     onOpenAndroid16System: () -> Unit,
     onOpenChatSettings: () -> Unit,
+    onOpenNotifications: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     linkPreviewsEnabled: Boolean,
     onLinkPreviewsChange: (Boolean) -> Unit,
-    cronNotificationsEnabled: Boolean,
-    onCronNotificationsChange: (Boolean) -> Unit,
 ) {
     val haptics = rememberHyloHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1096,16 +1123,18 @@ private fun AppSettingsGroup(
                     )
                 }
             }
-            if (showCronNotifications) {
+            if (showNotifications) {
                 HyloSegmentedCardItem {
-                    AppSettingsSwitchRow(
+                    AppSettingsNavigationRow(
                         categoryKey = "updates",
                         icon = Icons.Rounded.Notifications,
-                        title = "Cron & background alerts",
-                        subtitle = "Notify on finished cron runs, subagents & background replies",
-                        checked = cronNotificationsEnabled,
-                        onCheckedChange = onCronNotificationsChange,
-                        testTag = HostControlTestTags.APP_CRON_NOTIFICATIONS_SWITCH,
+                        title = "Notifications",
+                        subtitle = formatNotificationSettingsSummary(userPreferences),
+                        onClick = {
+                            haptics(HyloHapticEvent.TICK)
+                            onOpenNotifications()
+                        },
+                        modifier = Modifier.testTag(HostControlTestTags.APP_NOTIFICATIONS_ROW),
                     )
                 }
             }
@@ -2455,21 +2484,8 @@ private fun EnvSecretsSubPane(
     viewModel: HostControlViewModel,
 ) {
     // Enforce Android FLAG_SECURE whenever viewing or editing `.env` secrets.
-    val context = LocalContext.current
-    DisposableEffect(context) {
-        val window = context.findActivity()?.window
-        val hadFlagSecure = window?.let {
-            (it.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        } ?: false
-        if (!hadFlagSecure) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            if (!hadFlagSecure) {
-                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    val activityWindow = LocalContext.current.findActivity()?.window
+    EnforceWindowFlagSecure(activityWindow)
 
     var editingKey by remember { mutableStateOf<String?>(null) }
     var showAddEnvSheet by remember { mutableStateOf(false) }

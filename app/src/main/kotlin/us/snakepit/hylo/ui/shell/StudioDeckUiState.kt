@@ -21,6 +21,11 @@ object StudioDeckTestTags {
     const val HUB_TITLE = "studio_hub_title"
     const val TOP_BAR_ACTIVE_AGENT_SUBTITLE = "top_bar_active_agent_subtitle"
     const val TOP_BAR_AVATAR = "top_bar_agent_avatar"
+    const val TOP_BAR_APPEARANCE_BUTTON = "top_bar_appearance_button"
+    const val TOP_BAR_MODE_GUIDE_BUTTON = "top_bar_mode_guide_button"
+    const val MODE_GUIDE_SHEET = "chat_mode_guide_sheet"
+    const val MODE_GUIDE_TAB_PREFIX = "chat_mode_guide_tab_"
+    const val MODE_GUIDE_SWITCH_BUTTON = "chat_mode_guide_switch_button"
     const val CONNECTION_BANNER = "connection_status_banner"
     const val BANNER_RECONNECT_BUTTON = "banner_reconnect_button"
     const val BANNER_REAUTH_BUTTON = "banner_reauth_button"
@@ -34,6 +39,7 @@ object StudioDeckTestTags {
     const val LINK_PREVIEWS_SWITCH = "link_previews_switch"
     const val HOST_APPEARANCE_ROW = "host_appearance_row"
     const val HOST_ADD_MACHINE_ROW = "host_add_machine_row"
+    const val MACHINE_SHEET_NOUS_PORTAL_BUTTON = "machine_sheet_nous_portal_button"
 }
 
 sealed interface OnboardingOverlayRequest {

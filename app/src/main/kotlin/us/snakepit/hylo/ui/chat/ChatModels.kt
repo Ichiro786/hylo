@@ -152,6 +152,8 @@ object ChatTestTags {
     const val APPROVAL_BTN_ALWAYS = "approval_btn_always"
     const val APPROVAL_BTN_DENY = "approval_btn_deny"
     const val APPROVAL_DENY_REASON_INPUT = "approval_deny_reason_input"
+    const val APPROVAL_ALWAYS_SCOPE_PREVIEW = "chat_approval_always_scope_preview"
+    const val CHAT_AGENT_PING_PILL_PREFIX = "chat_agent_ping_"
 
     const val SERVER_REQ_CLARIFY_CARD = "server_req_clarify_card"
     const val CLARIFY_CHIP_PREFIX = "clarify_chip_"
@@ -291,6 +293,21 @@ enum class ToolExecutionStatus {
     FAILED,
 }
 
+internal fun isAgentPingToolName(name: String): Boolean {
+    val normalized = name.trim().lowercase()
+    return normalized == "agent.ping" || normalized == "agent_ping"
+}
+
+@Immutable
+data class AgentPingToolMeta(
+    val targetProfile: String,
+    val question: String = "",
+    val contextSummary: String? = null,
+    val readOnly: Boolean = true,
+    val callChain: List<String> = emptyList(),
+    val pingSessionId: String? = null,
+)
+
 @Immutable
 data class ToolCallItem(
     val id: String,
@@ -300,9 +317,13 @@ data class ToolCallItem(
     val durationSeconds: Double? = null,
     val progressPercent: Int? = null,
     val outputPreview: String? = null,
+    val pingMeta: AgentPingToolMeta? = null,
 ) {
     val isRunning: Boolean
         get() = status == ToolExecutionStatus.GENERATING || status == ToolExecutionStatus.RUNNING
+
+    val isAgentPing: Boolean
+        get() = pingMeta != null || isAgentPingToolName(name)
 }
 
 @Immutable
@@ -473,6 +494,7 @@ data class ChatThreadUiState(
     val sessionCwd: String? = null,
     val sessionWorkspace: String? = null,
     val sessionProjectName: String? = null,
+    val availableProfiles: List<AgentProfileEntity> = emptyList(),
 ) {
     val sessionSettingsKey: String?
         get() {

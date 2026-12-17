@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,6 +86,7 @@ import us.snakepit.hylo.core.database.entity.AgentIdentityDefaults
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.ChatStyle
+import us.snakepit.hylo.core.protocol.ApprovalRuleItem
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.component.AgentPolygonAvatar
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
@@ -194,6 +196,16 @@ fun AgentsStudioScreen(
                     onSoulContentChange = viewModel::onSoulContentChanged,
                     onSaveSoul = viewModel::saveSoulEditor,
                     onDismissSoul = viewModel::dismissSoulEditor,
+                    onOpenGuardrails = viewModel::openGuardrails,
+                    onRefreshGuardrails = viewModel::refreshGuardrails,
+                    onToggleApprovalRule = viewModel::toggleApprovalRule,
+                    onDeleteApprovalRule = viewModel::deleteApprovalRule,
+                    onGuardrailsCompileInputChange = viewModel::onGuardrailsCompileInputChanged,
+                    onCompilePlainEnglishRules = viewModel::compilePlainEnglishRules,
+                    onSaveCompiledRule = viewModel::saveCompiledRule,
+                    onDismissCompiledRule = viewModel::dismissCompiledRule,
+                    onSimulateApprovalRule = viewModel::simulateApprovalRule,
+                    onDismissGuardrails = viewModel::dismissGuardrails,
                     onExportAgent = viewModel::exportAgent,
                     onImportAgent = viewModel::importAgent,
                     onOpenBotChat = { profile ->
@@ -220,6 +232,7 @@ fun AgentsStudioScreen(
                     uiState = uiState,
                     viewModel = viewModel,
                     modifier = Modifier.weight(1f),
+                    onLaunchExternalUrl = onLaunchExternalUrl,
                 )
             }
 
@@ -250,6 +263,16 @@ private fun AgentsProfilesPane(
     onSoulContentChange: (String) -> Unit,
     onSaveSoul: () -> Unit,
     onDismissSoul: () -> Unit,
+    onOpenGuardrails: (AgentProfileEntity) -> Unit,
+    onRefreshGuardrails: () -> Unit,
+    onToggleApprovalRule: (ApprovalRuleItem) -> Unit,
+    onDeleteApprovalRule: (ApprovalRuleItem) -> Unit,
+    onGuardrailsCompileInputChange: (String) -> Unit,
+    onCompilePlainEnglishRules: () -> Unit,
+    onSaveCompiledRule: (Int) -> Unit,
+    onDismissCompiledRule: (Int) -> Unit,
+    onSimulateApprovalRule: (kind: String, target: String, access: String?, context: String) -> Unit,
+    onDismissGuardrails: () -> Unit,
     onExportAgent: (String) -> Unit,
     onImportAgent: (String, String?) -> Unit,
     onOpenBotChat: (AgentProfileEntity) -> Unit,
@@ -281,6 +304,7 @@ private fun AgentsProfilesPane(
                     hasBotChat = uiState.canonicalSessionsByProfile.containsKey(activeProfile.profileName),
                     isBusy = uiState.isMutatingProfile,
                     onOpenSoul = { onOpenSoulEditor(activeProfile) },
+                    onOpenGuardrails = { onOpenGuardrails(activeProfile) },
                     onCustomizeIdentity = { identityEditTarget = activeProfile },
                     onOpenBotChat = { onOpenBotChat(activeProfile) },
                     onExport = { onExportAgent(activeProfile.profileName) },
@@ -482,6 +506,13 @@ private fun AgentsProfilesPane(
                                     onDismissRequest = { profileActionsExpanded = false },
                                 ) {
                                     HyloSegmentedMenuItem(
+                                        text = "Guardrails",
+                                        onClick = {
+                                            profileActionsExpanded = false
+                                            onOpenGuardrails(profile)
+                                        },
+                                    )
+                                    HyloSegmentedMenuItem(
                                         text = "Style",
                                         onClick = {
                                             profileActionsExpanded = false
@@ -571,6 +602,22 @@ private fun AgentsProfilesPane(
         )
     }
 
+    val guardrailsState = uiState.guardrailsEditor
+    if (guardrailsState != null) {
+        ApprovalRulesSheet(
+            state = guardrailsState,
+            onRefresh = onRefreshGuardrails,
+            onToggleRule = onToggleApprovalRule,
+            onDeleteRule = onDeleteApprovalRule,
+            onCompileInputChanged = onGuardrailsCompileInputChange,
+            onCompileRules = onCompilePlainEnglishRules,
+            onSaveCompiledRule = onSaveCompiledRule,
+            onDismissCompiledRule = onDismissCompiledRule,
+            onSimulateRule = onSimulateApprovalRule,
+            onDismiss = onDismissGuardrails,
+        )
+    }
+
     val idTarget = identityEditTarget
     if (idTarget != null) {
         AgentIdentityPickerSheet(
@@ -655,6 +702,7 @@ private fun ActiveAgentHeroCard(
     hasBotChat: Boolean,
     isBusy: Boolean,
     onOpenSoul: () -> Unit,
+    onOpenGuardrails: () -> Unit,
     onCustomizeIdentity: () -> Unit,
     onOpenBotChat: () -> Unit,
     onExport: () -> Unit,
@@ -803,6 +851,20 @@ private fun ActiveAgentHeroCard(
                     Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("SOUL.md", style = MaterialTheme.typography.labelLargeEmphasized)
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenGuardrails,
+                    enabled = !isBusy,
+                    shape = HyloShapeTokens.Full,
+                    border = heroSecondaryBorder,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                        .testTag(AgentsStudioTestTags.AGENT_GUARDRAILS_BUTTON),
+                ) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Guardrails", style = MaterialTheme.typography.labelLargeEmphasized)
                 }
 
                 FilledTonalButton(

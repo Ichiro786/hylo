@@ -1,8 +1,16 @@
 package us.snakepit.hylo.core.protocol
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -80,12 +88,39 @@ enum class ApprovalAccessLevel {
     READ_WRITE,
 }
 
+/**
+ * Tolerant serializer for `ApprovalRequestParams.choices` that preserves recognized choices and
+ * drops unknown wire values instead of throwing `SerializationException` (which `HyloJson`
+ * `coerceInputValues` does not catch inside `List<Enum>`).
+ */
+object TolerantApprovalChoiceListSerializer : KSerializer<List<ApprovalChoice>> {
+    private val stringListSerializer = ListSerializer(String.serializer())
+    override val descriptor: SerialDescriptor = stringListSerializer.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<ApprovalChoice>) {
+        stringListSerializer.serialize(encoder, value.map { it.wireValue })
+    }
+
+    override fun deserialize(decoder: Decoder): List<ApprovalChoice> {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            if (element !is JsonArray) return emptyList()
+            return element.mapNotNull { item ->
+                val raw = (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
+                ApprovalChoice.fromWireOrNull(raw)
+            }
+        }
+        return stringListSerializer.deserialize(decoder).mapNotNull { ApprovalChoice.fromWireOrNull(it) }
+    }
+}
+
 @Serializable
 data class ApprovalRequestParams(
     @SerialName("session_id") val sessionId: String = "",
     @SerialName("request_id") val requestId: String = "",
     val command: String = "",
     val description: String = "",
+    @Serializable(with = TolerantApprovalChoiceListSerializer::class)
     val choices: List<ApprovalChoice> = emptyList(),
     @SerialName("allow_permanent") val allowPermanent: Boolean? = null,
     @SerialName("allow_session") val allowSession: Boolean? = null,
@@ -116,6 +151,33 @@ data class ApprovalRequestParams(
      */
     fun isHighRiskApproval(): Boolean =
         smartDenied == true || risk?.lowercase() in HIGH_RISK_LEVELS
+
+    /**
+     * Deterministic summary of the standing rule created when the user confirms `Always`.
+     */
+    fun standingRuleScopeSummary(profileName: String): String {
+        val cleanProfile = profileName.trim().ifBlank { "default" }
+        val target = when (kind) {
+            ApprovalKind.NETWORK -> {
+                val targetHost = host?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: command.trim().ifBlank { description.trim().ifBlank { "*" } }
+                "NETWORK $targetHost"
+            }
+            ApprovalKind.ACCESS -> {
+                val mode = if (access == ApprovalAccessLevel.READ_WRITE) "read & write" else "read"
+                val targetPath = path?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: command.trim().ifBlank { description.trim().ifBlank { "*" } }
+                "ACCESS $targetPath ($mode)"
+            }
+            ApprovalKind.COMMAND, null -> {
+                val targetCommand = command.trim().ifBlank {
+                    description.trim().ifBlank { toolName?.trim().orEmpty().ifBlank { "*" } }
+                }
+                "COMMAND $targetCommand"
+            }
+        }
+        return "$target for @$cleanProfile"
+    }
 
     companion object {
         private val HIGH_RISK_LEVELS = setOf("high", "critical", "destructive", "danger")
@@ -164,8 +226,8 @@ data class PromptResponseResult(
 
 @Serializable
 data class ClarifyQuestion(
-    val qid: String,
-    val question: String,
+    val qid: String = "",
+    val question: String = "",
     val choices: List<String>? = null,
     @SerialName("multi_select") val multiSelect: Boolean = false,
 )

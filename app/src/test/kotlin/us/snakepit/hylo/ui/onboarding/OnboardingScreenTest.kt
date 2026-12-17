@@ -233,7 +233,9 @@ class OnboardingScreenTest {
             .performScrollTo()
             .performClick()
 
-        composeTestRule.waitForIdle()
+        awaitMainLooperCondition(description = { viewModel.uiState.value.toString() }) {
+            viewModel.uiState.value.urlError != null && !viewModel.uiState.value.isProbing
+        }
 
         // Error is attached inside SemanticsProperties.Error on the URL field AND supportingText
         composeTestRule
@@ -827,5 +829,41 @@ class OnboardingScreenTest {
             .assertIsDisplayed()
         composeTestRule.onNodeWithText("Battery optimization disabled").assertIsDisplayed()
         composeTestRule.onNodeWithTag(OnboardingTestTags.BATTERY_OPTIMIZATION_BUTTON).assertDoesNotExist()
+    }
+
+    @Test
+    fun notificationPermissionCard_showsWhenDeniedOnApi33PlusAndHidesOnResumeAfterGrant() {
+        val app = ApplicationProvider.getApplicationContext<Context>() as android.app.Application
+        Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+
+        val viewModel = buildViewModel()
+        composeTestRule.setContent {
+            HyloExpressiveTheme(animatePaletteTransition = false) {
+                OnboardingScreen(
+                    viewModel = viewModel,
+                    onOnboardingComplete = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithTag(OnboardingTestTags.NOTIFICATION_PERMISSION_CARD)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag(OnboardingTestTags.NOTIFICATION_PERMISSION_BUTTON)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        composeTestRule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(OnboardingTestTags.NOTIFICATION_PERMISSION_CARD).assertDoesNotExist()
     }
 }

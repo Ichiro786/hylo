@@ -39,6 +39,38 @@ enum class ChatStyle {
     BUBBLES,
 }
 
+enum class RoutineNotificationMode {
+    /** Disable all routine run completion & failure alerts. */
+    OFF,
+
+    /** Silent by default — only routines explicitly enabled (or set to Failures only) notify. */
+    SELECTED_ONLY,
+
+    /** Notify on failures for all routines (unless muted), plus completions for routines set to Always. */
+    FAILURES_ONLY,
+
+    /** Notify on every finished or failed routine run unless explicitly set to Silent. */
+    ALL,
+}
+
+@Serializable
+enum class RoutineAlertOverride {
+    ALWAYS,
+    FAILURES_ONLY,
+    SILENT,
+}
+
+object RoutineNotificationKey {
+    fun cron(profile: String, jobId: String): String =
+        "cron:${normalizeProfile(profile)}:${jobId.trim()}"
+
+    fun trigger(profile: String, triggerId: String): String =
+        "trigger:${normalizeProfile(profile)}:${triggerId.trim()}"
+
+    fun normalizeProfile(profile: String): String =
+        profile.trim().lowercase().ifBlank { "default" }
+}
+
 @Serializable
 data class ChatDisplayOverrides(
     val showToolCalls: Boolean? = null,
@@ -71,6 +103,11 @@ data class UserPreferences(
     val calmerMotion: Boolean = false,
     val linkPreviewsEnabled: Boolean = true,
     val cronNotificationsEnabled: Boolean = true,
+    val chatRepliesNotificationsEnabled: Boolean = true,
+    val chatApprovalsNotificationsEnabled: Boolean = true,
+    val routineNotificationMode: RoutineNotificationMode = RoutineNotificationMode.SELECTED_ONLY,
+    val routineApprovalsNotificationsEnabled: Boolean = true,
+    val routineAlertOverrides: Map<String, RoutineAlertOverride> = emptyMap(),
     val appMode: AppExperienceMode = AppExperienceMode.CLASSIC,
     val chatStyle: ChatStyle = ChatStyle.STANDARD,
     val dismissKeyboardOnSend: Boolean = true,
@@ -94,6 +131,57 @@ data class UserPreferences(
             showMemoryUpdates = ov?.showMemoryUpdates ?: defaultShowMemoryUpdates,
             hasCustomOverrides = ov?.hasAnyOverride == true,
         )
+    }
+
+    fun routineAlertOverrideFor(routineKey: String?): RoutineAlertOverride? {
+        val key = routineKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return routineAlertOverrides[key]
+    }
+
+    /**
+     * Resolves whether a finished or failed routine/trigger run should post a notification.
+     *
+     * Rules:
+     * - [RoutineNotificationMode.OFF] suppresses all routine run notifications.
+     * - Per-routine overrides take precedence over the global default mode:
+     *   - [RoutineAlertOverride.SILENT] -> never notify
+     *   - [RoutineAlertOverride.ALWAYS] -> notify on completion and failure
+     *   - [RoutineAlertOverride.FAILURES_ONLY] -> notify only on failure
+     * - Without an override, inherits [routineNotificationMode]:
+     *   - [RoutineNotificationMode.SELECTED_ONLY] -> silent by default
+     *   - [RoutineNotificationMode.FAILURES_ONLY] -> notify on failure
+     *   - [RoutineNotificationMode.ALL] -> notify on completion and failure
+     */
+    fun shouldNotifyRoutine(
+        routineKey: String?,
+        isFailure: Boolean,
+    ): Boolean {
+        if (routineNotificationMode == RoutineNotificationMode.OFF) return false
+        return when (routineAlertOverrideFor(routineKey)) {
+            RoutineAlertOverride.SILENT -> false
+            RoutineAlertOverride.ALWAYS -> true
+            RoutineAlertOverride.FAILURES_ONLY -> isFailure
+            null -> when (routineNotificationMode) {
+                RoutineNotificationMode.OFF -> false
+                RoutineNotificationMode.SELECTED_ONLY -> false
+                RoutineNotificationMode.FAILURES_ONLY -> isFailure
+                RoutineNotificationMode.ALL -> true
+            }
+        }
+    }
+
+    /**
+     * Effective alert behavior for a specific routine when displaying badges in the UI.
+     */
+    fun effectiveRoutineBehavior(routineKey: String?): RoutineAlertOverride {
+        if (routineNotificationMode == RoutineNotificationMode.OFF) return RoutineAlertOverride.SILENT
+        return routineAlertOverrideFor(routineKey) ?: when (routineNotificationMode) {
+            RoutineNotificationMode.OFF,
+            RoutineNotificationMode.SELECTED_ONLY,
+            -> RoutineAlertOverride.SILENT
+            RoutineNotificationMode.FAILURES_ONLY -> RoutineAlertOverride.FAILURES_ONLY
+            RoutineNotificationMode.ALL -> RoutineAlertOverride.ALWAYS
+        }
     }
 }
 
@@ -119,7 +207,19 @@ class HyloPreferencesRepository @Inject constructor(
             val amoledDark = prefs[KEY_AMOLED_DARK] ?: false
             val calmerMotion = prefs[KEY_CALMER_MOTION] ?: false
             val linkPreviewsEnabled = prefs[KEY_LINK_PREVIEWS_ENABLED] ?: true
-            val cronNotificationsEnabled = prefs[KEY_CRON_NOTIFICATIONS_ENABLED] ?: true
+            val legacyCronEnabled = prefs[KEY_CRON_NOTIFICATIONS_ENABLED]
+            val routineNotificationMode = prefs[KEY_ROUTINE_NOTIFICATION_MODE]
+                ?.let { raw -> RoutineNotificationMode.entries.firstOrNull { it.name == raw } }
+                ?: if (legacyCronEnabled == false) {
+                    RoutineNotificationMode.OFF
+                } else {
+                    RoutineNotificationMode.SELECTED_ONLY
+                }
+            val cronNotificationsEnabled = routineNotificationMode != RoutineNotificationMode.OFF
+            val chatRepliesNotificationsEnabled = prefs[KEY_CHAT_REPLIES_NOTIFICATIONS_ENABLED] ?: true
+            val chatApprovalsNotificationsEnabled = prefs[KEY_CHAT_APPROVALS_NOTIFICATIONS_ENABLED] ?: true
+            val routineApprovalsNotificationsEnabled = prefs[KEY_ROUTINE_APPROVALS_NOTIFICATIONS_ENABLED] ?: true
+            val routineAlertOverrides = decodeRoutineAlertOverrides(prefs[KEY_ROUTINE_ALERT_OVERRIDES_JSON])
             val appMode = prefs[KEY_APP_MODE]
                 ?.let { raw -> AppExperienceMode.entries.firstOrNull { it.name == raw } }
                 ?: AppExperienceMode.CLASSIC
@@ -144,6 +244,11 @@ class HyloPreferencesRepository @Inject constructor(
                 calmerMotion = calmerMotion,
                 linkPreviewsEnabled = linkPreviewsEnabled,
                 cronNotificationsEnabled = cronNotificationsEnabled,
+                chatRepliesNotificationsEnabled = chatRepliesNotificationsEnabled,
+                chatApprovalsNotificationsEnabled = chatApprovalsNotificationsEnabled,
+                routineNotificationMode = routineNotificationMode,
+                routineApprovalsNotificationsEnabled = routineApprovalsNotificationsEnabled,
+                routineAlertOverrides = routineAlertOverrides,
                 appMode = appMode,
                 chatStyle = chatStyle,
                 dismissKeyboardOnSend = dismissKeyboardOnSend,
@@ -192,6 +297,66 @@ class HyloPreferencesRepository @Inject constructor(
     suspend fun setCronNotificationsEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_CRON_NOTIFICATIONS_ENABLED] = enabled
+            prefs[KEY_ROUTINE_NOTIFICATION_MODE] = if (enabled) {
+                RoutineNotificationMode.SELECTED_ONLY.name
+            } else {
+                RoutineNotificationMode.OFF.name
+            }
+        }
+    }
+
+    suspend fun setChatRepliesNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CHAT_REPLIES_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setChatApprovalsNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CHAT_APPROVALS_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setRoutineNotificationMode(mode: RoutineNotificationMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ROUTINE_NOTIFICATION_MODE] = mode.name
+            prefs[KEY_CRON_NOTIFICATIONS_ENABLED] = mode != RoutineNotificationMode.OFF
+        }
+    }
+
+    suspend fun setRoutineApprovalsNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ROUTINE_APPROVALS_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setRoutineAlertOverride(
+        routineKey: String,
+        override: RoutineAlertOverride?,
+    ) {
+        val trimmed = routineKey.trim()
+        if (trimmed.isEmpty()) return
+        dataStore.edit { prefs ->
+            val updated = LinkedHashMap(decodeRoutineAlertOverrides(prefs[KEY_ROUTINE_ALERT_OVERRIDES_JSON]))
+            updated.remove(trimmed)
+            if (override != null) {
+                updated[trimmed] = override
+            }
+            while (updated.size > MAX_ROUTINE_ALERT_OVERRIDE_ENTRIES) {
+                val oldestKey = updated.keys.firstOrNull() ?: break
+                updated.remove(oldestKey)
+            }
+            if (updated.isEmpty()) {
+                prefs.remove(KEY_ROUTINE_ALERT_OVERRIDES_JSON)
+            } else {
+                prefs[KEY_ROUTINE_ALERT_OVERRIDES_JSON] = encodeRoutineAlertOverrides(updated)
+            }
+        }
+    }
+
+    suspend fun clearAllRoutineAlertOverrides() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_ROUTINE_ALERT_OVERRIDES_JSON)
         }
     }
 
@@ -297,9 +462,14 @@ class HyloPreferencesRepository @Inject constructor(
 
     companion object {
         private const val MAX_CHAT_DISPLAY_OVERRIDE_ENTRIES = 200
+        private const val MAX_ROUTINE_ALERT_OVERRIDE_ENTRIES = 500
         private val OVERRIDES_SERIALIZER = MapSerializer(
             String.serializer(),
             ChatDisplayOverrides.serializer(),
+        )
+        private val ROUTINE_ALERT_OVERRIDES_SERIALIZER = MapSerializer(
+            String.serializer(),
+            RoutineAlertOverride.serializer(),
         )
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -308,6 +478,11 @@ class HyloPreferencesRepository @Inject constructor(
         private val KEY_CALMER_MOTION = booleanPreferencesKey("calmer_motion")
         private val KEY_LINK_PREVIEWS_ENABLED = booleanPreferencesKey("link_previews_enabled")
         private val KEY_CRON_NOTIFICATIONS_ENABLED = booleanPreferencesKey("cron_notifications_enabled")
+        private val KEY_CHAT_REPLIES_NOTIFICATIONS_ENABLED = booleanPreferencesKey("chat_replies_notifications_enabled")
+        private val KEY_CHAT_APPROVALS_NOTIFICATIONS_ENABLED = booleanPreferencesKey("chat_approvals_notifications_enabled")
+        private val KEY_ROUTINE_NOTIFICATION_MODE = stringPreferencesKey("routine_notification_mode")
+        private val KEY_ROUTINE_APPROVALS_NOTIFICATIONS_ENABLED = booleanPreferencesKey("routine_approvals_notifications_enabled")
+        private val KEY_ROUTINE_ALERT_OVERRIDES_JSON = stringPreferencesKey("routine_alert_overrides_json")
         private val KEY_APP_MODE = stringPreferencesKey("app_mode")
         private val KEY_CHAT_STYLE = stringPreferencesKey("chat_style")
         private val KEY_DISMISS_KEYBOARD_ON_SEND = booleanPreferencesKey("dismiss_keyboard_on_send")
@@ -330,5 +505,15 @@ class HyloPreferencesRepository @Inject constructor(
 
         private fun encodeOverrides(map: Map<String, ChatDisplayOverrides>): String =
             HyloJson.encodeToString(OVERRIDES_SERIALIZER, map)
+
+        private fun decodeRoutineAlertOverrides(raw: String?): Map<String, RoutineAlertOverride> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                HyloJson.decodeFromString(ROUTINE_ALERT_OVERRIDES_SERIALIZER, raw)
+            }.getOrDefault(emptyMap())
+        }
+
+        private fun encodeRoutineAlertOverrides(map: Map<String, RoutineAlertOverride>): String =
+            HyloJson.encodeToString(ROUTINE_ALERT_OVERRIDES_SERIALIZER, map)
     }
 }

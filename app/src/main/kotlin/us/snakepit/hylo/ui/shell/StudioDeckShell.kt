@@ -40,11 +40,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,11 +59,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
@@ -68,9 +75,11 @@ import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.WideNavigationRailValue
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,6 +109,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
@@ -125,6 +136,7 @@ import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.genui.safety.GenUiSafetyFilter
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.ui.agents.AgentsStudioScreen
 import us.snakepit.hylo.ui.agents.AgentsStudioUiState
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
@@ -141,6 +153,7 @@ import us.snakepit.hylo.ui.host.ChatSettingsAction
 import us.snakepit.hylo.ui.host.HostControlScreen
 import us.snakepit.hylo.ui.host.HostControlUiState
 import us.snakepit.hylo.ui.host.HostControlViewModel
+import us.snakepit.hylo.ui.host.NotificationSettingsAction
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.routines.RoutinesHubScreen
 import us.snakepit.hylo.ui.routines.RoutinesUiState
@@ -179,6 +192,7 @@ fun StudioDeckShell(
     onCronNotificationsChange: (Boolean) -> Unit = {},
     onAppModeChange: (AppExperienceMode) -> Unit = {},
     onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit = {},
     onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
     onClearChatDisplayOverrides: (String) -> Unit = {},
     chatsHubViewModel: ChatsHubViewModel? = null,
@@ -196,58 +210,6 @@ fun StudioDeckShell(
     val isExpandedWindow = adaptiveInfo.windowSizeClass.isWidthAtLeastBreakpoint(
         WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
     )
-
-    val chatsHubState = if (chatsHubViewModel != null) {
-        val observed by chatsHubViewModel.uiState.collectAsStateWithLifecycle()
-        observed
-    } else {
-        remember(
-            uiState.primaryMachine,
-            uiState.activeProfileName,
-            uiState.activeAgentDisplayName,
-            uiState.activeAgentShapeId,
-            uiState.preferences.appMode,
-            uiState.profiles,
-        ) {
-            ChatsHubUiState(
-                machineId = uiState.primaryMachine?.machineId.orEmpty(),
-                machineDisplayName = uiState.primaryMachine?.displayName ?: "Hermes host",
-                activeProfileName = uiState.activeProfileName,
-                activeAgentDisplayName = uiState.activeAgentDisplayName,
-                activeAgentShapeId = uiState.activeAgentShapeId,
-                appMode = uiState.preferences.appMode,
-                profiles = uiState.profiles,
-            )
-        }
-    }
-
-    val chatThreadState = if (chatThreadViewModel != null) {
-        val observed by chatThreadViewModel.uiState.collectAsStateWithLifecycle()
-        observed
-    } else {
-        ChatThreadUiState()
-    }
-
-    val agentsStudioState = if (agentsStudioViewModel != null) {
-        val observed by agentsStudioViewModel.uiState.collectAsStateWithLifecycle()
-        observed
-    } else {
-        AgentsStudioUiState()
-    }
-
-    val routinesState = if (routinesViewModel != null) {
-        val observed by routinesViewModel.uiState.collectAsStateWithLifecycle()
-        observed
-    } else {
-        RoutinesUiState()
-    }
-
-    val hostControlState = if (hostControlViewModel != null) {
-        val observed by hostControlViewModel.uiState.collectAsStateWithLifecycle()
-        observed
-    } else {
-        HostControlUiState()
-    }
 
     val context = LocalContext.current
     val effectiveLaunchUrl: (String) -> Unit = { rawUrl ->
@@ -282,15 +244,27 @@ fun StudioDeckShell(
     }
 
     val haptics = rememberHyloHaptics()
+    var isModeGuideOpen by remember { mutableStateOf(false) }
     val calmerMotion = LocalHyloCalmerMotion.current
     val spotlightMenuState = remember { HyloSpotlightMenuState() }
 
     val activeThreadVm = chatThreadViewModel
     var chatBackSwipeProgress by remember { mutableFloatStateOf(0f) }
     var chatBackSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val compactHasActiveSession = if (
+        !useWideRail &&
+        uiState.currentDestination == TopLevelDestination.CHATS &&
+        activeThreadVm != null
+    ) {
+        remember(activeThreadVm) {
+            activeThreadVm.uiState.map { it.hasActiveSession }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = false).value
+    } else {
+        false
+    }
     val compactThreadBackEnabled = !useWideRail &&
         uiState.currentDestination == TopLevelDestination.CHATS &&
-        chatThreadState.hasActiveSession
+        compactHasActiveSession
 
     if (compactThreadBackEnabled && activeThreadVm != null) {
         PredictiveBackHandler(enabled = true) { progressFlow ->
@@ -309,11 +283,17 @@ fun StudioDeckShell(
         chatBackSwipeProgress = 0f
     }
 
-    if (
+    val isInActiveAgentRoom = if (
         uiState.currentDestination == TopLevelDestination.AGENTS &&
-        agentsStudioState.activeRoom != null &&
         agentsStudioViewModel != null
     ) {
+        remember(agentsStudioViewModel) {
+            agentsStudioViewModel.uiState.map { it.activeRoom != null }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = false).value
+    } else {
+        false
+    }
+    if (isInActiveAgentRoom && agentsStudioViewModel != null) {
         BackHandler(onBack = { agentsStudioViewModel.closeRoom() })
     }
 
@@ -429,11 +409,6 @@ fun StudioDeckShell(
                     uiState = uiState,
                     useWideRail = true,
                     isExpandedWindow = isExpandedWindow,
-                    chatsHubState = chatsHubState,
-                    chatThreadState = chatThreadState,
-                    agentsStudioState = agentsStudioState,
-                    routinesState = routinesState,
-                    hostControlState = hostControlState,
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
                     agentsStudioViewModel = agentsStudioViewModel,
@@ -446,6 +421,7 @@ fun StudioDeckShell(
                     onOpenMachineSheet = onOpenMachineSheet,
                     onOpenAgentSwitcher = onOpenAgentSwitcher,
                     onOpenAppearanceSheet = onOpenAppearanceSheet,
+                    onOpenModeGuide = { isModeGuideOpen = true },
                     onReconnect = onReconnect,
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
@@ -454,6 +430,7 @@ fun StudioDeckShell(
                     onSelectAgentProfile = onSelectAgentProfile,
                     onAppModeChange = onAppModeChange,
                     onChatSettingsAction = onChatSettingsAction,
+                    onNotificationSettingsAction = onNotificationSettingsAction,
                     onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
                     onClearChatDisplayOverrides = onClearChatDisplayOverrides,
                     onOpenBotRoutines = onOpenBotRoutines,
@@ -466,10 +443,11 @@ fun StudioDeckShell(
     } else if (
         !useWideRail &&
         uiState.currentDestination == TopLevelDestination.CHATS &&
-        chatThreadState.hasActiveSession &&
+        compactHasActiveSession &&
         activeThreadVm != null
     ) {
         val compactThreadVm = activeThreadVm
+        val chatThreadState by compactThreadVm.uiState.collectAsStateWithLifecycle()
         // W2-D9: Compact (< 600dp) Active Chat hides ShortNavigationBar so 100% of viewport serves
         // prose + Floating M3E Composer Dock, returning to Roster on Back.
         var lastBannerStatus by remember {
@@ -609,7 +587,7 @@ fun StudioDeckShell(
         }
     } else {
         val compactInActiveRoom = uiState.currentDestination == TopLevelDestination.AGENTS &&
-            agentsStudioState.activeRoom != null
+            isInActiveAgentRoom
         val density = LocalDensity.current
         val shellBackdropState = rememberHyloBackdropState()
         var floatingBarHeightPx by remember { mutableIntStateOf(0) }
@@ -633,11 +611,6 @@ fun StudioDeckShell(
                     useWideRail = false,
                     isExpandedWindow = false,
                     hideCompactChromeForRoom = compactInActiveRoom,
-                    chatsHubState = chatsHubState,
-                    chatThreadState = chatThreadState,
-                    agentsStudioState = agentsStudioState,
-                    routinesState = routinesState,
-                    hostControlState = hostControlState,
                     chatsHubViewModel = chatsHubViewModel,
                     chatThreadViewModel = chatThreadViewModel,
                     agentsStudioViewModel = agentsStudioViewModel,
@@ -650,6 +623,7 @@ fun StudioDeckShell(
                     onOpenMachineSheet = onOpenMachineSheet,
                     onOpenAgentSwitcher = onOpenAgentSwitcher,
                     onOpenAppearanceSheet = onOpenAppearanceSheet,
+                    onOpenModeGuide = { isModeGuideOpen = true },
                     onReconnect = onReconnect,
                     onRequestReauth = onRequestReauth,
                     onRequestAddMachine = onRequestAddMachine,
@@ -658,6 +632,7 @@ fun StudioDeckShell(
                     onSelectAgentProfile = onSelectAgentProfile,
                     onAppModeChange = onAppModeChange,
                     onChatSettingsAction = onChatSettingsAction,
+                    onNotificationSettingsAction = onNotificationSettingsAction,
                     onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
                     onClearChatDisplayOverrides = onClearChatDisplayOverrides,
                     onOpenBotRoutines = onOpenBotRoutines,
@@ -753,6 +728,14 @@ fun StudioDeckShell(
         )
     }
 
+    if (isModeGuideOpen) {
+        ChatModeGuideSheet(
+            activeMode = uiState.preferences.appMode,
+            onSelectAppMode = onAppModeChange,
+            onDismiss = { isModeGuideOpen = false },
+        )
+    }
+
     if (uiState.isMachineSheetOpen) {
         MachineDiagnosticsSheet(
             machines = uiState.machines,
@@ -774,11 +757,6 @@ private fun StudioMainWorkspace(
     uiState: StudioDeckUiState,
     useWideRail: Boolean,
     isExpandedWindow: Boolean,
-    chatsHubState: ChatsHubUiState,
-    chatThreadState: ChatThreadUiState,
-    agentsStudioState: AgentsStudioUiState,
-    routinesState: RoutinesUiState,
-    hostControlState: HostControlUiState,
     chatsHubViewModel: ChatsHubViewModel?,
     chatThreadViewModel: ChatThreadViewModel?,
     agentsStudioViewModel: AgentsStudioViewModel?,
@@ -791,6 +769,7 @@ private fun StudioMainWorkspace(
     onOpenMachineSheet: () -> Unit,
     onOpenAgentSwitcher: () -> Unit,
     onOpenAppearanceSheet: () -> Unit,
+    onOpenModeGuide: () -> Unit,
     onReconnect: () -> Unit,
     onRequestReauth: (MachineEntity?) -> Unit,
     onRequestAddMachine: () -> Unit,
@@ -801,6 +780,7 @@ private fun StudioMainWorkspace(
     onSelectAgentProfile: (String) -> Unit = {},
     onAppModeChange: (AppExperienceMode) -> Unit = {},
     onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit = {},
     onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
     onClearChatDisplayOverrides: (String) -> Unit = {},
     onOpenBotRoutines: (String) -> Unit = {},
@@ -811,10 +791,10 @@ private fun StudioMainWorkspace(
             .windowInsetsPadding(WindowInsets.statusBars),
     ) {
         if (!hideCompactChromeForRoom) {
-            val topBarSubtitle = if (
-                uiState.currentDestination == TopLevelDestination.CHATS &&
+            val isBotModeChats = uiState.currentDestination == TopLevelDestination.CHATS &&
                 uiState.preferences.appMode == AppExperienceMode.BOT_FIRST
-            ) {
+            val showModeGuideButton = uiState.currentDestination == TopLevelDestination.CHATS
+            val topBarSubtitle = if (isBotModeChats) {
                 "Bot Mode"
             } else {
                 uiState.activeAgentDisplayName
@@ -826,8 +806,12 @@ private fun StudioMainWorkspace(
                 activeAgentDisplayName = topBarSubtitle,
                 activeAgentShapeId = uiState.activeAgentShapeId,
                 centerTitleSymmetrically = centerHubTitleSymmetrically,
+                isBotModeChats = isBotModeChats,
+                showModeGuideButton = showModeGuideButton,
                 onMachinePillClick = onOpenMachineSheet,
                 onAgentAvatarClick = onOpenAgentSwitcher,
+                onAppearanceClick = onOpenAppearanceSheet,
+                onModeGuideClick = onOpenModeGuide,
                 modifier = Modifier.padding(horizontal = outerHorizontalPadding, vertical = 8.dp),
             )
         }
@@ -855,6 +839,35 @@ private fun StudioMainWorkspace(
         }
 
         if (uiState.currentDestination == TopLevelDestination.CHATS) {
+            val chatsHubState = if (chatsHubViewModel != null) {
+                val observed by chatsHubViewModel.uiState.collectAsStateWithLifecycle()
+                observed
+            } else {
+                remember(
+                    uiState.primaryMachine,
+                    uiState.activeProfileName,
+                    uiState.activeAgentDisplayName,
+                    uiState.activeAgentShapeId,
+                    uiState.preferences.appMode,
+                    uiState.profiles,
+                ) {
+                    ChatsHubUiState(
+                        machineId = uiState.primaryMachine?.machineId.orEmpty(),
+                        machineDisplayName = uiState.primaryMachine?.displayName ?: "Hermes host",
+                        activeProfileName = uiState.activeProfileName,
+                        activeAgentDisplayName = uiState.activeAgentDisplayName,
+                        activeAgentShapeId = uiState.activeAgentShapeId,
+                        appMode = uiState.preferences.appMode,
+                        profiles = uiState.profiles,
+                    )
+                }
+            }
+            val chatThreadState = if (chatThreadViewModel != null) {
+                val observed by chatThreadViewModel.uiState.collectAsStateWithLifecycle()
+                observed
+            } else {
+                remember { ChatThreadUiState() }
+            }
             StudioChatsHubWorkspace(
                 useWideRail = useWideRail,
                 isExpandedWindow = isExpandedWindow,
@@ -874,6 +887,7 @@ private fun StudioMainWorkspace(
                     .fillMaxWidth(),
             )
         } else if (uiState.currentDestination == TopLevelDestination.AGENTS && agentsStudioViewModel != null) {
+            val agentsStudioState by agentsStudioViewModel.uiState.collectAsStateWithLifecycle()
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -895,6 +909,10 @@ private fun StudioMainWorkspace(
                 )
             }
         } else if (uiState.currentDestination == TopLevelDestination.ROUTINES && routinesViewModel != null) {
+            val routinesState by routinesViewModel.uiState.collectAsStateWithLifecycle()
+            DisposableEffect(routinesViewModel) {
+                onDispose { routinesViewModel.clearRevealedTriggerSecret() }
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -918,6 +936,10 @@ private fun StudioMainWorkspace(
                 )
             }
         } else if (uiState.currentDestination == TopLevelDestination.HOST && hostControlViewModel != null) {
+            val hostControlState by hostControlViewModel.uiState.collectAsStateWithLifecycle()
+            DisposableEffect(hostControlViewModel) {
+                onDispose { hostControlViewModel.clearRevealedEnvValues() }
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -939,6 +961,7 @@ private fun StudioMainWorkspace(
                     onAppModeChange = onAppModeChange,
                     userPreferences = uiState.preferences,
                     onChatSettingsAction = onChatSettingsAction,
+                    onNotificationSettingsAction = onNotificationSettingsAction,
                     modifier = Modifier
                         .widthIn(max = 800.dp)
                         .fillMaxSize(),
@@ -1322,18 +1345,30 @@ private fun DetachedStudioTopBar(
     activeAgentDisplayName: String,
     activeAgentShapeId: us.snakepit.hylo.core.designsystem.component.AgentShapeId,
     centerTitleSymmetrically: Boolean,
+    isBotModeChats: Boolean,
+    showModeGuideButton: Boolean,
     onMachinePillClick: () -> Unit,
     onAgentAvatarClick: () -> Unit,
+    onAppearanceClick: () -> Unit,
+    onModeGuideClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("UNUSED_VARIABLE")
     val unusedSymmetricFlag = centerTitleSymmetrically
+    val haptics = rememberHyloHaptics()
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp),
     ) {
+        val titleStartPadding = when {
+            !showModeGuideButton -> 56.dp
+            maxWidth < 330.dp -> 52.dp
+            else -> 100.dp
+        }
+        val titleEndPadding = if (showModeGuideButton) 100.dp else 56.dp
+
         MachineConnectionPill(
             machineName = machineName,
             connectionStatus = connectionStatus,
@@ -1346,7 +1381,7 @@ private fun DetachedStudioTopBar(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 56.dp),
+                .padding(start = titleStartPadding, end = titleEndPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1380,19 +1415,120 @@ private fun DetachedStudioTopBar(
             }
         }
 
-        AgentPolygonAvatar(
-            shapeId = activeAgentShapeId,
-            contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
-            monogram = activeAgentDisplayName.take(1).uppercase(),
-            active = false,
-            visualSize = 40.dp,
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            onClick = onAgentAvatarClick,
-        )
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showModeGuideButton) {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                        positioning = TooltipAnchorPosition.Below,
+                    ),
+                    tooltip = {
+                        PlainTooltip {
+                            Text("How Classic & Bot Mode work")
+                        }
+                    },
+                    state = rememberTooltipState(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .clickable(
+                                role = Role.Button,
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    onModeGuideClick()
+                                },
+                            )
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Chat mode guide"
+                            }
+                            .testTag(StudioDeckTestTags.TOP_BAR_MODE_GUIDE_BUTTON),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(36.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isBotModeChats) {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                        positioning = TooltipAnchorPosition.Below,
+                    ),
+                    tooltip = {
+                        PlainTooltip {
+                            Text("Appearance & theme")
+                        }
+                    },
+                    state = rememberTooltipState(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = HyloMotion.MinimumTouchTarget,
+                                minHeight = HyloMotion.MinimumTouchTarget,
+                            )
+                            .clickable(
+                                role = Role.Button,
+                                onClick = {
+                                    haptics(HyloHapticEvent.TICK)
+                                    onAppearanceClick()
+                                },
+                            )
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Appearance and theme"
+                            }
+                            .testTag(StudioDeckTestTags.TOP_BAR_APPEARANCE_BUTTON),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                AgentPolygonAvatar(
+                    shapeId = activeAgentShapeId,
+                    contentDescription = "Active agent: $activeAgentDisplayName. Switch agent",
+                    modifier = Modifier.testTag(StudioDeckTestTags.TOP_BAR_AVATAR),
+                    monogram = activeAgentDisplayName.take(1).uppercase(),
+                    active = false,
+                    visualSize = 40.dp,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onAgentAvatarClick,
+                )
+            }
+        }
     }
 }
 
@@ -1859,6 +1995,7 @@ private fun MachineDiagnosticsSheet(
     )
     var showRemoveConfirm by remember { mutableStateOf(false) }
     val haptics = rememberHyloHaptics()
+    var isModeGuideOpen by remember { mutableStateOf(false) }
 
     HyloBottomSheet(
         onDismissRequest = onDismiss,
@@ -1903,12 +2040,22 @@ private fun MachineDiagnosticsSheet(
                             selectedTrailingContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         ),
                         supportingContent = {
-                            Text(
-                                text = machine.baseUrl,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = HyloMonoFontFamily,
-                                ),
-                            )
+                            val isCloudPass = machine.authKind == AuthKind.NOUS_CLOUD_PASS
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (isCloudPass) {
+                                    Text(
+                                        text = "Hermes Cloud · Nous Portal",
+                                        style = MaterialTheme.typography.labelSmallEmphasized,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = machine.baseUrl,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = HyloMonoFontFamily,
+                                    ),
+                                )
+                            }
                         },
                         trailingContent = {
                             if (isPrimary) {
@@ -1982,6 +2129,28 @@ private fun MachineDiagnosticsSheet(
                         style = MaterialTheme.typography.labelLargeEmphasized,
                     )
                 }
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    onDismiss()
+                    onRequestAddMachine()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                    .testTag(StudioDeckTestTags.MACHINE_SHEET_NOUS_PORTAL_BUTTON),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Nous Portal & Cloud Agents",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
             }
 
             if (primaryMachine != null && onRemoveMachine != null) {

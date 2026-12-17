@@ -1,8 +1,10 @@
 package us.snakepit.hylo.ui.host
 
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.LocalContentColor
@@ -29,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -67,6 +70,7 @@ import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -696,5 +700,140 @@ class Wave4HostControlPlaneTest {
         }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue("Condition timed out after ${timeoutMs}ms", predicate())
+    }
+
+    @Test
+    fun securityAndStateHygiene_blocksPathTraversalAndResetsOnMachineSwitchAndToleratesTransientPollingErrors() {
+        assertEquals(
+            "authorized_keys",
+            HostControlViewModel.sanitizeWorkspaceEntryName("../../.ssh/authorized_keys"),
+        )
+        assertEquals(null, HostControlViewModel.sanitizeWorkspaceEntryName(".."))
+        assertEquals(null, HostControlViewModel.sanitizeWorkspaceEntryName("."))
+        assertEquals(null, HostControlViewModel.sanitizeWorkspaceEntryName("   "))
+
+        val doctorPollAttempt = AtomicInteger(0)
+        val envSecret = AtomicReference("super-secret-token")
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                )
+            }
+        }
+
+        // Wait until default workspace path is loaded before testing upload sanitization
+        waitUntil { viewModel.uiState.value.currentPath.isNotBlank() }
+
+        // Traversal filename is rejected before any PUT/upload reaches the host
+        val reqCountBefore = receivedRestRequests.size
+        viewModel.createNewWorkspaceFile("../../.ssh/authorized_keys", "ssh-rsa bad")
+        assertTrue(viewModel.uiState.value.errorMessage?.contains("Invalid") == true)
+        viewModel.uploadFileToWorkspace("../escape.txt", "bad".toByteArray(), "text/plain")
+        assertTrue(viewModel.uiState.value.errorMessage?.contains("Invalid") == true)
+        assertEquals(reqCountBefore, receivedRestRequests.size)
+
+        // Blank currentPath guard: keep /api/fs/default-cwd failing so currentPath stays blank
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path.orEmpty().startsWith("/api/fs/default-cwd")) {
+                    return MockResponse().setResponseCode(503).setBody("""{"detail":"starting"}""")
+                }
+                return createHostDispatcher().dispatch(request)
+            }
+        }
+        val blankVm = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+        val blankCollectorScope = CoroutineScope(Dispatchers.Main.immediate)
+        blankCollectorScope.launch { blankVm.uiState.collect { } }
+        waitUntil { !blankVm.uiState.value.isLoading && blankVm.uiState.value.machine != null }
+        assertTrue(blankVm.uiState.value.currentPath.isBlank())
+        blankVm.createNewWorkspaceFile("root_escape.txt", "nope")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val blankError = blankVm.uiState.value.errorMessage
+        blankCollectorScope.cancel()
+        assertTrue(blankError?.contains("loading") == true)
+
+        // Transient HTTP 503 during background action polling recovers instead of leaving running = true stuck
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = request.method.orEmpty()
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/env/reveal") && method == "POST") {
+                    return jsonResponse("""{"key":"OPENAI_API_KEY","value":"${envSecret.get()}"}""")
+                }
+                if (path.startsWith("/api/actions/doctor/status")) {
+                    val attempt = doctorPollAttempt.incrementAndGet()
+                    return if (attempt <= 2) {
+                        MockResponse().setResponseCode(503).setBody("""{"detail":"restarting"}""")
+                    } else {
+                        jsonResponse("""{"name":"doctor","running":false,"exit_code":0,"pid":9001,"lines":["[ok] Recovered"]}""")
+                    }
+                }
+                return createHostDispatcher().dispatch(request)
+            }
+        }
+        viewModel.runDoctor()
+        val pollDeadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < pollDeadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
+            if (doctorPollAttempt.get() >= 3 &&
+                viewModel.uiState.value.activeOpsAction?.running == false &&
+                viewModel.uiState.value.activeOpsAction?.lines?.contains("[ok] Recovered") == true
+            ) {
+                break
+            }
+            Thread.sleep(15)
+        }
+        assertTrue(doctorPollAttempt.get() >= 3)
+        assertEquals(false, viewModel.uiState.value.activeOpsAction?.running)
+        assertTrue(viewModel.uiState.value.activeOpsAction?.lines?.contains("[ok] Recovered") == true)
+
+        // Switching primary machine clears stale workspace, env, and ops polling state
+        runBlocking {
+            vault.saveSessionToken("m-host-2", "session-token-host-2")
+            database.machineDao().upsertAsPrimary(
+                MachineEntity(
+                    machineId = "m-host-2",
+                    displayName = "Second Host",
+                    baseUrl = "http://127.0.0.1:${server.port}",
+                    authKind = AuthKind.SESSION_TOKEN,
+                    authProviderName = "",
+                    allowPrivateCleartext = true,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    createdAtEpochMs = 1_797_295_000_000L,
+                ),
+            )
+            envSecret.set("second-secret")
+        }
+        waitUntil { viewModel.uiState.value.machine?.machineId == "m-host-2" }
+        assertEquals(null, viewModel.uiState.value.activeOpsAction)
+        assertTrue(viewModel.uiState.value.revealedEnvValues.isEmpty())
+
+        // Explicit clearRevealedEnvValues clears revealed .env secrets when navigating away
+        viewModel.selectTab(HostControlTab.CONFIG)
+        viewModel.selectConfigSubMode(ConfigSubMode.ENV)
+        waitUntil { viewModel.uiState.value.envVars.containsKey("OPENAI_API_KEY") }
+        viewModel.revealEnvSecret("OPENAI_API_KEY")
+        waitUntil { viewModel.uiState.value.revealedEnvValues["OPENAI_API_KEY"] == "second-secret" }
+        assertFalse(viewModel.uiState.value.toString().contains("second-secret"))
+        viewModel.clearRevealedEnvValues()
+        assertTrue(viewModel.uiState.value.revealedEnvValues.isEmpty())
     }
 }

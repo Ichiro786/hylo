@@ -63,11 +63,24 @@ class HyloBackdropState internal constructor(
 ) {
     internal var sourcePosition by mutableStateOf(Offset.Unspecified)
     internal var sourceSize by mutableStateOf(IntSize.Zero)
-    internal var drawTick by mutableLongStateOf(0L)
+    internal var sourceDrawTick by mutableLongStateOf(0L)
         private set
+    internal var overlayDrawTick by mutableLongStateOf(0L)
+        private set
+    internal val drawTick: Long
+        get() = overlayDrawTick
+    private var lastOverlayNotifyNanos: Long = 0L
 
     fun invalidate() {
-        drawTick += 1L
+        sourceDrawTick += 1L
+        overlayDrawTick += 1L
+    }
+
+    internal fun notifySourceRecorded(nowNanos: Long = System.nanoTime()) {
+        if (lastOverlayNotifyNanos == 0L || (nowNanos - lastOverlayNotifyNanos) >= 16_000_000L) {
+            lastOverlayNotifyNanos = nowNanos
+            overlayDrawTick += 1L
+        }
     }
 }
 
@@ -125,7 +138,7 @@ fun Modifier.hyloBackdropSource(
         .drawWithContent {
             val resolvedBg = backgroundColor ?: baseSurface
             @Suppress("UNUSED_VARIABLE")
-            val tick = state.drawTick
+            val tick = state.sourceDrawTick
             val w = size.width.toInt()
             val h = size.height.toInt()
             if (
@@ -139,6 +152,7 @@ fun Modifier.hyloBackdropSource(
                     this@drawWithContent.drawContent()
                 }
                 drawLayer(state.sourceLayer)
+                state.notifySourceRecorded()
             } else {
                 drawContent()
             }
@@ -211,7 +225,7 @@ fun Modifier.hyloFrostedGlass(
         }
         .drawWithContent {
             @Suppress("UNUSED_VARIABLE")
-            val tick = backdropState?.drawTick ?: 0L
+            val tick = backdropState?.overlayDrawTick ?: 0L
             val sourcePos = backdropState?.sourcePosition ?: Offset.Unspecified
             val sourceSize = backdropState?.sourceSize ?: IntSize.Zero
 

@@ -1447,6 +1447,7 @@ internal fun GenUiStepsBlockView(
     steps: GenUiBlock.Steps,
     stateHolder: GenUiBoardStateHolder,
 ) {
+    if (steps.items.isEmpty()) return
     val activeIdx = (stateHolder.activeStepIndices[steps.stateKey] ?: 0)
         .coerceIn(0, steps.items.lastIndex)
     val currentStep = steps.items[activeIdx]
@@ -1524,6 +1525,7 @@ internal fun GenUiLayersBlockView(
     layers: GenUiBlock.Layers,
     stateHolder: GenUiBoardStateHolder,
 ) {
+    if (layers.layers.isEmpty()) return
     val activeIdx = (stateHolder.selectedLayerIndices[layers.stateKey] ?: 0)
         .coerceIn(0, layers.layers.lastIndex)
 

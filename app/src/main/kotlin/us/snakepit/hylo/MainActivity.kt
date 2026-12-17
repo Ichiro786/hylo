@@ -1,6 +1,8 @@
 package us.snakepit.hylo
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -23,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,9 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.component.HyloContainedLoadingIndicator
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
@@ -41,6 +48,7 @@ import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
 import us.snakepit.hylo.ui.chat.AuthenticatedGatewayMediaLoader
+import us.snakepit.hylo.ui.chat.CameraCaptureStorage
 import us.snakepit.hylo.ui.chat.ChatLinkPreviewRepository
 import us.snakepit.hylo.ui.chat.ChatThreadViewModel
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
@@ -57,6 +65,9 @@ import us.snakepit.hylo.ui.shell.PendingSystemActionEvent
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
 import javax.inject.Inject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -75,7 +86,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null &&
+            ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        ) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             CompositionLocalProvider(
@@ -91,7 +106,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            handleIncomingIntent(intent)
+        }
     }
 
     private fun handleIncomingIntent(candidate: Intent?) {
@@ -213,6 +230,8 @@ fun HyloAppRoot(
             }
 
             else -> {
+                val context = LocalContext.current
+                val coroutineScope = rememberCoroutineScope()
                 val chatsHubViewModel: ChatsHubViewModel = hiltViewModel()
                 val chatThreadViewModel: ChatThreadViewModel = hiltViewModel()
                 val agentsStudioViewModel: AgentsStudioViewModel = hiltViewModel()
@@ -268,6 +287,9 @@ fun HyloAppRoot(
                                 if (!action.initialText.isNullOrBlank()) {
                                     chatThreadViewModel.onDraftChanged(action.initialText)
                                 }
+                                action.cachedImagePaths.forEach { path ->
+                                    chatThreadViewModel.attachCameraPhoto(File(path))
+                                }
                                 if (action.sharedImageUris.isNotEmpty()) {
                                     chatThreadViewModel.attachPhotos(action.sharedImageUris)
                                 }
@@ -279,9 +301,7 @@ fun HyloAppRoot(
 
                 val shareConfirmationEvent = pendingSystemAction?.takeIf { event ->
                     val startAction = event.action as? HyloSystemAction.StartNewChat
-                    startAction?.requiresConfirmation == true &&
-                        deckState.primaryMachine != null &&
-                        deckState.connectionStatus is ConnectionStatus.Connected
+                    startAction?.requiresConfirmation == true && deckState.primaryMachine != null
                 }
                 if (shareConfirmationEvent != null) {
                     val shareAction = shareConfirmationEvent.action as HyloSystemAction.StartNewChat
@@ -313,25 +333,43 @@ fun HyloAppRoot(
                                         },
                                     )
                                 }
+                                if (shareAction.droppedImageCount > 0) {
+                                    Text(
+                                        text = "${shareAction.droppedImageCount} additional image(s) skipped (max ${HyloSystemIntents.MAX_SHARED_IMAGES})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (deckState.connectionStatus !is ConnectionStatus.Connected) {
+                                    Text(
+                                        text = "Connecting to host — chat will open automatically once connected.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
                             }
                         },
                         confirmButton = {
                             Button(
                                 onClick = {
                                     studioDeckViewModel.consumeSystemAction(shareConfirmationEvent.eventId)
-                                    studioDeckViewModel.selectDestination(TopLevelDestination.CHATS)
-                                    chatsHubViewModel.createNewChat(profileOverride = shareAction.profileOverride) { machineId, profileName, snapshot ->
-                                        chatThreadViewModel.openCreatedSession(
-                                            machineId = machineId,
-                                            profileName = profileName,
-                                            snapshot = snapshot,
+                                    val appContext = context.applicationContext
+                                    coroutineScope.launch {
+                                        val (cachedPaths, remainingUris) = if (shareAction.sharedImageUris.isNotEmpty()) {
+                                            copySharedImageUrisToCache(
+                                                context = appContext,
+                                                uris = shareAction.sharedImageUris,
+                                            )
+                                        } else {
+                                            emptyList<String>() to emptyList()
+                                        }
+                                        // Re-queue without confirmation so LaunchedEffect opens the chat
+                                        // immediately if connected or as soon as connection establishes.
+                                        studioDeckViewModel.submitSystemAction(
+                                            shareAction.copy(
+                                                sharedImageUris = remainingUris,
+                                                cachedImagePaths = cachedPaths,
+                                                requiresConfirmation = false,
+                                            ),
                                         )
-                                        if (!shareAction.initialText.isNullOrBlank()) {
-                                            chatThreadViewModel.onDraftChanged(shareAction.initialText)
-                                        }
-                                        if (shareAction.sharedImageUris.isNotEmpty()) {
-                                            chatThreadViewModel.attachPhotos(shareAction.sharedImageUris)
-                                        }
                                     }
                                 },
                             ) {
@@ -369,6 +407,7 @@ fun HyloAppRoot(
                     onCronNotificationsChange = studioDeckViewModel::setCronNotificationsEnabled,
                     onAppModeChange = studioDeckViewModel::setAppMode,
                     onChatSettingsAction = studioDeckViewModel::applyChatSettingsAction,
+                    onNotificationSettingsAction = studioDeckViewModel::applyNotificationSettingsAction,
                     onUpdateChatDisplayOverrides = studioDeckViewModel::updateChatDisplayOverrides,
                     onClearChatDisplayOverrides = studioDeckViewModel::clearChatDisplayOverrides,
                     onReconnect = studioDeckViewModel::reconnect,
@@ -384,4 +423,52 @@ fun HyloAppRoot(
             }
         }
     }
+}
+
+private const val MAX_SHARED_IMAGE_CACHE_BYTES: Long = 25L * 1024L * 1024L
+
+private suspend fun copySharedImageUrisToCache(
+    context: Context,
+    uris: List<Uri>,
+): Pair<List<String>, List<Uri>> = withContext(Dispatchers.IO) {
+    val captureDir = CameraCaptureStorage.cameraCaptureDir(context)
+    val cachedPaths = mutableListOf<String>()
+    val remainingUris = mutableListOf<Uri>()
+    val resolver = context.contentResolver
+    uris.forEach { uri ->
+        val ext = when (resolver.getType(uri)?.lowercase()) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val destFile = File(
+            captureDir,
+            "hylo_share_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext",
+        )
+        val copied = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_SHARED_IMAGE_CACHE_BYTES) {
+                            throw IllegalStateException("Shared image exceeds size limit")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                total > 0L
+            } ?: false
+        }.getOrDefault(false)
+        if (copied) {
+            cachedPaths += destFile.absolutePath
+        } else {
+            destFile.delete()
+            remainingUris += uri
+        }
+    }
+    cachedPaths to remainingUris
 }

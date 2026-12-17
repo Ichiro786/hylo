@@ -2,6 +2,7 @@ package us.snakepit.hylo.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import us.snakepit.hylo.core.database.entity.SessionSummaryEntity
@@ -190,6 +191,18 @@ interface SessionSummaryDao {
     )
 
     @Query(
+        "UPDATE session_summaries " +
+            "SET isRunning = :isRunning, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE machineId = :machineId AND sessionId = :sessionId",
+    )
+    suspend fun setRunningAcrossProfiles(
+        machineId: String,
+        sessionId: String,
+        isRunning: Boolean,
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
         "DELETE FROM session_summaries " +
             "WHERE machineId = :machineId AND profileName = :profileName AND sessionId = :sessionId",
     )
@@ -204,4 +217,63 @@ interface SessionSummaryDao {
         machineId: String,
         profileName: String,
     )
+
+    @Query(
+        "DELETE FROM session_summaries " +
+            "WHERE machineId = :machineId AND profileName = :profileName AND sessionId IN (:sessionIds)",
+    )
+    suspend fun deleteSessionsByIds(
+        machineId: String,
+        profileName: String,
+        sessionIds: List<String>,
+    )
+
+    @Transaction
+    suspend fun mergeProfileSync(
+        machineId: String,
+        profileName: String,
+        pruneMissing: Boolean,
+        maxRetainedUnpinned: Int = 500,
+        transform: (Map<String, SessionSummaryEntity>) -> List<SessionSummaryEntity>,
+    ) {
+        val existingList = listForProfile(machineId, profileName, includeArchived = true)
+        val existingById = existingList.associateBy { it.sessionId }
+        val mapped = transform(existingById)
+        if (mapped.isNotEmpty()) {
+            upsertAll(mapped)
+        }
+        val mappedById = mapped.associateBy { it.sessionId }
+        val toDelete = HashSet<String>()
+        if (pruneMissing && mapped.isNotEmpty()) {
+            for (row in existingList) {
+                if (row.sessionId !in mappedById && !row.isPinned && !row.isRunning) {
+                    toDelete.add(row.sessionId)
+                }
+            }
+        }
+        if (maxRetainedUnpinned > 0) {
+            val retainedUnpinned = ArrayList<SessionSummaryEntity>()
+            for (row in existingList) {
+                if (row.sessionId in toDelete) continue
+                val effective = mappedById[row.sessionId] ?: row
+                if (!effective.isPinned && !effective.isRunning) {
+                    retainedUnpinned.add(effective)
+                }
+            }
+            for (row in mapped) {
+                if (row.sessionId !in existingById && !row.isPinned && !row.isRunning) {
+                    retainedUnpinned.add(row)
+                }
+            }
+            if (retainedUnpinned.size > maxRetainedUnpinned) {
+                retainedUnpinned.sortByDescending { maxOf(it.lastActiveAtEpochMs, it.updatedAtEpochMs) }
+                retainedUnpinned.drop(maxRetainedUnpinned).forEach { toDelete.add(it.sessionId) }
+            }
+        }
+        if (toDelete.isNotEmpty()) {
+            toDelete.chunked(500).forEach { batch ->
+                deleteSessionsByIds(machineId, profileName, batch)
+            }
+        }
+    }
 }

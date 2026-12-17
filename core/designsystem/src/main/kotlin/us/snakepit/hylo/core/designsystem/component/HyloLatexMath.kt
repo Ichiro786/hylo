@@ -668,6 +668,8 @@ sealed interface LatexNode {
     data object LineBreak : LatexNode
 }
 
+private const val MAX_LATEX_DEPTH: Int = 24
+
 fun parseLatexMath(latex: String): List<LatexNode> {
     if (latex.isBlank()) return emptyList()
     return runCatching {
@@ -677,9 +679,23 @@ fun parseLatexMath(latex: String): List<LatexNode> {
     }
 }
 
-private class LatexParser(private val src: String) {
+private class LatexParser(
+    private val src: String,
+    initialDepth: Int = 0,
+) {
     private val len = src.length
     private var pos = 0
+    private var currentDepth = initialDepth
+
+    private inline fun <T> enterNested(fallback: () -> T, block: () -> T): T {
+        if (currentDepth >= MAX_LATEX_DEPTH) return fallback()
+        currentDepth++
+        return try {
+            block()
+        } finally {
+            currentDepth--
+        }
+    }
 
     fun parseTopLevel(): List<LatexNode> = parseSequence(
         stopAtCloseBrace = false,
@@ -844,9 +860,17 @@ private class LatexParser(private val src: String) {
         val c = src[pos]
 
         if (c == '{') {
-            pos++
-            val inner = parseSequence(stopAtCloseBrace = true, defaultFontStyle = defaultFontStyle)
-            return wrapNodes(inner)
+            return enterNested(
+                fallback = {
+                    val raw = parseRawBraceGroup()
+                    LatexNode.TextRun("{$raw}", defaultFontStyle ?: LatexFontStyle.UPRIGHT)
+                },
+                block = {
+                    pos++
+                    val inner = parseSequence(stopAtCloseBrace = true, defaultFontStyle = defaultFontStyle)
+                    wrapNodes(inner)
+                },
+            )
         }
 
         if (c == '\\') {
@@ -896,12 +920,25 @@ private class LatexParser(private val src: String) {
     private fun parseRequiredArg(defaultFontStyle: LatexFontStyle? = null): LatexNode {
         skipWhitespace()
         if (pos >= len) return LatexNode.TextRun("", LatexFontStyle.UPRIGHT)
-        return if (src[pos] == '{') {
-            pos++
-            wrapNodes(parseSequence(stopAtCloseBrace = true, defaultFontStyle = defaultFontStyle))
-        } else {
-            parseAtom(defaultFontStyle = defaultFontStyle) ?: LatexNode.TextRun("", LatexFontStyle.UPRIGHT)
-        }
+        return enterNested(
+            fallback = {
+                if (src[pos] == '{') {
+                    LatexNode.TextRun(parseRawBraceGroup(), defaultFontStyle ?: LatexFontStyle.UPRIGHT)
+                } else {
+                    val ch = src[pos]
+                    pos++
+                    LatexNode.TextRun(ch.toString(), defaultFontStyle ?: LatexFontStyle.UPRIGHT)
+                }
+            },
+            block = {
+                if (src[pos] == '{') {
+                    pos++
+                    wrapNodes(parseSequence(stopAtCloseBrace = true, defaultFontStyle = defaultFontStyle))
+                } else {
+                    parseAtom(defaultFontStyle = defaultFontStyle) ?: LatexNode.TextRun("", LatexFontStyle.UPRIGHT)
+                }
+            },
+        )
     }
 
     private fun parseOptionalBracketArgAsNodes(): LatexNode? {
@@ -917,7 +954,10 @@ private class LatexParser(private val src: String) {
                     if (depth == 0) {
                         val content = src.substring(start, pos)
                         pos++
-                        val inner = LatexParser(content).parseTopLevel()
+                        if (currentDepth >= MAX_LATEX_DEPTH) {
+                            return LatexNode.TextRun("[$content]", LatexFontStyle.UPRIGHT)
+                        }
+                        val inner = LatexParser(content, initialDepth = currentDepth + 1).parseTopLevel()
                         return wrapNodes(inner)
                     }
                     depth--
@@ -1070,17 +1110,37 @@ private class LatexParser(private val src: String) {
             // Sized Delimiters
             "left" -> {
                 val leftSym = parseDelimiterToken()
-                val bodyNodes = parseSequence(stopAtRightDelim = true)
-                val rightSym = if (startsWithCommand("right")) {
-                    pos += 6 // skip \right
-                    parseDelimiterToken()
-                } else {
-                    ""
-                }
-                LatexNode.Delimited(
-                    left = leftSym,
-                    right = rightSym,
-                    body = wrapNodes(bodyNodes),
+                enterNested(
+                    fallback = {
+                        val start = pos
+                        while (pos < len && !startsWithCommand("right")) pos++
+                        val rawBody = src.substring(start, pos)
+                        val rightSym = if (startsWithCommand("right")) {
+                            pos += 6 // skip \right
+                            parseDelimiterToken()
+                        } else {
+                            ""
+                        }
+                        LatexNode.Delimited(
+                            left = leftSym,
+                            right = rightSym,
+                            body = LatexNode.TextRun(rawBody, LatexFontStyle.UPRIGHT),
+                        )
+                    },
+                    block = {
+                        val bodyNodes = parseSequence(stopAtRightDelim = true)
+                        val rightSym = if (startsWithCommand("right")) {
+                            pos += 6 // skip \right
+                            parseDelimiterToken()
+                        } else {
+                            ""
+                        }
+                        LatexNode.Delimited(
+                            left = leftSym,
+                            right = rightSym,
+                            body = wrapNodes(bodyNodes),
+                        )
+                    },
                 )
             }
             "right" -> {
@@ -1171,12 +1231,20 @@ private class LatexParser(private val src: String) {
 
     private fun parseFontScoped(style: LatexFontStyle): LatexNode {
         skipWhitespace()
-        return if (pos < len && src[pos] == '{') {
-            pos++
-            wrapNodes(parseSequence(stopAtCloseBrace = true, defaultFontStyle = style))
-        } else {
-            parseAtom(defaultFontStyle = style) ?: LatexNode.TextRun("", style)
-        }
+        return enterNested(
+            fallback = {
+                val raw = parseRawBraceGroup()
+                LatexNode.TextRun(raw, style)
+            },
+            block = {
+                if (pos < len && src[pos] == '{') {
+                    pos++
+                    wrapNodes(parseSequence(stopAtCloseBrace = true, defaultFontStyle = style))
+                } else {
+                    parseAtom(defaultFontStyle = style) ?: LatexNode.TextRun("", style)
+                }
+            },
+        )
     }
 
     private fun parseEnvironment(): LatexNode {
@@ -1185,41 +1253,56 @@ private class LatexParser(private val src: String) {
             // Optional alignment string like {|c|c|}
             parseRawBraceGroup()
         }
+        if (currentDepth >= MAX_LATEX_DEPTH) {
+            val sb = StringBuilder()
+            while (pos < len) {
+                if (peekCommandName() == "end") {
+                    pos += 4
+                    parseRawBraceGroup()
+                    break
+                }
+                sb.append(src[pos])
+                pos++
+            }
+            return LatexNode.TextRun(sb.toString().trim(), LatexFontStyle.UPRIGHT)
+        }
 
         val rows = mutableListOf<List<LatexNode>>()
-        while (pos < len) {
-            skipWhitespace()
-            if (peekCommandName() == "end") {
-                pos += 4 // skip \end
-                parseRawBraceGroup()
-                break
-            }
-            val currentRow = mutableListOf<LatexNode>()
+        enterNested(fallback = { Unit }) {
             while (pos < len) {
                 skipWhitespace()
-                if (peekCommandName() == "end") break
-                if (peekTwoCharNewline()) {
-                    pos += 2
-                    consumeOptionalBracketArg()
+                if (peekCommandName() == "end") {
+                    pos += 4 // skip \end
+                    parseRawBraceGroup()
                     break
                 }
-                val cellNodes = parseSequence(
-                    stopAtEndEnv = envName,
-                    stopAtAmp = true,
-                    stopAtLineBreak = true,
-                )
-                currentRow += wrapNodes(cellNodes)
-                skipWhitespace()
-                if (pos < len && src[pos] == '&') {
-                    pos++
-                    // Continue parsing next column in the same row; if trailing `&`, add empty column or stop at newline
-                    continue
-                } else {
-                    break
+                val currentRow = mutableListOf<LatexNode>()
+                while (pos < len) {
+                    skipWhitespace()
+                    if (peekCommandName() == "end") break
+                    if (peekTwoCharNewline()) {
+                        pos += 2
+                        consumeOptionalBracketArg()
+                        break
+                    }
+                    val cellNodes = parseSequence(
+                        stopAtEndEnv = envName,
+                        stopAtAmp = true,
+                        stopAtLineBreak = true,
+                    )
+                    currentRow += wrapNodes(cellNodes)
+                    skipWhitespace()
+                    if (pos < len && src[pos] == '&') {
+                        pos++
+                        // Continue parsing next column in the same row; if trailing `&`, add empty column or stop at newline
+                        continue
+                    } else {
+                        break
+                    }
                 }
-            }
-            if (currentRow.isNotEmpty()) {
-                rows += currentRow
+                if (currentRow.isNotEmpty()) {
+                    rows += currentRow
+                }
             }
         }
 
@@ -1489,6 +1572,95 @@ fun AnnotatedString.Builder.appendLatexInlineMath(
     )
 }
 
+private sealed interface FlattenItem {
+    data class Node(val node: LatexNode) : FlattenItem
+    data class Literal(val text: String) : FlattenItem
+}
+
+private fun flattenLatexNodeToText(root: LatexNode): String {
+    val sb = StringBuilder()
+    val stack = ArrayDeque<FlattenItem>()
+    stack.addLast(FlattenItem.Node(root))
+    while (stack.isNotEmpty() && sb.length < 4_096) {
+        when (val item = stack.removeLast()) {
+            is FlattenItem.Literal -> sb.append(item.text)
+            is FlattenItem.Node -> when (val n = item.node) {
+                is LatexNode.TextRun -> sb.append(n.text)
+                is LatexNode.Operator -> sb.append(n.symbol)
+                is LatexNode.Space -> sb.append(' ')
+                LatexNode.LineBreak -> sb.append("; ")
+                is LatexNode.Group -> {
+                    for (i in n.children.lastIndex downTo 0) {
+                        stack.addLast(FlattenItem.Node(n.children[i]))
+                    }
+                }
+                is LatexNode.Script -> {
+                    if (n.sup != null) {
+                        stack.addLast(FlattenItem.Literal(")"))
+                        stack.addLast(FlattenItem.Node(n.sup))
+                        stack.addLast(FlattenItem.Literal("^("))
+                    }
+                    if (n.sub != null) {
+                        stack.addLast(FlattenItem.Literal(")"))
+                        stack.addLast(FlattenItem.Node(n.sub))
+                        stack.addLast(FlattenItem.Literal("_("))
+                    }
+                    stack.addLast(FlattenItem.Node(n.base))
+                }
+                is LatexNode.Fraction -> {
+                    stack.addLast(FlattenItem.Literal(")"))
+                    stack.addLast(FlattenItem.Node(n.denominator))
+                    stack.addLast(FlattenItem.Literal(if (n.hasBar) ")/(" else "; "))
+                    stack.addLast(FlattenItem.Node(n.numerator))
+                    stack.addLast(FlattenItem.Literal("("))
+                }
+                is LatexNode.Radical -> {
+                    stack.addLast(FlattenItem.Literal(")"))
+                    stack.addLast(FlattenItem.Node(n.radicand))
+                    stack.addLast(FlattenItem.Literal("√("))
+                    if (n.index != null) {
+                        stack.addLast(FlattenItem.Node(n.index))
+                    }
+                }
+                is LatexNode.BigOp -> {
+                    if (n.sup != null) {
+                        stack.addLast(FlattenItem.Literal(")"))
+                        stack.addLast(FlattenItem.Node(n.sup))
+                        stack.addLast(FlattenItem.Literal("^("))
+                    }
+                    if (n.sub != null) {
+                        stack.addLast(FlattenItem.Literal(")"))
+                        stack.addLast(FlattenItem.Node(n.sub))
+                        stack.addLast(FlattenItem.Literal("_("))
+                    }
+                    sb.append(n.symbol)
+                }
+                is LatexNode.Delimited -> {
+                    stack.addLast(FlattenItem.Literal(n.right))
+                    stack.addLast(FlattenItem.Node(n.body))
+                    stack.addLast(FlattenItem.Literal(n.left))
+                }
+                is LatexNode.Accent -> {
+                    stack.addLast(FlattenItem.Node(n.body))
+                }
+                is LatexNode.Matrix -> {
+                    stack.addLast(FlattenItem.Literal(n.rightDelim.ifEmpty { "]" }))
+                    for (r in n.rows.lastIndex downTo 0) {
+                        if (r < n.rows.lastIndex) stack.addLast(FlattenItem.Literal("; "))
+                        val row = n.rows[r]
+                        for (c in row.lastIndex downTo 0) {
+                            if (c < row.lastIndex) stack.addLast(FlattenItem.Literal(", "))
+                            stack.addLast(FlattenItem.Node(row[c]))
+                        }
+                    }
+                    stack.addLast(FlattenItem.Literal(n.leftDelim.ifEmpty { "[" }))
+                }
+            }
+        }
+    }
+    return sb.toString()
+}
+
 private fun AnnotatedString.Builder.appendInlineLatexList(
     nodes: List<LatexNode>,
     mathColor: Color,
@@ -1497,6 +1669,7 @@ private fun AnnotatedString.Builder.appendInlineLatexList(
     scriptSize: TextUnit,
     inScript: Boolean,
     precededByOperand: Boolean,
+    depth: Int = 0,
 ): Boolean {
     var hasOperand = precededByOperand
     for (node in nodes) {
@@ -1508,6 +1681,7 @@ private fun AnnotatedString.Builder.appendInlineLatexList(
             scriptSize = scriptSize,
             inScript = inScript,
             precededByOperand = hasOperand,
+            depth = depth,
         )
     }
     return hasOperand
@@ -1521,6 +1695,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
     scriptSize: TextUnit,
     inScript: Boolean,
     precededByOperand: Boolean,
+    depth: Int = 0,
 ): Boolean {
     val effectiveColor = if (inScript && accentColor != Color.Unspecified) {
         accentColor
@@ -1528,6 +1703,18 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
         mathColor
     }
     val activeFontSize = if (inScript) scriptSize else TextUnit.Unspecified
+    if (depth >= MAX_LATEX_DEPTH) {
+        withStyle(
+            SpanStyle(
+                fontFamily = FontFamily.Serif,
+                color = effectiveColor,
+                fontSize = activeFontSize,
+            ),
+        ) {
+            append(flattenLatexNodeToText(node))
+        }
+        return true
+    }
 
     return when (node) {
         is LatexNode.TextRun -> {
@@ -1588,6 +1775,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = precededByOperand,
+                depth = depth + 1,
             )
         }
 
@@ -1600,6 +1788,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = precededByOperand,
+                depth = depth + 1,
             )
             if (node.sub != null) {
                 withStyle(
@@ -1617,6 +1806,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = true,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -1636,6 +1826,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = true,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -1653,6 +1844,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                     scriptSize = scriptSize,
                     inScript = inScript,
                     precededByOperand = false,
+                    depth = depth + 1,
                 )
                 withStyle(SpanStyle(fontFamily = FontFamily.Serif, color = effectiveColor)) {
                     append(" ; ")
@@ -1665,6 +1857,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                     scriptSize = scriptSize,
                     inScript = inScript,
                     precededByOperand = false,
+                    depth = depth + 1,
                 )
                 return true
             }
@@ -1680,6 +1873,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = false,
+                depth = depth + 1,
             )
             if (wrapNum) append(")")
             withStyle(
@@ -1700,6 +1894,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = false,
+                depth = depth + 1,
             )
             if (wrapDen) append(")")
             true
@@ -1722,6 +1917,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = true,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -1744,6 +1940,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = false,
+                depth = depth + 1,
             )
             if (wrapRad) append(")")
             true
@@ -1776,6 +1973,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = true,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -1795,6 +1993,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = true,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -1820,6 +2019,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                 scriptSize = scriptSize,
                 inScript = inScript,
                 precededByOperand = false,
+                depth = depth + 1,
             )
             withStyle(
                 SpanStyle(
@@ -1844,6 +2044,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = inScript,
                         precededByOperand = precededByOperand,
+                        depth = depth + 1,
                     )
                 }
             } else {
@@ -1865,6 +2066,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                     scriptSize = scriptSize,
                     inScript = inScript,
                     precededByOperand = precededByOperand,
+                    depth = depth + 1,
                 )
                 if (length - startLen == 1) {
                     append(combiningMark)
@@ -1893,6 +2095,7 @@ private fun AnnotatedString.Builder.appendInlineLatexNode(
                         scriptSize = scriptSize,
                         inScript = inScript,
                         precededByOperand = false,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -2073,31 +2276,37 @@ private sealed interface LatexRenderChunk {
     data class Structural(val node: LatexNode) : LatexRenderChunk
 }
 
-private fun LatexNode.isSimpleInlineLeaf(): Boolean = when (this) {
-    is LatexNode.TextRun,
-    is LatexNode.Operator,
-    is LatexNode.Space,
-    -> true
-    is LatexNode.Group -> children.all { it.isSimpleInlineLeaf() }
-    is LatexNode.Script -> base.isSimpleInlineLeaf() &&
-        (sub == null || sub.isSimpleInlineLeaf()) &&
-        (sup == null || sup.isSimpleInlineLeaf())
-    else -> false
+private fun LatexNode.isSimpleInlineLeaf(depth: Int = 0): Boolean {
+    if (depth >= MAX_LATEX_DEPTH) return true
+    return when (this) {
+        is LatexNode.TextRun,
+        is LatexNode.Operator,
+        is LatexNode.Space,
+        -> true
+        is LatexNode.Group -> children.all { it.isSimpleInlineLeaf(depth + 1) }
+        is LatexNode.Script -> base.isSimpleInlineLeaf(depth + 1) &&
+            (sub == null || sub.isSimpleInlineLeaf(depth + 1)) &&
+            (sup == null || sup.isSimpleInlineLeaf(depth + 1))
+        else -> false
+    }
 }
 
-private fun LatexNode.endsWithOperand(): Boolean = when (this) {
-    is LatexNode.TextRun -> text.isNotEmpty() && text.last() !in setOf('(', '[', '{', ',')
-    is LatexNode.Operator, is LatexNode.Space, LatexNode.LineBreak -> false
-    is LatexNode.Group -> children.lastOrNull()?.endsWithOperand() == true
-    else -> true
+private fun LatexNode.endsWithOperand(depth: Int = 0): Boolean {
+    if (depth >= MAX_LATEX_DEPTH) return true
+    return when (this) {
+        is LatexNode.TextRun -> text.isNotEmpty() && text.last() !in setOf('(', '[', '{', ',')
+        is LatexNode.Operator, is LatexNode.Space, LatexNode.LineBreak -> false
+        is LatexNode.Group -> children.lastOrNull()?.endsWithOperand(depth + 1) == true
+        else -> true
+    }
 }
 
 private fun chunkNodesForRow(nodes: List<LatexNode>): List<LatexRenderChunk> {
     val flat = mutableListOf<LatexNode>()
-    fun flattenGroups(list: List<LatexNode>) {
+    fun flattenGroups(list: List<LatexNode>, depth: Int = 0) {
         for (n in list) {
-            if (n is LatexNode.Group) {
-                flattenGroups(n.children)
+            if (n is LatexNode.Group && depth < MAX_LATEX_DEPTH) {
+                flattenGroups(n.children, depth + 1)
             } else {
                 flat += n
             }
@@ -2140,7 +2349,23 @@ private fun LatexRowFlow(
     textColor: Color,
     accentColor: Color,
     fontSize: TextUnit,
+    depth: Int = 0,
 ) {
+    if (depth >= MAX_LATEX_DEPTH) {
+        val fallback = remember(nodes) {
+            nodes.joinToString(separator = "") { flattenLatexNodeToText(it) }
+        }
+        Text(
+            text = fallback,
+            style = TextStyle(
+                fontFamily = FontFamily.Serif,
+                fontSize = fontSize,
+                color = textColor,
+            ),
+            softWrap = false,
+        )
+        return
+    }
     val chunks = remember(nodes) { chunkNodesForRow(nodes) }
     val scriptSize = (fontSize.value * 0.72f).coerceAtLeast(10f).sp
 
@@ -2151,7 +2376,7 @@ private fun LatexRowFlow(
         for (chunk in chunks) {
             when (chunk) {
                 is LatexRenderChunk.InlineText -> {
-                    val annotated = remember(chunk, textColor, accentColor, fontSize) {
+                    val annotated = remember(chunk, textColor, accentColor, fontSize, depth) {
                         buildAnnotatedString {
                             appendInlineLatexList(
                                 nodes = chunk.nodes,
@@ -2161,6 +2386,7 @@ private fun LatexRowFlow(
                                 scriptSize = scriptSize,
                                 inScript = false,
                                 precededByOperand = chunk.precededByOperand,
+                                depth = depth,
                             )
                         }
                     }
@@ -2181,6 +2407,7 @@ private fun LatexRowFlow(
                         textColor = textColor,
                         accentColor = accentColor,
                         fontSize = fontSize,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -2194,7 +2421,21 @@ private fun RenderBlockLatexNode(
     textColor: Color,
     accentColor: Color,
     fontSize: TextUnit,
+    depth: Int = 0,
 ) {
+    if (depth >= MAX_LATEX_DEPTH) {
+        val fallback = remember(node) { flattenLatexNodeToText(node) }
+        Text(
+            text = fallback,
+            style = TextStyle(
+                fontFamily = FontFamily.Serif,
+                fontSize = fontSize,
+                color = textColor,
+            ),
+            softWrap = false,
+        )
+        return
+    }
     val scriptFontSize = (fontSize.value * 0.72f).coerceAtLeast(10f).sp
     val smallFontSize = (fontSize.value * 0.85f).coerceAtLeast(12f).sp
     val limitFontSize = (fontSize.value * 0.68f).coerceAtLeast(9.5f).sp
@@ -2206,6 +2447,7 @@ private fun RenderBlockLatexNode(
                 textColor = textColor,
                 accentColor = accentColor,
                 fontSize = fontSize,
+                depth = depth + 1,
             )
         }
 
@@ -2222,6 +2464,7 @@ private fun RenderBlockLatexNode(
                 textColor = textColor,
                 accentColor = accentColor,
                 fontSize = fontSize,
+                depth = depth + 1,
             )
         }
 
@@ -2242,6 +2485,7 @@ private fun RenderBlockLatexNode(
                         textColor = textColor,
                         accentColor = accentColor,
                         fontSize = childSize,
+                        depth = depth + 1,
                     )
                 }
                 if (node.hasBar) {
@@ -2264,6 +2508,7 @@ private fun RenderBlockLatexNode(
                         textColor = textColor,
                         accentColor = accentColor,
                         fontSize = childSize,
+                        depth = depth + 1,
                     )
                 }
             }
@@ -2287,6 +2532,7 @@ private fun RenderBlockLatexNode(
                             textColor = textColor,
                             accentColor = accentColor,
                             fontSize = limitFontSize,
+                            depth = depth + 1,
                         )
                     }
                 }
@@ -2327,6 +2573,7 @@ private fun RenderBlockLatexNode(
                             textColor = textColor,
                             accentColor = accentColor,
                             fontSize = fontSize,
+                            depth = depth + 1,
                         )
                     }
                 }
@@ -2347,6 +2594,7 @@ private fun RenderBlockLatexNode(
                             textColor = textColor,
                             accentColor = accentColor,
                             fontSize = limitFontSize,
+                            depth = depth + 1,
                         )
                     }
                     Text(
@@ -2365,6 +2613,7 @@ private fun RenderBlockLatexNode(
                             textColor = textColor,
                             accentColor = accentColor,
                             fontSize = limitFontSize,
+                            depth = depth + 1,
                         )
                     }
                 }
@@ -2395,6 +2644,7 @@ private fun RenderBlockLatexNode(
                                     textColor = textColor,
                                     accentColor = accentColor,
                                     fontSize = limitFontSize,
+                                    depth = depth + 1,
                                 )
                             }
                             if (node.sub != null) {
@@ -2403,6 +2653,7 @@ private fun RenderBlockLatexNode(
                                     textColor = textColor,
                                     accentColor = accentColor,
                                     fontSize = limitFontSize,
+                                    depth = depth + 1,
                                 )
                             }
                         }
@@ -2418,6 +2669,7 @@ private fun RenderBlockLatexNode(
                     textColor = textColor,
                     accentColor = accentColor,
                     fontSize = fontSize,
+                    depth = depth + 1,
                 )
                 Column(
                     horizontalAlignment = Alignment.Start,
@@ -2430,6 +2682,7 @@ private fun RenderBlockLatexNode(
                                 textColor = textColor,
                                 accentColor = accentColor,
                                 fontSize = scriptFontSize,
+                                depth = depth + 1,
                             )
                         }
                     }
@@ -2440,6 +2693,7 @@ private fun RenderBlockLatexNode(
                                 textColor = textColor,
                                 accentColor = accentColor,
                                 fontSize = scriptFontSize,
+                                depth = depth + 1,
                             )
                         }
                     }
@@ -2467,6 +2721,7 @@ private fun RenderBlockLatexNode(
                         textColor = textColor,
                         accentColor = accentColor,
                         fontSize = fontSize,
+                        depth = depth + 1,
                     )
                 }
                 if (node.right.isNotEmpty()) {
@@ -2527,6 +2782,7 @@ private fun RenderBlockLatexNode(
                                             textColor = textColor,
                                             accentColor = accentColor,
                                             fontSize = fontSize,
+                                            depth = depth + 1,
                                         )
                                     }
                                 }
@@ -2616,6 +2872,7 @@ private fun RenderBlockLatexNode(
                     textColor = textColor,
                     accentColor = accentColor,
                     fontSize = fontSize,
+                    depth = depth + 1,
                 )
                 if (node.kind == LatexAccentKind.UNDERLINE) {
                     Box(

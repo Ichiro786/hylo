@@ -16,22 +16,28 @@ suspend fun HermesGatewayRestClient.searchSessions(
     query: String,
     limit: Int = 20,
     profile: String? = null,
-): SessionSearchResponse = executeAuthenticatedJson(
-    machineId = machine.machineId,
-    baseUrl = machine.baseUrl,
-    allowPrivateCleartext = machine.allowPrivateCleartext,
-    path = buildApiPath(
-        pathSegments = listOf("api", "sessions", "search"),
-        queryParams = listOf(
-            "q" to query,
-            "limit" to limit.coerceIn(1, 100).toString(),
-            "profile" to profile?.takeIf { it.isNotBlank() },
+): SessionSearchResponse {
+    if (query.isBlank()) {
+        return SessionSearchResponse()
+    }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(
+            pathSegments = listOf("api", "sessions", "search"),
+            queryParams = listOf(
+                "q" to query.trim(),
+                "limit" to limit.coerceIn(1, 100).toString(),
+                "profile" to profile?.takeIf { it.isNotBlank() },
+            ),
+            requiredQueryKeys = setOf("q"),
         ),
-    ),
-    method = "GET",
-    bodyFactory = { null },
-    serializer = SessionSearchResponse.serializer(),
-)
+        method = "GET",
+        bodyFactory = { null },
+        serializer = SessionSearchResponse.serializer(),
+    )
+}
 
 suspend fun HermesGatewayRestClient.bulkDeleteSessions(
     machine: MachineEntity,
@@ -134,6 +140,7 @@ suspend fun HermesGatewayRestClient.uploadChatFile(
             )
         },
         serializer = ChatFileUploadResponse.serializer(),
+        writeTimeoutSeconds = 120L,
     )
 }
 

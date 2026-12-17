@@ -48,8 +48,10 @@ import org.robolectric.annotation.Config
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.color.PaletteSource
 import us.snakepit.hylo.core.designsystem.theme.HyloExpressiveTheme
+import us.snakepit.hylo.core.genui.model.GenUiBlock
 import us.snakepit.hylo.core.genui.state.GenUiBoardDataSource
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
+import us.snakepit.hylo.core.genui.state.GenUiBoardStateHolder
 import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
 import us.snakepit.hylo.core.genui.state.LivingBoardOccurrence
@@ -733,5 +735,32 @@ class GenUiBoardComposeTest {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
             statePutDebounceMs = 0L,
         )
+    }
+
+    @Test
+    fun emptyStepsAndLayersBlocks_renderSafelyWithoutCoerceInCrash() {
+        val stateHolder = GenUiBoardStateHolder(blockId = "e1e2e3e4", onScheduleStatePut = {})
+        val emptySteps = GenUiBlock.Steps(
+            title = "Empty walkthrough",
+            items = emptyList(),
+            stateKey = "steps_0",
+            path = "0",
+        )
+        val emptyLayers = GenUiBlock.Layers(
+            title = "Empty layers",
+            layers = emptyList(),
+            stateKey = "layers_0",
+            path = "1",
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme(darkTheme = false) {
+                Column {
+                    GenUiStepsBlockView(steps = emptySteps, stateHolder = stateHolder)
+                    GenUiLayersBlockView(layers = emptyLayers, stateHolder = stateHolder)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
     }
 }

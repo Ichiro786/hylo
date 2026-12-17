@@ -33,16 +33,23 @@ import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.network.ConnectionStatus
+import us.snakepit.hylo.core.network.GatewayNetworkError
+import us.snakepit.hylo.core.network.GatewayNetworkException
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.addCredentialPoolEntry
+import us.snakepit.hylo.core.network.cancelGatewayOAuthSession
 import us.snakepit.hylo.core.network.cancelMcpOAuthFlow
+import us.snakepit.hylo.core.network.compileApprovalRules
+import us.snakepit.hylo.core.network.createApprovalRule
 import us.snakepit.hylo.core.network.createMcpServer
 import us.snakepit.hylo.core.network.createProfile
 import us.snakepit.hylo.core.network.createSkill
+import us.snakepit.hylo.core.network.deleteApprovalRule
 import us.snakepit.hylo.core.network.deleteCredentialPoolEntry
 import us.snakepit.hylo.core.network.deleteMcpServer
 import us.snakepit.hylo.core.network.deleteProfile
+import us.snakepit.hylo.core.network.disconnectGatewayOAuthProvider
 import us.snakepit.hylo.core.network.exportProfile
 import us.snakepit.hylo.core.network.getAuxiliaryModels
 import us.snakepit.hylo.core.network.getBackgroundActionStatus
@@ -58,9 +65,12 @@ import us.snakepit.hylo.core.network.getSkillHubOfficial
 import us.snakepit.hylo.core.network.getSkillHubUpdates
 import us.snakepit.hylo.core.network.importProfile
 import us.snakepit.hylo.core.network.installHubSkill
+import us.snakepit.hylo.core.network.listApprovalRules
+import us.snakepit.hylo.core.network.listGatewayOAuthProviders
 import us.snakepit.hylo.core.network.listInstalledSkills
 import us.snakepit.hylo.core.network.listMcpServers
 import us.snakepit.hylo.core.network.listToolsets
+import us.snakepit.hylo.core.network.pollGatewayOAuthSession
 import us.snakepit.hylo.core.network.pollMcpOAuthFlow
 import us.snakepit.hylo.core.network.renameProfile
 import us.snakepit.hylo.core.network.searchSkillHub
@@ -68,12 +78,15 @@ import us.snakepit.hylo.core.network.sendRpc
 import us.snakepit.hylo.core.network.setActiveProfileOnHost
 import us.snakepit.hylo.core.network.setAgentPluginEnabledRest
 import us.snakepit.hylo.core.network.setModelAssignment
+import us.snakepit.hylo.core.network.simulateApprovalRule
+import us.snakepit.hylo.core.network.startGatewayOAuthLogin
 import us.snakepit.hylo.core.network.startMcpOAuthFlow
 import us.snakepit.hylo.core.network.testMcpServer
 import us.snakepit.hylo.core.network.toggleMcpServer
 import us.snakepit.hylo.core.network.toggleSkill
 import us.snakepit.hylo.core.network.toggleToolset
 import us.snakepit.hylo.core.network.uninstallHubSkill
+import us.snakepit.hylo.core.network.updateApprovalRule
 import us.snakepit.hylo.core.network.updateGatewayConfig
 import us.snakepit.hylo.core.network.updateHubSkills
 import us.snakepit.hylo.core.network.updateMoaConfig
@@ -83,11 +96,15 @@ import us.snakepit.hylo.core.network.updateProfileSoul
 import us.snakepit.hylo.core.network.updateSkillContent
 import us.snakepit.hylo.core.network.lockSkill
 import us.snakepit.hylo.core.protocol.AgentPluginHubItem
+import us.snakepit.hylo.core.protocol.ApprovalRuleItem
+import us.snakepit.hylo.core.protocol.ApprovalRuleSimulateRequest
 import us.snakepit.hylo.core.protocol.AuxiliaryTaskSlot
 import us.snakepit.hylo.core.protocol.CredentialPoolAddRequest
 import us.snakepit.hylo.core.protocol.CredentialPoolProvider
+import us.snakepit.hylo.core.protocol.DEFAULT_TIER0_PROTECTED_FLOOR
 import us.snakepit.hylo.core.protocol.GatewayEvent
 import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.GatewayOAuthProvidersListResponse
 import us.snakepit.hylo.core.protocol.GroupsApproveParams
 import us.snakepit.hylo.core.protocol.GroupsApproveResult
 import us.snakepit.hylo.core.protocol.GroupsContextParams
@@ -144,10 +161,23 @@ import us.snakepit.hylo.core.protocol.SkillHubUpdateEntry
 import us.snakepit.hylo.core.protocol.ToolsetSummaryItem
 import us.snakepit.hylo.core.protocol.UsageBarsParams
 import us.snakepit.hylo.core.protocol.UsageBarsResult
+import us.snakepit.hylo.core.protocol.decodeNousJwtClaims
+import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.ui.chat.CanonicalTeammateCoordinator
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlin.math.roundToInt
+
+private suspend inline fun <T> runCatchingNonCancellation(
+    crossinline block: suspend () -> T,
+): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (err: Throwable) {
+    Result.failure(err)
+}
 
 private data class StudioWorkingState(
     val selectedTab: AgentsStudioTab = AgentsStudioTab.AGENTS,
@@ -156,6 +186,7 @@ private data class StudioWorkingState(
     val isLoadingProfiles: Boolean = false,
     val isMutatingProfile: Boolean = false,
     val soulEditor: SoulEditorState? = null,
+    val guardrailsEditor: GuardrailsEditorState? = null,
     val lastExportedArchivePath: String? = null,
 
     val rooms: List<RoomDescriptor> = emptyList(),
@@ -178,11 +209,14 @@ private data class StudioWorkingState(
     val modelInfo: ModelInfoResponse? = null,
     val auxiliaryTasks: List<AuxiliaryTaskSlot> = emptyList(),
     val moaConfig: MoaConfigResponse? = null,
+    val moaLoadFailed: Boolean = false,
     val fallbackProviders: List<FallbackProviderEntry> = emptyList(),
+    val fallbacksLoadFailed: Boolean = false,
     val credentialPool: List<CredentialPoolProvider> = emptyList(),
     val usageBars: UsageBarsResult? = null,
     val quotaRings: List<QuotaRingMetric> = emptyList(),
     val pendingModelConfirm: PendingRoutingModelConfirm? = null,
+    val nousGatewayAccount: NousGatewayAccountState = NousGatewayAccountState(),
 
     val isLoadingSkills: Boolean = false,
     val installedSkills: List<InstalledSkillItem> = emptyList(),
@@ -209,14 +243,47 @@ private data class StudioWorkingState(
     val isErrorNotice: Boolean = false,
 )
 
+private class StudioCredentialVaultHolder(val vault: CredentialVault?)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class AgentsStudioViewModel @Inject constructor(
+class AgentsStudioViewModel private constructor(
     private val machineDao: MachineDao,
     private val agentProfileDao: AgentProfileDao,
     private val restClient: HermesGatewayRestClient,
     private val gatewaySessionEngine: GatewaySessionEngine,
+    vaultHolder: StudioCredentialVaultHolder,
 ) : ViewModel() {
+
+    private val credentialVault: CredentialVault? = vaultHolder.vault
+
+    @Inject
+    constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+        credentialVault: CredentialVault,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        vaultHolder = StudioCredentialVaultHolder(credentialVault),
+    )
+
+    internal constructor(
+        machineDao: MachineDao,
+        agentProfileDao: AgentProfileDao,
+        restClient: HermesGatewayRestClient,
+        gatewaySessionEngine: GatewaySessionEngine,
+    ) : this(
+        machineDao = machineDao,
+        agentProfileDao = agentProfileDao,
+        restClient = restClient,
+        gatewaySessionEngine = gatewaySessionEngine,
+        vaultHolder = StudioCredentialVaultHolder(null),
+    )
 
     private val working = MutableStateFlow(StudioWorkingState())
     private val teammateCoordinator = CanonicalTeammateCoordinator(
@@ -224,9 +291,38 @@ class AgentsStudioViewModel @Inject constructor(
         agentProfileDao = agentProfileDao,
         gatewaySessionEngine = gatewaySessionEngine,
     )
-    private var currentMachine: MachineEntity? = null
+    private val currentPrimaryMachine = AtomicReference<MachineEntity?>(null)
     private var mcpOAuthPollJob: Job? = null
+    private var nousGatewayLoginJob: Job? = null
     private var bgActionPollJob: Job? = null
+    private var profilesRefreshJob: Job? = null
+    private var roomsRefreshJob: Job? = null
+    private var roomOpenJob: Job? = null
+    private var roomIncrementalJob: Job? = null
+    private var modelsRefreshJob: Job? = null
+    private var skillsRefreshJob: Job? = null
+    private var skillSearchJob: Job? = null
+    private var toolsetsRefreshJob: Job? = null
+    private var pluginsRefreshJob: Job? = null
+    private var mcpRefreshJob: Job? = null
+    private var guardrailsRefreshJob: Job? = null
+
+    private fun cancelMachineScopedJobs() {
+        mcpOAuthPollJob?.cancel()
+        nousGatewayLoginJob?.cancel()
+        bgActionPollJob?.cancel()
+        profilesRefreshJob?.cancel()
+        roomsRefreshJob?.cancel()
+        roomOpenJob?.cancel()
+        roomIncrementalJob?.cancel()
+        modelsRefreshJob?.cancel()
+        skillsRefreshJob?.cancel()
+        skillSearchJob?.cancel()
+        toolsetsRefreshJob?.cancel()
+        pluginsRefreshJob?.cancel()
+        mcpRefreshJob?.cancel()
+        guardrailsRefreshJob?.cancel()
+    }
 
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
 
@@ -246,7 +342,6 @@ class AgentsStudioViewModel @Inject constructor(
         profilesFlow,
         working,
     ) { machine, profiles, work ->
-        currentMachine = machine
         val activeProfileName = machine?.activeProfileName
             ?.takeIf { it.isNotBlank() }
             ?: MachineEntity.DEFAULT_PROFILE_NAME
@@ -271,6 +366,7 @@ class AgentsStudioViewModel @Inject constructor(
             isLoadingProfiles = work.isLoadingProfiles,
             isMutatingProfile = work.isMutatingProfile,
             soulEditor = work.soulEditor,
+            guardrailsEditor = work.guardrailsEditor,
             lastExportedArchivePath = work.lastExportedArchivePath,
             rooms = work.rooms,
             isLoadingRooms = work.isLoadingRooms,
@@ -296,6 +392,7 @@ class AgentsStudioViewModel @Inject constructor(
             usageBars = work.usageBars,
             quotaRings = work.quotaRings,
             pendingModelConfirm = work.pendingModelConfirm,
+            nousGatewayAccount = work.nousGatewayAccount,
             isLoadingSkills = work.isLoadingSkills,
             installedSkills = work.installedSkills,
             featuredHubSkills = work.featuredHubSkills,
@@ -324,11 +421,27 @@ class AgentsStudioViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            var previousCoords: Pair<String, String>? = null
             primaryMachineFlow
-                .map { m -> m?.let { it.machineId to it.activeProfileName } }
-                .distinctUntilChanged()
-                .collect { coords ->
-                    if (coords != null) {
+                .distinctUntilChanged { a, b ->
+                    a?.machineId == b?.machineId &&
+                        a?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME } ==
+                        b?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+                }
+                .collect { machine ->
+                    currentPrimaryMachine.set(machine)
+                    val nextCoords = machine?.let { it.machineId to activeProfileSlug(it) }
+                    if (previousCoords != null && previousCoords != nextCoords) {
+                        cancelMachineScopedJobs()
+                        working.update { prev ->
+                            StudioWorkingState(
+                                selectedTab = prev.selectedTab,
+                                selectedCapabilitiesSubTab = prev.selectedCapabilitiesSubTab,
+                            )
+                        }
+                    }
+                    previousCoords = nextCoords
+                    if (machine != null) {
                         refreshVisibleTab()
                     }
                 }
@@ -393,12 +506,14 @@ class AgentsStudioViewModel @Inject constructor(
     // ── Pillar 1: Agents / Profiles CRUD, SOUL.md, Identity, Export/Import & Bot Chat ───────────
 
     fun refreshProfiles() {
-        viewModelScope.launch {
+        profilesRefreshJob?.cancel()
+        profilesRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
+            val expectedCoords = machine.machineId to activeProfileSlug(machine)
             working.update { it.copy(isLoadingProfiles = true) }
             try {
                 val listed = if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         gatewaySessionEngine.sendRpc<ProfilesListParams, ProfilesListResult>(
                             machineId = machine.machineId,
                             method = GatewayMethods.PROFILES_LIST,
@@ -418,6 +533,7 @@ class AgentsStudioViewModel @Inject constructor(
                         allowPrivateCleartext = machine.allowPrivateCleartext,
                     )
                 }
+                if (!matchesActiveMachine(expectedCoords.first)) return@launch
                 if (listed.profiles.isNotEmpty()) {
                     agentProfileDao.syncDescriptorsForMachine(
                         machineId = machine.machineId,
@@ -428,6 +544,7 @@ class AgentsStudioViewModel @Inject constructor(
                     .mapNotNull { desc -> desc.canonicalSession?.let { desc.name to it } }
                     .toMap()
                 working.update {
+                    if (!matchesActiveMachine(expectedCoords.first)) return@update it
                     it.copy(
                         isLoadingProfiles = false,
                         canonicalSessionsByProfile = canonicalByProfile,
@@ -437,6 +554,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveMachine(expectedCoords.first)) return@update it
                     it.copy(
                         isLoadingProfiles = false,
                         statusNotice = err.message ?: "Unable to refresh agents",
@@ -679,13 +797,18 @@ class AgentsStudioViewModel @Inject constructor(
                         profileName = profile.profileName,
                         displayName = profile.displayName,
                         isLoading = true,
+                        machineId = machine.machineId,
                     ),
                 )
             }
             try {
                 val res = restClient.getProfileSoul(machine, profile.profileName)
                 working.update { state ->
-                    if (state.soulEditor?.profileName != profile.profileName) return@update state
+                    if (state.soulEditor?.profileName != profile.profileName ||
+                        (state.soulEditor.machineId.isNotBlank() && state.soulEditor.machineId != machine.machineId)
+                    ) {
+                        return@update state
+                    }
                     state.copy(
                         soulEditor = state.soulEditor.copy(
                             content = res.content,
@@ -719,6 +842,15 @@ class AgentsStudioViewModel @Inject constructor(
         val editor = working.value.soulEditor ?: return
         viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
+            if (editor.machineId.isNotBlank() && machine.machineId != editor.machineId) {
+                working.update {
+                    it.copy(
+                        statusNotice = "Switched host since opening SOUL.md; aborting save",
+                        isErrorNotice = true,
+                    )
+                }
+                return@launch
+            }
             working.update { it.copy(soulEditor = editor.copy(isSaving = true)) }
             try {
                 restClient.updateProfileSoul(machine, editor.profileName, editor.content)
@@ -745,6 +877,485 @@ class AgentsStudioViewModel @Inject constructor(
 
     fun dismissSoulEditor() {
         working.update { it.copy(soulEditor = null) }
+    }
+
+    // ── Phase 4: Deterministic Standing Approval Rules (approval_rules_v1) ──────────────────────
+
+    fun openGuardrails(profile: AgentProfileEntity) {
+        guardrailsRefreshJob?.cancel()
+        guardrailsRefreshJob = viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            working.update {
+                it.copy(
+                    guardrailsEditor = GuardrailsEditorState(
+                        profileName = profile.profileName,
+                        displayName = profile.displayLabel(),
+                        machineId = machine.machineId,
+                        isLoading = true,
+                    ),
+                )
+            }
+            loadGuardrailsForProfile(machine = machine, profileName = profile.profileName)
+        }
+    }
+
+    fun refreshGuardrails() {
+        val editor = working.value.guardrailsEditor ?: return
+        guardrailsRefreshJob?.cancel()
+        guardrailsRefreshJob = viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                if (current.profileName != editor.profileName) return@update state
+                state.copy(
+                    guardrailsEditor = current.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            loadGuardrailsForProfile(machine = machine, profileName = editor.profileName)
+        }
+    }
+
+    fun dismissGuardrails() {
+        guardrailsRefreshJob?.cancel()
+        working.update { it.copy(guardrailsEditor = null) }
+    }
+
+    fun toggleApprovalRule(rule: ApprovalRuleItem) {
+        val editor = working.value.guardrailsEditor ?: return
+        if (rule.id.isBlank()) return
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            if (editor.machineId.isNotBlank() && machine.machineId != editor.machineId) {
+                working.update {
+                    it.copy(
+                        statusNotice = "Switched host since opening Guardrails; aborting rule update",
+                        isErrorNotice = true,
+                    )
+                }
+                return@launch
+            }
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                state.copy(guardrailsEditor = current.copy(isMutating = true, errorMessage = null))
+            }
+            try {
+                val nextEnabled = !rule.enabled
+                val res = restClient.updateApprovalRule(
+                    machine = machine,
+                    profileName = editor.profileName,
+                    ruleId = rule.id,
+                    request = rule.toUpsertRequest(enabledOverride = nextEnabled),
+                )
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    val updatedRule = res.rule ?: rule.copy(enabled = nextEnabled)
+                    val nextRules = res.rules ?: current.rules.map { item ->
+                        if (item.id == rule.id) updatedRule else item
+                    }
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isMutating = false,
+                            rules = nextRules,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                handleGuardrailsMutationError(
+                    profileName = editor.profileName,
+                    fallbackMessage = "Failed to update approval rule",
+                    err = err,
+                )
+            }
+        }
+    }
+
+    fun deleteApprovalRule(rule: ApprovalRuleItem) {
+        val editor = working.value.guardrailsEditor ?: return
+        if (rule.id.isBlank()) return
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            if (editor.machineId.isNotBlank() && machine.machineId != editor.machineId) {
+                working.update {
+                    it.copy(
+                        statusNotice = "Switched host since opening Guardrails; aborting rule deletion",
+                        isErrorNotice = true,
+                    )
+                }
+                return@launch
+            }
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                state.copy(guardrailsEditor = current.copy(isMutating = true, errorMessage = null))
+            }
+            try {
+                val res = restClient.deleteApprovalRule(
+                    machine = machine,
+                    profileName = editor.profileName,
+                    ruleId = rule.id,
+                )
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    val nextRules = res.rules ?: current.rules.filterNot { it.id == rule.id }
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isMutating = false,
+                            rules = nextRules,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                handleGuardrailsMutationError(
+                    profileName = editor.profileName,
+                    fallbackMessage = "Failed to delete approval rule",
+                    err = err,
+                )
+            }
+        }
+    }
+
+    fun onGuardrailsCompileInputChanged(nextInput: String) {
+        working.update { state ->
+            val current = state.guardrailsEditor ?: return@update state
+            state.copy(
+                guardrailsEditor = current.copy(
+                    compileInput = nextInput,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun compilePlainEnglishRules() {
+        val editor = working.value.guardrailsEditor ?: return
+        val trimmed = editor.compileInput.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                state.copy(
+                    guardrailsEditor = current.copy(
+                        isCompiling = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                val res = restClient.compileApprovalRules(
+                    machine = machine,
+                    profileName = editor.profileName,
+                    plainEnglish = trimmed,
+                )
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isCompiling = false,
+                            compiledProposals = res.proposedRules,
+                            compileWarnings = res.warnings,
+                            compileRejectedTier0 = res.resolvedRejectedTier0(),
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isCompiling = false,
+                            unavailableReason = if (err.isApprovalRulesUnsupported()) {
+                                APPROVAL_RULES_UNAVAILABLE_COPY
+                            } else {
+                                current.unavailableReason
+                            },
+                            errorMessage = if (err.isApprovalRulesUnsupported()) {
+                                null
+                            } else {
+                                err.message ?: "Failed to compile rule preview"
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveCompiledRule(proposalIndex: Int) {
+        val editor = working.value.guardrailsEditor ?: return
+        val proposal = editor.compiledProposals.getOrNull(proposalIndex) ?: return
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            if (editor.machineId.isNotBlank() && machine.machineId != editor.machineId) {
+                working.update {
+                    it.copy(
+                        statusNotice = "Switched host since opening Guardrails; aborting save",
+                        isErrorNotice = true,
+                    )
+                }
+                return@launch
+            }
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                state.copy(guardrailsEditor = current.copy(isMutating = true, errorMessage = null))
+            }
+            try {
+                val res = restClient.createApprovalRule(
+                    machine = machine,
+                    profileName = editor.profileName,
+                    request = proposal.toUpsertRequest(),
+                )
+                var needsReload = false
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    val remainingProposals = current.compiledProposals.filterIndexed { idx, _ ->
+                        idx != proposalIndex
+                    }
+                    val returnedRules = res.rules
+                    val savedRule = res.rule
+                    val nextRules = when {
+                        returnedRules != null -> returnedRules
+                        savedRule != null -> {
+                            if (savedRule.id.isNotBlank() && current.rules.any { it.id == savedRule.id }) {
+                                current.rules.map { if (it.id == savedRule.id) savedRule else it }
+                            } else {
+                                current.rules + savedRule
+                            }
+                        }
+                        else -> {
+                            needsReload = true
+                            current.rules
+                        }
+                    }
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isMutating = false,
+                            rules = nextRules,
+                            compiledProposals = remainingProposals,
+                            compileWarnings = if (remainingProposals.isEmpty()) emptyList() else current.compileWarnings,
+                            compileRejectedTier0 = if (remainingProposals.isEmpty()) emptyList() else current.compileRejectedTier0,
+                            compileInput = if (remainingProposals.isEmpty()) "" else current.compileInput,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                if (needsReload) {
+                    loadGuardrailsForProfile(machine = machine, profileName = editor.profileName)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                handleGuardrailsMutationError(
+                    profileName = editor.profileName,
+                    fallbackMessage = "Failed to save standing rule",
+                    err = err,
+                )
+            }
+        }
+    }
+
+    fun dismissCompiledRule(proposalIndex: Int) {
+        working.update { state ->
+            val current = state.guardrailsEditor ?: return@update state
+            val remaining = current.compiledProposals.filterIndexed { idx, _ -> idx != proposalIndex }
+            state.copy(
+                guardrailsEditor = current.copy(
+                    compiledProposals = remaining,
+                    compileWarnings = if (remaining.isEmpty()) emptyList() else current.compileWarnings,
+                    compileRejectedTier0 = if (remaining.isEmpty()) emptyList() else current.compileRejectedTier0,
+                ),
+            )
+        }
+    }
+
+    fun simulateApprovalRule(
+        kind: String,
+        target: String,
+        access: String? = null,
+        context: String = ApprovalRuleItem.CONTEXT_INTERACTIVE,
+    ) {
+        val editor = working.value.guardrailsEditor ?: return
+        val cleanTarget = target.trim()
+        if (cleanTarget.isEmpty()) return
+        val normalizedKind = kind.trim().lowercase()
+        val request = when (normalizedKind) {
+            ApprovalRuleItem.KIND_ACCESS -> ApprovalRuleSimulateRequest(
+                kind = ApprovalRuleItem.KIND_ACCESS,
+                path = cleanTarget,
+                access = access?.takeIf { it.isNotBlank() } ?: "read",
+                context = context,
+            )
+            ApprovalRuleItem.KIND_NETWORK -> ApprovalRuleSimulateRequest(
+                kind = ApprovalRuleItem.KIND_NETWORK,
+                host = cleanTarget,
+                context = context,
+            )
+            ApprovalRuleItem.KIND_TOOL -> ApprovalRuleSimulateRequest(
+                kind = ApprovalRuleItem.KIND_TOOL,
+                toolName = cleanTarget,
+                context = context,
+            )
+            else -> ApprovalRuleSimulateRequest(
+                kind = ApprovalRuleItem.KIND_COMMAND,
+                command = cleanTarget,
+                context = context,
+            )
+        }
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                state.copy(
+                    guardrailsEditor = current.copy(
+                        isSimulating = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                val res = restClient.simulateApprovalRule(
+                    machine = machine,
+                    profileName = editor.profileName,
+                    request = request,
+                )
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isSimulating = false,
+                            simulationResult = res,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                working.update { state ->
+                    val current = state.guardrailsEditor ?: return@update state
+                    if (current.profileName != editor.profileName) return@update state
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isSimulating = false,
+                            unavailableReason = if (err.isApprovalRulesUnsupported()) {
+                                APPROVAL_RULES_UNAVAILABLE_COPY
+                            } else {
+                                current.unavailableReason
+                            },
+                            errorMessage = if (err.isApprovalRulesUnsupported()) {
+                                null
+                            } else {
+                                err.message ?: "Failed to simulate rule evaluation"
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun loadGuardrailsForProfile(
+        machine: MachineEntity,
+        profileName: String,
+    ) {
+        try {
+            val res = restClient.listApprovalRules(machine = machine, profileName = profileName)
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                if (current.profileName != profileName ||
+                    (current.machineId.isNotBlank() && current.machineId != machine.machineId)
+                ) {
+                    return@update state
+                }
+                state.copy(
+                    guardrailsEditor = current.copy(
+                        isLoading = false,
+                        unavailableReason = null,
+                        errorMessage = null,
+                        tier0Summary = res.resolvedTier0Summary(),
+                        rules = res.rules,
+                    ),
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            working.update { state ->
+                val current = state.guardrailsEditor ?: return@update state
+                if (current.profileName != profileName ||
+                    (current.machineId.isNotBlank() && current.machineId != machine.machineId)
+                ) {
+                    return@update state
+                }
+                if (err.isApprovalRulesUnsupported()) {
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isLoading = false,
+                            unavailableReason = APPROVAL_RULES_UNAVAILABLE_COPY,
+                            errorMessage = null,
+                            tier0Summary = DEFAULT_TIER0_PROTECTED_FLOOR,
+                            rules = emptyList(),
+                        ),
+                    )
+                } else {
+                    state.copy(
+                        guardrailsEditor = current.copy(
+                            isLoading = false,
+                            errorMessage = err.message ?: "Could not load standing approval rules.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleGuardrailsMutationError(
+        profileName: String,
+        fallbackMessage: String,
+        err: Throwable,
+    ) {
+        working.update { state ->
+            val current = state.guardrailsEditor ?: return@update state
+            if (current.profileName != profileName) return@update state
+            state.copy(
+                guardrailsEditor = current.copy(
+                    isMutating = false,
+                    unavailableReason = if (err.isApprovalRulesUnsupported()) {
+                        APPROVAL_RULES_UNAVAILABLE_COPY
+                    } else {
+                        current.unavailableReason
+                    },
+                    errorMessage = if (err.isApprovalRulesUnsupported()) {
+                        null
+                    } else {
+                        err.message ?: fallbackMessage
+                    },
+                ),
+            )
+        }
+    }
+
+    private fun Throwable.isApprovalRulesUnsupported(): Boolean {
+        val httpErr = (this as? GatewayNetworkException)?.error as? GatewayNetworkError.HttpStatus
+            ?: return false
+        return httpErr.statusCode in setOf(404, 501, 503)
     }
 
     fun exportAgent(profileName: String) {
@@ -856,20 +1467,23 @@ class AgentsStudioViewModel @Inject constructor(
     // ── Pillar 2: Multi-Bot Group Rooms (`groups.*` JSON-RPC) ────────────────────────────────────
 
     fun refreshRooms() {
-        viewModelScope.launch {
+        roomsRefreshJob?.cancel()
+        roomsRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
+            val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingRooms = true) }
             try {
                 val res = gatewaySessionEngine.sendRpc<GroupsListParams, GroupsListResult>(
                     machineId = machine.machineId,
                     method = GatewayMethods.GROUPS_LIST,
                     params = GroupsListParams(
-                        profile = activeProfileSlug(machine),
+                        profile = profile,
                         includeDisbanded = false,
                         limit = 100,
                     ),
                 )
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         rooms = res.rooms,
                         isLoadingRooms = false,
@@ -879,6 +1493,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingRooms = false,
                         statusNotice = err.message ?: "Unable to load group rooms",
@@ -944,7 +1559,8 @@ class AgentsStudioViewModel @Inject constructor(
 
     fun openRoom(roomId: String) {
         if (roomId.isBlank()) return
-        viewModelScope.launch {
+        roomOpenJob?.cancel()
+        roomOpenJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update {
@@ -963,26 +1579,42 @@ class AgentsStudioViewModel @Inject constructor(
                     method = GatewayMethods.GROUPS_STATE,
                     params = GroupsStateParams(roomId = roomId, profile = profile),
                 )
-                val logRes = gatewaySessionEngine.sendRpc<GroupsLogParams, GroupsLogResult>(
-                    machineId = machine.machineId,
-                    method = GatewayMethods.GROUPS_LOG,
-                    params = GroupsLogParams(roomId = roomId, sinceSeq = 0L, limit = 200, profile = profile),
-                )
+                var nextSince = 0L
+                val collectedEvents = mutableListOf<RoomEvent>()
+                var pages = 0
+                do {
+                    val logRes = gatewaySessionEngine.sendRpc<GroupsLogParams, GroupsLogResult>(
+                        machineId = machine.machineId,
+                        method = GatewayMethods.GROUPS_LOG,
+                        params = GroupsLogParams(roomId = roomId, sinceSeq = nextSince, limit = 200, profile = profile),
+                    )
+                    collectedEvents += logRes.events
+                    val candidateCursor = logRes.cursor.takeIf { it > 0L }
+                        ?: logRes.events.maxOfOrNull { it.seq }
+                        ?: nextSince
+                    val progressed = candidateCursor > nextSince
+                    nextSince = candidateCursor
+                    pages++
+                } while (logRes.hasMore && progressed && pages < 5)
+
                 working.update { state ->
-                    if (state.activeRoom?.roomId != roomId) return@update state
+                    if (state.activeRoom?.roomId != roomId || !matchesActiveCoordinates(machine.machineId, profile)) {
+                        return@update state
+                    }
                     state.copy(
                         isLoadingRooms = false,
                         activeRoom = stateRes.room,
                         activeRoomDriverStatus = stateRes.driverStatus,
                         activeRoomContext = stateRes.context,
-                        activeRoomEvents = logRes.events,
-                        activeRoomCursor = maxOf(logRes.cursor, logRes.latestSeq),
+                        activeRoomEvents = mergeRoomEvents(emptyList(), collectedEvents),
+                        activeRoomCursor = nextSince,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingRooms = false,
                         statusNotice = err.message ?: "Unable to open room",
@@ -1012,30 +1644,46 @@ class AgentsStudioViewModel @Inject constructor(
 
     fun refreshActiveRoomIncremental() {
         val roomId = working.value.activeRoom?.roomId?.takeIf { it.isNotBlank() } ?: return
-        val cursor = working.value.activeRoomCursor
-        viewModelScope.launch {
+        val startCursor = working.value.activeRoomCursor
+        roomIncrementalJob?.cancel()
+        roomIncrementalJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
-            runCatching {
+            runCatchingNonCancellation {
                 val stateRes = gatewaySessionEngine.sendRpc<GroupsStateParams, GroupsStateResult>(
                     machineId = machine.machineId,
                     method = GatewayMethods.GROUPS_STATE,
                     params = GroupsStateParams(roomId = roomId, profile = profile),
                 )
-                val logRes = gatewaySessionEngine.sendRpc<GroupsLogParams, GroupsLogResult>(
-                    machineId = machine.machineId,
-                    method = GatewayMethods.GROUPS_LOG,
-                    params = GroupsLogParams(roomId = roomId, sinceSeq = cursor, limit = 200, profile = profile),
-                )
+                var nextSince = startCursor
+                val deltaEvents = mutableListOf<RoomEvent>()
+                var pages = 0
+                do {
+                    val logRes = gatewaySessionEngine.sendRpc<GroupsLogParams, GroupsLogResult>(
+                        machineId = machine.machineId,
+                        method = GatewayMethods.GROUPS_LOG,
+                        params = GroupsLogParams(roomId = roomId, sinceSeq = nextSince, limit = 200, profile = profile),
+                    )
+                    deltaEvents += logRes.events
+                    val candidateCursor = logRes.cursor.takeIf { it > 0L }
+                        ?: logRes.events.maxOfOrNull { it.seq }
+                        ?: nextSince
+                    val progressed = candidateCursor > nextSince
+                    nextSince = candidateCursor
+                    pages++
+                } while (logRes.hasMore && progressed && pages < 5)
+
                 working.update { state ->
-                    if (state.activeRoom?.roomId != roomId) return@update state
-                    val merged = mergeRoomEvents(state.activeRoomEvents, logRes.events)
+                    if (state.activeRoom?.roomId != roomId || !matchesActiveCoordinates(machine.machineId, profile)) {
+                        return@update state
+                    }
+                    val merged = mergeRoomEvents(state.activeRoomEvents, deltaEvents)
                     state.copy(
                         activeRoom = stateRes.room,
                         activeRoomDriverStatus = stateRes.driverStatus,
                         activeRoomContext = stateRes.context,
                         activeRoomEvents = merged,
-                        activeRoomCursor = maxOf(state.activeRoomCursor, logRes.cursor, logRes.latestSeq),
+                        activeRoomCursor = maxOf(state.activeRoomCursor, nextSince),
                     )
                 }
             }
@@ -1365,15 +2013,16 @@ class AgentsStudioViewModel @Inject constructor(
     // ── Pillar 3: Model & Routing Studio + Live Quota Rings ──────────────────────────────────────
 
     fun refreshModelRouting(forceModelRefresh: Boolean = false) {
-        viewModelScope.launch {
+        modelsRefreshJob?.cancel()
+        modelsRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingModels = true) }
             try {
                 coroutineScope {
                     val optionsDeferred = async {
-                        runCatching {
-                            if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                        val rpcAttempt = if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                            runCatchingNonCancellation {
                                 gatewaySessionEngine.sendRpc<ModelOptionsParams, ModelOptionsResult>(
                                     machineId = machine.machineId,
                                     method = GatewayMethods.MODEL_OPTIONS,
@@ -1382,72 +2031,118 @@ class AgentsStudioViewModel @Inject constructor(
                                         refresh = if (forceModelRefresh) true else null,
                                     ),
                                 )
-                            } else {
-                                restClient.getModelOptions(machine, profile, refresh = forceModelRefresh)
                             }
-                        }.getOrElse {
-                            runCatching { restClient.getModelOptions(machine, profile, refresh = forceModelRefresh) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (rpcAttempt != null && rpcAttempt.isSuccess) {
+                            rpcAttempt
+                        } else {
+                            runCatchingNonCancellation { restClient.getModelOptions(machine, profile, refresh = forceModelRefresh) }
                         }
                     }
                     val infoDeferred = async {
-                        runCatching { restClient.getModelInfo(machine, profile) }.getOrNull()
+                        runCatchingNonCancellation { restClient.getModelInfo(machine, profile) }
                     }
                     val auxDeferred = async {
-                        runCatching { restClient.getAuxiliaryModels(machine, profile) }.getOrNull()
+                        runCatchingNonCancellation { restClient.getAuxiliaryModels(machine, profile) }
                     }
                     val moaDeferred = async {
-                        runCatching { restClient.getMoaConfig(machine, profile) }.getOrNull()
+                        runCatchingNonCancellation { restClient.getMoaConfig(machine, profile) }
                     }
                     val poolDeferred = async {
-                        runCatching { restClient.getCredentialPool(machine, profile) }.getOrNull()
+                        runCatchingNonCancellation { restClient.getCredentialPool(machine, profile) }
                     }
                     val configDeferred = async {
-                        runCatching { restClient.getGatewayConfig(machine, profile) }.getOrNull()
+                        runCatchingNonCancellation { restClient.getGatewayConfig(machine, profile) }
                     }
                     val usageBarsDeferred = async {
-                        runCatching {
+                        runCatchingNonCancellation {
                             gatewaySessionEngine.sendRpc<UsageBarsParams, UsageBarsResult>(
                                 machineId = machine.machineId,
                                 method = GatewayMethods.USAGE_BARS,
                                 params = UsageBarsParams(profile = profile),
                             )
-                        }.getOrNull()
+                        }
+                    }
+                    val oauthProvidersDeferred = async {
+                        runCatchingNonCancellation { restClient.listGatewayOAuthProviders(machine, profile) }
+                    }
+                    val phoneNousLabelDeferred = async {
+                        resolvePhoneNousAccountLabel()
                     }
 
-                    val options = optionsDeferred.await()
-                    val info = infoDeferred.await()
-                    val aux = auxDeferred.await()
-                    val moa = moaDeferred.await()
-                    val pool = poolDeferred.await()
-                    val config = configDeferred.await()
-                    val usageBars = usageBarsDeferred.await()
+                    val optionsRes = optionsDeferred.await()
+                    val infoRes = infoDeferred.await()
+                    val auxRes = auxDeferred.await()
+                    val moaRes = moaDeferred.await()
+                    val poolRes = poolDeferred.await()
+                    val configRes = configDeferred.await()
+                    val usageBarsRes = usageBarsDeferred.await()
+                    val oauthProviders = oauthProvidersDeferred.await().getOrNull()
+                    val phoneAccountLabel = phoneNousLabelDeferred.await()
 
-                    val sortedProviders = options?.providers.orEmpty()
-                        .sortedWith(
-                            compareByDescending<ModelOptionProvider> { it.isCurrent == true }
-                                .thenByDescending { it.authenticated == true }
-                                .thenBy { it.name.lowercase() },
-                        )
-                    val fallbacks = parseFallbackProviders(config)
-                    val rings = buildQuotaRings(usageBars, sortedProviders)
+                    val options = optionsRes.getOrNull()
+                    val info = infoRes.getOrNull()
+                    val aux = auxRes.getOrNull()
+                    val moa = moaRes.getOrNull()
+                    val pool = poolRes.getOrNull()
+                    val config = configRes.getOrNull()
+                    val usageBars = usageBarsRes.getOrNull()
+
+                    val sortedProviders = options?.providers?.sortedWith(
+                        compareByDescending<ModelOptionProvider> { it.isCurrent == true }
+                            .thenByDescending { it.authenticated == true }
+                            .thenBy { it.name.lowercase() },
+                    )
+                    val fallbacks = config?.let(::parseFallbackProviders)
+                    val firstError = listOfNotNull(
+                        optionsRes.exceptionOrNull(),
+                        infoRes.exceptionOrNull(),
+                        moaRes.exceptionOrNull(),
+                        configRes.exceptionOrNull(),
+                    ).firstOrNull()
 
                     working.update { state ->
+                        if (!matchesActiveCoordinates(machine.machineId, profile)) return@update state
+                        val nextProviders = sortedProviders ?: state.modelProviders
+                        val nextUsageBars = usageBars ?: state.usageBars
+                        val nextRings = if (usageBars != null || sortedProviders != null) {
+                            buildQuotaRings(nextUsageBars, nextProviders)
+                        } else {
+                            state.quotaRings
+                        }
+                        val nextNousAccount = mergeGatewayOAuthProviders(
+                            response = oauthProviders,
+                            previous = state.nousGatewayAccount,
+                            phoneAccountLabel = phoneAccountLabel,
+                            usageBarsPlanName = nextUsageBars?.planName,
+                        )
                         state.copy(
                             isLoadingModels = false,
-                            modelProviders = sortedProviders,
+                            modelProviders = nextProviders,
                             activeModelId = options?.model?.takeIf { it.isNotBlank() }
                                 ?: info?.model?.takeIf { it.isNotBlank() }
                                 ?: state.activeModelId,
                             activeProviderSlug = options?.provider?.takeIf { it.isNotBlank() }
                                 ?: info?.provider?.takeIf { it.isNotBlank() }
                                 ?: state.activeProviderSlug,
-                            modelInfo = info,
-                            auxiliaryTasks = aux?.tasks.orEmpty(),
-                            moaConfig = moa,
-                            fallbackProviders = fallbacks,
-                            credentialPool = pool?.providers.orEmpty(),
-                            usageBars = usageBars,
-                            quotaRings = rings,
+                            modelInfo = info ?: state.modelInfo,
+                            auxiliaryTasks = aux?.tasks ?: state.auxiliaryTasks,
+                            moaConfig = moa ?: state.moaConfig,
+                            moaLoadFailed = moaRes.isFailure,
+                            fallbackProviders = fallbacks ?: state.fallbackProviders,
+                            fallbacksLoadFailed = configRes.isFailure,
+                            credentialPool = pool?.providers ?: state.credentialPool,
+                            usageBars = nextUsageBars,
+                            quotaRings = nextRings,
+                            nousGatewayAccount = nextNousAccount,
+                            statusNotice = if (optionsRes.isFailure && infoRes.isFailure) {
+                                firstError?.message ?: "Unable to load model routing studio"
+                            } else {
+                                state.statusNotice
+                            },
+                            isErrorNotice = if (optionsRes.isFailure && infoRes.isFailure) true else state.isErrorNotice,
                         )
                     }
                 }
@@ -1455,10 +2150,261 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingModels = false,
                         statusNotice = err.message ?: "Unable to load model routing studio",
                         isErrorNotice = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun startGatewayNousLogin(onLaunchAuthUrl: (String) -> Unit) {
+        if (working.value.nousGatewayAccount.isStartingLogin) return
+        nousGatewayLoginJob?.cancel()
+        nousGatewayLoginJob = viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            val profile = activeProfileSlug(machine)
+            working.update { work ->
+                work.copy(
+                    nousGatewayAccount = work.nousGatewayAccount.copy(
+                        isStartingLogin = true,
+                        activeSessionId = null,
+                        userCode = null,
+                        launchUrl = null,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                val start = restClient.startGatewayOAuthLogin(
+                    machine = machine,
+                    providerId = "nous",
+                    profile = profile,
+                )
+                val safeLaunchUrl = start.launchUrl?.takeIf {
+                    it.startsWith("https://", ignoreCase = true) ||
+                        it.startsWith("http://", ignoreCase = true)
+                }
+                working.update { work ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                    work.copy(
+                        nousGatewayAccount = work.nousGatewayAccount.copy(
+                            supported = true,
+                            isStartingLogin = true,
+                            activeSessionId = start.sessionId,
+                            userCode = start.userCode?.trim()?.takeIf { it.isNotEmpty() },
+                            launchUrl = safeLaunchUrl,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                if (safeLaunchUrl != null) {
+                    onLaunchAuthUrl(safeLaunchUrl)
+                }
+                if (start.sessionId.isBlank()) {
+                    working.update { work ->
+                        work.copy(
+                            nousGatewayAccount = work.nousGatewayAccount.copy(
+                                isStartingLogin = false,
+                                errorMessage = "Gateway did not return an OAuth session id.",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                var consecutiveErrors = 0
+                repeat(180) {
+                    val pollResult = runCatchingNonCancellation {
+                        restClient.pollGatewayOAuthSession(
+                            machine = machine,
+                            providerId = "nous",
+                            sessionId = start.sessionId,
+                            profile = profile,
+                            waitSeconds = 5,
+                        )
+                    }
+                    val poll = pollResult.getOrNull()
+                    if (poll == null) {
+                        val err = pollResult.exceptionOrNull()
+                        val httpStatus = (err as? GatewayNetworkException)?.error as? GatewayNetworkError.HttpStatus
+                        val isTerminalHttp = httpStatus != null && httpStatus.statusCode in setOf(400, 404, 410)
+                        if (isTerminalHttp || ++consecutiveErrors >= 5) {
+                            working.update { work ->
+                                if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                                work.copy(
+                                    nousGatewayAccount = work.nousGatewayAccount.copy(
+                                        isStartingLogin = false,
+                                        activeSessionId = null,
+                                        userCode = null,
+                                        launchUrl = null,
+                                        errorMessage = err?.message ?: "Nous Portal sign-in failed.",
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        delay(maxOf(1_000L, start.pollInterval.coerceAtLeast(1) * 1_000L))
+                        return@repeat
+                    }
+                    consecutiveErrors = 0
+                    val normalizedStatus = poll.status.trim().lowercase()
+                    when {
+                        normalizedStatus in setOf("completed", "complete", "approved", "authorized", "success") -> {
+                            working.update { work ->
+                                if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                                work.copy(
+                                    nousGatewayAccount = work.nousGatewayAccount.copy(
+                                        supported = true,
+                                        loggedIn = true,
+                                        accountEmail = poll.accountEmail?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: work.nousGatewayAccount.accountEmail,
+                                        grantExpiring = false,
+                                        isStartingLogin = false,
+                                        activeSessionId = null,
+                                        userCode = null,
+                                        launchUrl = null,
+                                        errorMessage = null,
+                                    ),
+                                    statusNotice = "Connected Nous Portal subscription",
+                                    isErrorNotice = false,
+                                )
+                            }
+                            refreshModelRouting(forceModelRefresh = true)
+                            return@launch
+                        }
+
+                        normalizedStatus in setOf("failed", "error", "expired", "cancelled", "denied") -> {
+                            working.update { work ->
+                                if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                                work.copy(
+                                    nousGatewayAccount = work.nousGatewayAccount.copy(
+                                        isStartingLogin = false,
+                                        activeSessionId = null,
+                                        userCode = null,
+                                        launchUrl = null,
+                                        errorMessage = poll.errorMessage ?: "Nous Portal sign-in ${poll.status}",
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+
+                        else -> {
+                            val delayMs = when {
+                                poll.retryAfter != null -> poll.retryAfter!!.coerceAtLeast(1) * 1_000L
+                                normalizedStatus == "slow_down" -> maxOf(start.pollInterval + 2, 5) * 1_000L
+                                else -> 250L
+                            }
+                            delay(delayMs)
+                        }
+                    }
+                }
+
+                working.update { work ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                    work.copy(
+                        nousGatewayAccount = work.nousGatewayAccount.copy(
+                            isStartingLogin = false,
+                            activeSessionId = null,
+                            userCode = null,
+                            launchUrl = null,
+                            errorMessage = "Timed out waiting for Nous Portal approval.",
+                        ),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                working.update { work ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                    work.copy(
+                        nousGatewayAccount = work.nousGatewayAccount.copy(
+                            isStartingLogin = false,
+                            activeSessionId = null,
+                            userCode = null,
+                            launchUrl = null,
+                            errorMessage = err.message ?: "Unable to start Nous Portal sign-in.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelGatewayNousLogin() {
+        val sessionId = working.value.nousGatewayAccount.activeSessionId
+        nousGatewayLoginJob?.cancel()
+        nousGatewayLoginJob = null
+        working.update { work ->
+            work.copy(
+                nousGatewayAccount = work.nousGatewayAccount.copy(
+                    isStartingLogin = false,
+                    activeSessionId = null,
+                    userCode = null,
+                    launchUrl = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        if (!sessionId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val machine = resolveMachine() ?: return@launch
+                runCatching {
+                    restClient.cancelGatewayOAuthSession(machine, sessionId, activeProfileSlug(machine))
+                }
+            }
+        }
+    }
+
+    fun disconnectGatewayNousAccount() {
+        viewModelScope.launch {
+            val machine = resolveMachine() ?: return@launch
+            val profile = activeProfileSlug(machine)
+            working.update { work ->
+                work.copy(
+                    nousGatewayAccount = work.nousGatewayAccount.copy(
+                        isDisconnecting = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                restClient.disconnectGatewayOAuthProvider(
+                    machine = machine,
+                    providerId = "nous",
+                    profile = profile,
+                )
+                working.update { work ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                    work.copy(
+                        nousGatewayAccount = work.nousGatewayAccount.copy(
+                            loggedIn = false,
+                            accountEmail = null,
+                            planName = null,
+                            grantExpiresAt = null,
+                            grantExpiring = false,
+                            isDisconnecting = false,
+                            errorMessage = null,
+                        ),
+                        statusNotice = "Disconnected Nous Portal subscription",
+                        isErrorNotice = false,
+                    )
+                }
+                refreshModelRouting(forceModelRefresh = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                working.update { work ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update work
+                    work.copy(
+                        nousGatewayAccount = work.nousGatewayAccount.copy(
+                            isDisconnecting = false,
+                            errorMessage = err.message ?: "Unable to disconnect Nous Portal account.",
+                        ),
                     )
                 }
             }
@@ -1502,6 +2448,8 @@ class AgentsStudioViewModel @Inject constructor(
                                 model = cleanModel,
                                 task = task,
                                 message = res.confirmMessage ?: "Confirm switching to $cleanModel?",
+                                machineId = machine.machineId,
+                                profileName = profile,
                             ),
                         )
                     }
@@ -1538,6 +2486,20 @@ class AgentsStudioViewModel @Inject constructor(
 
     fun confirmPendingModelAssignment() {
         val pending = working.value.pendingModelConfirm ?: return
+        val activeMachine = currentPrimaryMachine.get()
+        if (activeMachine != null &&
+            ((pending.machineId.isNotBlank() && activeMachine.machineId != pending.machineId) ||
+                (pending.profileName.isNotBlank() && activeProfileSlug(activeMachine) != pending.profileName))
+        ) {
+            working.update {
+                it.copy(
+                    pendingModelConfirm = null,
+                    statusNotice = "Switched host or profile before confirming model change",
+                    isErrorNotice = true,
+                )
+            }
+            return
+        }
         assignModel(
             scope = pending.scope,
             provider = pending.provider,
@@ -1557,6 +2519,15 @@ class AgentsStudioViewModel @Inject constructor(
         aggregator: MoaModelSlot,
         degradedPolicy: String = "loud",
     ) {
+        if (working.value.moaLoadFailed) {
+            working.update {
+                it.copy(
+                    statusNotice = "Reload model routing before saving MoA configuration",
+                    isErrorNotice = true,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
@@ -1599,6 +2570,15 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun saveFallbackProviders(entries: List<FallbackProviderEntry>) {
+        if (working.value.fallbacksLoadFailed) {
+            working.update {
+                it.copy(
+                    statusNotice = "Reload model routing before updating fallback providers",
+                    isErrorNotice = true,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
@@ -1731,27 +2711,38 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun refreshSkills() {
-        viewModelScope.launch {
+        skillsRefreshJob?.cancel()
+        skillsRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingSkills = true) }
             try {
                 coroutineScope {
                     val installedDef = async {
-                        runCatching { restClient.listInstalledSkills(machine, profile) }.getOrDefault(emptyList())
+                        runCatchingNonCancellation { restClient.listInstalledSkills(machine, profile) }
                     }
                     val officialDef = async {
-                        runCatching { restClient.getSkillHubOfficial(machine, profile).skills }.getOrDefault(emptyList())
+                        runCatchingNonCancellation { restClient.getSkillHubOfficial(machine, profile).skills }
                     }
                     val updatesDef = async {
-                        runCatching { restClient.getSkillHubUpdates(machine, profile).updates }.getOrDefault(emptyList())
+                        runCatchingNonCancellation { restClient.getSkillHubUpdates(machine, profile).updates }
                     }
-                    working.update {
-                        it.copy(
+                    val installedRes = installedDef.await()
+                    val officialRes = officialDef.await()
+                    val updatesRes = updatesDef.await()
+                    val allFailed = installedRes.isFailure && officialRes.isFailure && updatesRes.isFailure
+                    val err = installedRes.exceptionOrNull()
+                        ?: officialRes.exceptionOrNull()
+                        ?: updatesRes.exceptionOrNull()
+                    working.update { state ->
+                        if (!matchesActiveCoordinates(machine.machineId, profile)) return@update state
+                        state.copy(
                             isLoadingSkills = false,
-                            installedSkills = installedDef.await(),
-                            featuredHubSkills = officialDef.await(),
-                            availableSkillUpdates = updatesDef.await(),
+                            installedSkills = installedRes.getOrNull() ?: state.installedSkills,
+                            featuredHubSkills = officialRes.getOrNull() ?: state.featuredHubSkills,
+                            availableSkillUpdates = updatesRes.getOrNull() ?: state.availableSkillUpdates,
+                            statusNotice = if (allFailed) (err?.message ?: "Unable to load skills") else state.statusNotice,
+                            isErrorNotice = if (allFailed) true else state.isErrorNotice,
                         )
                     }
                 }
@@ -1759,6 +2750,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingSkills = false,
                         statusNotice = err.message ?: "Unable to load skills",
@@ -1772,6 +2764,7 @@ class AgentsStudioViewModel @Inject constructor(
     fun onSkillHubSearchQueryChanged(query: String) {
         working.update { it.copy(skillHubSearchQuery = query) }
         if (query.trim().isEmpty()) {
+            skillSearchJob?.cancel()
             working.update { it.copy(skillHubSearchResults = emptyList(), isSearchingSkillHub = false) }
         }
     }
@@ -1779,17 +2772,24 @@ class AgentsStudioViewModel @Inject constructor(
     fun executeSkillHubSearch() {
         val query = working.value.skillHubSearchQuery.trim()
         if (query.isEmpty()) {
+            skillSearchJob?.cancel()
             working.update { it.copy(skillHubSearchResults = emptyList(), isSearchingSkillHub = false) }
             return
         }
-        viewModelScope.launch {
+        skillSearchJob?.cancel()
+        skillSearchJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isSearchingSkillHub = true) }
             try {
                 val res = restClient.searchSkillHub(machine, profile, query = query, limit = 25)
-                working.update {
-                    it.copy(
+                working.update { state ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile) ||
+                        state.skillHubSearchQuery.trim() != query
+                    ) {
+                        return@update state
+                    }
+                    state.copy(
                         isSearchingSkillHub = false,
                         skillHubSearchResults = res.results,
                     )
@@ -1797,8 +2797,13 @@ class AgentsStudioViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                working.update {
-                    it.copy(
+                working.update { state ->
+                    if (!matchesActiveCoordinates(machine.machineId, profile) ||
+                        state.skillHubSearchQuery.trim() != query
+                    ) {
+                        return@update state
+                    }
+                    state.copy(
                         isSearchingSkillHub = false,
                         statusNotice = err.message ?: "Skill search failed",
                         isErrorNotice = true,
@@ -1864,13 +2869,20 @@ class AgentsStudioViewModel @Inject constructor(
                         skillName = skillName,
                         isNew = false,
                         isLoading = true,
+                        machineId = machine.machineId,
+                        profileName = profile,
                     ),
                 )
             }
             try {
                 val res = restClient.getSkillContent(machine, profile, skillName)
                 working.update { state ->
-                    if (state.skillEditor?.skillName != skillName) return@update state
+                    if (state.skillEditor?.skillName != skillName ||
+                        (state.skillEditor.machineId.isNotBlank() &&
+                            !matchesActiveCoordinates(state.skillEditor.machineId, state.skillEditor.profileName))
+                    ) {
+                        return@update state
+                    }
                     state.copy(
                         skillEditor = state.skillEditor.copy(
                             content = res.content,
@@ -1893,6 +2905,7 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun openNewSkillEditor() {
+        val activeMachine = currentPrimaryMachine.get()
         working.update {
             it.copy(
                 skillEditor = SkillEditorState(
@@ -1900,6 +2913,8 @@ class AgentsStudioViewModel @Inject constructor(
                     content = "---\nname: my-skill\ndescription: Short description\n---\n\n# Instructions\n",
                     isNew = true,
                     isLoading = false,
+                    machineId = activeMachine?.machineId.orEmpty(),
+                    profileName = activeMachine?.let(::activeProfileSlug).orEmpty(),
                 ),
             )
         }
@@ -1929,6 +2944,17 @@ class AgentsStudioViewModel @Inject constructor(
         viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
+            if ((editor.machineId.isNotBlank() && machine.machineId != editor.machineId) ||
+                (editor.profileName.isNotBlank() && profile != editor.profileName)
+            ) {
+                working.update {
+                    it.copy(
+                        statusNotice = "Switched host or profile since opening SKILL.md; aborting save",
+                        isErrorNotice = true,
+                    )
+                }
+                return@launch
+            }
             working.update { it.copy(skillEditor = editor.copy(isSaving = true)) }
             try {
                 if (editor.isNew) {
@@ -2074,13 +3100,15 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun refreshToolsets() {
-        viewModelScope.launch {
+        toolsetsRefreshJob?.cancel()
+        toolsetsRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingToolsets = true) }
             try {
                 val items = restClient.listToolsets(machine, profile)
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingToolsets = false,
                         toolsets = items,
@@ -2090,6 +3118,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingToolsets = false,
                         statusNotice = err.message ?: "Unable to load toolsets",
@@ -2126,12 +3155,13 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun refreshPlugins() {
-        viewModelScope.launch {
+        pluginsRefreshJob?.cancel()
+        pluginsRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingPlugins = true) }
             try {
-                val plugins = runCatching {
+                val plugins = runCatchingNonCancellation {
                     gatewaySessionEngine.sendRpc<PluginsManageParams, PluginsManageResult>(
                         machineId = machine.machineId,
                         method = GatewayMethods.PLUGINS_MANAGE,
@@ -2141,6 +3171,7 @@ class AgentsStudioViewModel @Inject constructor(
                     restClient.getPluginsHub(machine, profile).plugins
                 }
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingPlugins = false,
                         plugins = plugins,
@@ -2150,6 +3181,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingPlugins = false,
                         statusNotice = err.message ?: "Unable to load plugins",
@@ -2215,7 +3247,8 @@ class AgentsStudioViewModel @Inject constructor(
     }
 
     fun refreshMcpServers() {
-        viewModelScope.launch {
+        mcpRefreshJob?.cancel()
+        mcpRefreshJob = viewModelScope.launch {
             val machine = resolveMachine() ?: return@launch
             val profile = activeProfileSlug(machine)
             working.update { it.copy(isLoadingMcp = true) }
@@ -2225,7 +3258,7 @@ class AgentsStudioViewModel @Inject constructor(
                         restClient.listMcpServers(machine, profile).servers
                     }
                     val statusDef = async {
-                        runCatching {
+                        runCatchingNonCancellation {
                             gatewaySessionEngine.sendRpc<McpServersStatusParams, McpServersStatusResult>(
                                 machineId = machine.machineId,
                                 method = GatewayMethods.MCP_SERVERS_STATUS,
@@ -2246,6 +3279,7 @@ class AgentsStudioViewModel @Inject constructor(
                         )
                     }
                     working.update {
+                        if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                         it.copy(
                             isLoadingMcp = false,
                             mcpServers = merged,
@@ -2256,6 +3290,7 @@ class AgentsStudioViewModel @Inject constructor(
                 throw cancelled
             } catch (err: Throwable) {
                 working.update {
+                    if (!matchesActiveCoordinates(machine.machineId, profile)) return@update it
                     it.copy(
                         isLoadingMcp = false,
                         statusNotice = err.message ?: "Unable to load MCP servers",
@@ -2547,8 +3582,30 @@ class AgentsStudioViewModel @Inject constructor(
 
     // ── Pure Helpers ─────────────────────────────────────────────────────────────────────────────
 
+    private suspend fun resolvePhoneNousAccountLabel(): String? {
+        val creds = runCatchingNonCancellation {
+            credentialVault?.getNousPortalCredentials()
+        }.getOrNull() ?: return null
+        if (!creds.hasAuthCredentials) return null
+        val fromClaims = creds.accessToken?.let { decodeNousJwtClaims(it).displayLabel }
+            ?.takeIf { it.isNotBlank() }
+        return creds.accountLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fromClaims
+            ?: creds.userId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     private suspend fun resolveMachine(): MachineEntity? =
-        currentMachine ?: machineDao.getPrimaryMachine().also { currentMachine = it }
+        currentPrimaryMachine.get() ?: machineDao.getPrimaryMachine().also { currentPrimaryMachine.set(it) }
+
+    private fun matchesActiveMachine(machineId: String): Boolean {
+        val active = currentPrimaryMachine.get() ?: return true
+        return active.machineId == machineId
+    }
+
+    private fun matchesActiveCoordinates(machineId: String, profileName: String): Boolean {
+        val active = currentPrimaryMachine.get() ?: return true
+        return active.machineId == machineId && activeProfileSlug(active) == profileName
+    }
 
     private fun activeProfileSlug(machine: MachineEntity): String =
         machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
@@ -2556,6 +3613,8 @@ class AgentsStudioViewModel @Inject constructor(
     companion object {
         const val MIN_ROOM_MEMBERS: Int = 2
         const val MAX_ROOM_MEMBERS: Int = 6
+        private const val APPROVAL_RULES_UNAVAILABLE_COPY: String =
+            "Standing approval rules require a Hermes Gateway host with approval_rules_v1 enabled."
 
         fun validateRoomMembers(members: List<RoomMemberInput>): String? {
             if (members.size < MIN_ROOM_MEMBERS || members.size > MAX_ROOM_MEMBERS) {
@@ -2663,6 +3722,45 @@ class AgentsStudioViewModel @Inject constructor(
                 }
             }
             return rings.distinctBy { it.id }.take(6)
+        }
+
+        private fun mergeGatewayOAuthProviders(
+            response: GatewayOAuthProvidersListResponse?,
+            previous: NousGatewayAccountState,
+            phoneAccountLabel: String? = null,
+            usageBarsPlanName: String? = null,
+        ): NousGatewayAccountState {
+            val resolvedPhoneLabel = phoneAccountLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: previous.phoneAccountLabel
+            val provider = response?.providers?.firstOrNull { it.id.equals("nous", ignoreCase = true) }
+                ?: return if (response != null) {
+                    previous.copy(supported = false, phoneAccountLabel = resolvedPhoneLabel)
+                } else {
+                    previous.copy(phoneAccountLabel = resolvedPhoneLabel)
+                }
+            val st = provider.status
+            val preservedEmail = if (st.loggedIn) {
+                st.accountEmail?.trim()?.takeIf { it.isNotEmpty() } ?: previous.accountEmail
+            } else {
+                null
+            }
+            val resolvedPlan = usageBarsPlanName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: st.resolvedPlanLabel
+            return previous.copy(
+                supported = true,
+                loggedIn = st.loggedIn,
+                accountEmail = preservedEmail,
+                planName = resolvedPlan,
+                grantExpiresAt = st.grantExpiresAt?.trim()?.takeIf { it.isNotEmpty() },
+                grantExpiring = st.grantExpiring,
+                disconnectable = provider.disconnectable,
+                disconnectHint = provider.disconnectHint?.trim()?.takeIf { it.isNotEmpty() },
+                phoneAccountLabel = resolvedPhoneLabel,
+                tokenPreview = st.tokenPreview?.trim()?.takeIf { it.isNotEmpty() },
+                sourceLabel = st.sourceLabel?.trim()?.takeIf { it.isNotEmpty() },
+                inheritedFromDefault = st.inherited,
+                errorMessage = if (st.loggedIn) null else st.error ?: previous.errorMessage,
+            )
         }
     }
 }

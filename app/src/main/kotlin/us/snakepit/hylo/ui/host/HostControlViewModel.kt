@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.jvm.Volatile
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.serialization.json.JsonElement
@@ -66,7 +68,9 @@ import us.snakepit.hylo.core.network.getMemoryStatus
 import us.snakepit.hylo.core.network.getRawConfigYaml
 import us.snakepit.hylo.core.network.getUsageAnalytics
 import us.snakepit.hylo.core.network.listBrowserSessions
+import us.snakepit.hylo.core.network.listCronJobs
 import us.snakepit.hylo.core.network.listEnvVars
+import us.snakepit.hylo.core.network.listEventTriggers
 import us.snakepit.hylo.core.network.listFsDirectory
 import us.snakepit.hylo.core.network.listGitPrs
 import us.snakepit.hylo.core.network.pushGitBranch
@@ -166,10 +170,13 @@ class HostControlViewModel private constructor(
         initialValue = HostControlUiState(),
     )
 
+    @Volatile
     private var currentMachine: MachineEntity? = null
     private var actionPollJob: Job? = null
     private var subagentRefreshJob: Job? = null
     private var processRefreshJob: Job? = null
+    private var logRefreshJob: Job? = null
+    private var sectionRefreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -179,34 +186,59 @@ class HostControlViewModel private constructor(
                 .distinctUntilChanged { a, b ->
                     a?.machineId == b?.machineId && a?.activeProfileName == b?.activeProfileName
                 }
-                .collect { machine ->
+                .collectLatest { machine ->
                     val nextMachineId = machine?.machineId
                     val nextProfile = machine?.activeProfileName?.takeIf { it.isNotBlank() } ?: "default"
                     if (previousMachineId != null && previousMachineId != nextMachineId) {
+                        actionPollJob?.cancel()
+                        subagentRefreshJob?.cancel()
+                        processRefreshJob?.cancel()
+                        logRefreshJob?.cancel()
+                        sectionRefreshJob?.cancel()
+                        _state.update { current ->
+                            HostControlUiState(
+                                selectedTab = current.selectedTab,
+                                workspaceSubMode = current.workspaceSubMode,
+                                runtimeSubMode = current.runtimeSubMode,
+                                configSubMode = current.configSubMode,
+                                opsSubMode = current.opsSubMode,
+                            )
+                        }
+                    } else if (previousProfile != null && previousProfile != nextProfile) {
+                        subagentRefreshJob?.cancel()
+                        processRefreshJob?.cancel()
+                        logRefreshJob?.cancel()
+                        sectionRefreshJob?.cancel()
                         _state.update {
                             it.copy(
                                 currentPath = "",
+                                defaultCwd = "",
                                 directoryEntries = emptyList(),
+                                directoryError = null,
                                 openFile = null,
-                                gitStatus = null,
-                                gitReviewFiles = emptyList(),
-                                gitBranches = emptyList(),
-                                gitWorktrees = emptyList(),
-                                gitShipInfo = null,
-                                gitPrs = emptyList(),
-                                activeDiffFile = null,
-                                activeDiffText = null,
-                                revealedEnvValues = emptyMap(),
-                                liveProcessOutputs = emptyMap(),
+                                subagentRoster = emptyList(),
+                                delegationStatus = null,
+                                activeSubagentSnapshots = emptyList(),
+                                selectedSubagentTail = null,
+                                selectedSubagentSessionId = null,
+                                backgroundProcesses = emptyList(),
                                 processOwnerSessions = emptyMap(),
-                                browserSessions = emptyList(),
-                                browsersUnavailableReason = null,
+                                memoryStatus = null,
+                                learningGraph = null,
+                                curatorStatus = null,
+                                openedLearningNode = null,
+                                configValues = JsonObject(emptyMap()),
+                                configIssues = emptyList(),
+                                rawConfigYaml = "",
+                                rawConfigPath = "",
+                                envVars = emptyMap(),
+                                revealedEnvValues = emptyMap(),
+                                usageAnalytics = null,
+                                logLines = emptyList(),
                                 errorMessage = null,
                                 bannerMessage = null,
                             )
                         }
-                    } else if (previousProfile != null && previousProfile != nextProfile) {
-                        _state.update { it.copy(revealedEnvValues = emptyMap()) }
                     }
                     previousMachineId = nextMachineId
                     previousProfile = nextProfile
@@ -284,13 +316,15 @@ class HostControlViewModel private constructor(
             )
         }
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshActiveSection(machine) }
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch { refreshActiveSection(machine) }
     }
 
     fun selectWorkspaceSubMode(mode: WorkspaceSubMode) {
         _state.update { it.copy(workspaceSubMode = mode, errorMessage = null) }
         val machine = currentMachine ?: return
-        viewModelScope.launch {
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch {
             when (mode) {
                 WorkspaceSubMode.FILES -> refreshWorkspaceFiles(machine)
                 WorkspaceSubMode.GIT -> refreshGitState(machine)
@@ -301,7 +335,8 @@ class HostControlViewModel private constructor(
     fun selectRuntimeSubMode(mode: RuntimeSubMode) {
         _state.update { it.copy(runtimeSubMode = mode, errorMessage = null) }
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshRuntimeSubmode(machine) }
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch { refreshRuntimeSubmode(machine) }
     }
 
     fun selectConfigSubMode(mode: ConfigSubMode) {
@@ -313,18 +348,21 @@ class HostControlViewModel private constructor(
             )
         }
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshConfigSubmode(machine) }
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch { refreshConfigSubmode(machine) }
     }
 
     fun selectOpsSubMode(mode: OpsSubMode) {
         _state.update { it.copy(opsSubMode = mode, errorMessage = null) }
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshOpsSubmode(machine) }
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch { refreshOpsSubmode(machine) }
     }
 
     fun refreshCurrentSection() {
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshActiveSection(machine) }
+        sectionRefreshJob?.cancel()
+        sectionRefreshJob = viewModelScope.launch { refreshActiveSection(machine) }
     }
 
     fun clearBanner() {
@@ -454,23 +492,41 @@ class HostControlViewModel private constructor(
 
     fun createNewWorkspaceFile(fileName: String, initialContent: String = "") {
         val trimmed = fileName.trim()
-        if (trimmed.isBlank()) return
-        val base = _state.value.currentPath.trimEnd('/')
-        val fullPath = if (trimmed.startsWith("/")) trimmed else "$base/$trimmed"
+        val sanitized = sanitizeWorkspaceEntryName(trimmed)
+        if (trimmed.isBlank() || trimmed.startsWith("/") || trimmed.contains("..") || sanitized == null || sanitized != trimmed) {
+            _state.update { it.copy(errorMessage = "Invalid file name.") }
+            return
+        }
+        val rawCurrent = _state.value.currentPath.trim()
+        if (rawCurrent.isBlank()) {
+            _state.update { it.copy(errorMessage = "Workspace path is still loading. Try again.") }
+            return
+        }
+        val base = rawCurrent.trimEnd('/')
+        val fullPath = "$base/$sanitized"
         saveTextFile(fullPath, initialContent)
     }
 
     fun createWorkspaceDirectory(folderName: String) {
         val machine = currentMachine ?: return
         val trimmed = folderName.trim()
-        if (trimmed.isBlank()) return
-        val base = _state.value.currentPath.trimEnd('/')
-        val fullPath = if (trimmed.startsWith("/")) trimmed else "$base/$trimmed"
+        val sanitized = sanitizeWorkspaceEntryName(trimmed)
+        if (trimmed.isBlank() || trimmed.startsWith("/") || trimmed.contains("..") || sanitized == null || sanitized != trimmed) {
+            _state.update { it.copy(errorMessage = "Invalid folder name.") }
+            return
+        }
+        val rawCurrent = _state.value.currentPath.trim()
+        if (rawCurrent.isBlank()) {
+            _state.update { it.copy(errorMessage = "Workspace path is still loading. Try again.") }
+            return
+        }
+        val base = rawCurrent.trimEnd('/')
+        val fullPath = "$base/$sanitized"
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
             try {
                 restClient.createManagedDirectory(machine, path = fullPath)
-                _state.update { it.copy(isBusy = false, bannerMessage = "Created folder '$trimmed'.") }
+                _state.update { it.copy(isBusy = false, bannerMessage = "Created folder '$sanitized'.") }
                 refreshWorkspaceFiles(machine, pathOverride = _state.value.currentPath)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -498,16 +554,27 @@ class HostControlViewModel private constructor(
 
     fun uploadDocumentUriToWorkspace(context: Context, uri: Uri) {
         val machine = currentMachine ?: return
-        val base = _state.value.currentPath.trimEnd('/')
+        val rawCurrent = _state.value.currentPath.trim()
+        if (rawCurrent.isBlank()) {
+            _state.update { it.copy(errorMessage = "Workspace path is still loading. Try again.") }
+            return
+        }
+        val base = rawCurrent.trimEnd('/')
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
             try {
                 val (safeName, mimeType, bytes) = withContext(Dispatchers.IO) {
                     val resolver = context.contentResolver
-                    val fileName = resolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val rawFileName = resolver.query(uri, null, null, null, null)?.use { cursor ->
                         val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
-                    }?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+                    }?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "upload.bin"
+                    val hasTraversalSegment = rawFileName.split('/', '\\').any { it == ".." }
+                    val fileName = if (hasTraversalSegment) {
+                        throw IOException("Invalid upload filename.")
+                    } else {
+                        sanitizeWorkspaceEntryName(rawFileName) ?: throw IOException("Invalid upload filename.")
+                    }
                     val resolvedMime = resolver.getType(uri) ?: "application/octet-stream"
                     val maxBytes = 25L * 1024L * 1024L
                     val readBytes = resolver.openInputStream(uri)?.use { input ->
@@ -552,8 +619,18 @@ class HostControlViewModel private constructor(
 
     fun uploadFileToWorkspace(fileName: String, bytes: ByteArray, mimeType: String = "application/octet-stream") {
         val machine = currentMachine ?: return
-        val safeName = fileName.trim().ifBlank { "upload.bin" }
-        val base = _state.value.currentPath.trimEnd('/')
+        val rawCurrent = _state.value.currentPath.trim()
+        if (rawCurrent.isBlank()) {
+            _state.update { it.copy(errorMessage = "Workspace path is still loading. Try again.") }
+            return
+        }
+        val hasTraversalSegment = fileName.split('/', '\\').any { it == ".." }
+        val safeName = if (hasTraversalSegment) null else sanitizeWorkspaceEntryName(fileName)
+        if (safeName == null) {
+            _state.update { it.copy(errorMessage = "Invalid upload filename.") }
+            return
+        }
+        val base = rawCurrent.trimEnd('/')
         val remotePath = "$base/$safeName"
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
@@ -941,46 +1018,67 @@ class HostControlViewModel private constructor(
             val profile = machine.activeProfileName.takeIf { it.isNotBlank() } ?: "default"
             coroutineScope {
                 val rosterDeferred = async {
-                    runCatching {
-                        gatewaySessionEngine.sendRpc<ProfileRpcParams, SubagentRosterResult>(
-                            machineId = machine.machineId,
-                            method = GatewayMethods.SUBAGENT_ROSTER,
-                            params = ProfileRpcParams(profile = profile),
+                    try {
+                        Result.success(
+                            gatewaySessionEngine.sendRpc<ProfileRpcParams, SubagentRosterResult>(
+                                machineId = machine.machineId,
+                                method = GatewayMethods.SUBAGENT_ROSTER,
+                                params = ProfileRpcParams(profile = profile),
+                            ),
                         )
-                    }.getOrNull()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
                 }
                 val delegationDeferred = async {
-                    runCatching {
-                        gatewaySessionEngine.sendRpc<ProfileRpcParams, DelegationStatusResult>(
-                            machineId = machine.machineId,
-                            method = GatewayMethods.DELEGATION_STATUS,
-                            params = ProfileRpcParams(profile = profile),
+                    try {
+                        Result.success(
+                            gatewaySessionEngine.sendRpc<ProfileRpcParams, DelegationStatusResult>(
+                                machineId = machine.machineId,
+                                method = GatewayMethods.DELEGATION_STATUS,
+                                params = ProfileRpcParams(profile = profile),
+                            ),
                         )
-                    }.getOrNull()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
                 }
-                val roster = rosterDeferred.await()?.sessions.orEmpty()
-                val delegation = delegationDeferred.await()
+                val rosterRes = rosterDeferred.await()
+                val delegationRes = delegationDeferred.await()
+                if (rosterRes.isFailure && delegationRes.isFailure) {
+                    throw (rosterRes.exceptionOrNull() ?: delegationRes.exceptionOrNull()!!)
+                }
+                val roster = rosterRes.getOrNull()?.sessions
+                val delegation = delegationRes.getOrNull()
 
                 val detailed = mutableListOf<us.snakepit.hylo.core.protocol.SubagentSnapshot>()
                 delegation?.active?.let { detailed.addAll(it) }
-                roster.take(4).forEach { sess ->
-                    runCatching {
+                roster.orEmpty().take(4).forEach { sess ->
+                    try {
                         gatewaySessionEngine.sendRpc<SessionScopedRpcParams, SubagentListResult>(
                             machineId = machine.machineId,
                             method = GatewayMethods.SUBAGENT_LIST,
                             params = SessionScopedRpcParams(sessionId = sess.sessionId, profile = profile),
-                        )
-                    }.getOrNull()?.subagents?.forEach { snap ->
-                        if (detailed.none { it.subagentId == snap.subagentId }) {
-                            detailed.add(snap.copy(ownerAgentSessionId = snap.ownerAgentSessionId ?: sess.sessionId))
+                        ).subagents.forEach { snap ->
+                            if (detailed.none { it.subagentId == snap.subagentId }) {
+                                detailed.add(snap.copy(ownerAgentSessionId = snap.ownerAgentSessionId ?: sess.sessionId))
+                            }
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
                     }
                 }
 
                 _state.update {
+                    if (currentMachine?.machineId != machine.machineId) return@update it
                     it.copy(
                         isLoading = false,
-                        subagentRoster = roster,
+                        subagentRoster = roster ?: it.subagentRoster,
                         delegationStatus = delegation ?: it.delegationStatus,
                         activeSubagentSnapshots = detailed,
                     )
@@ -1117,35 +1215,51 @@ class HostControlViewModel private constructor(
         if (!silent) _state.update { it.copy(isLoading = true, errorMessage = null) }
         try {
             val profile = machine.activeProfileName.takeIf { it.isNotBlank() } ?: "default"
-            val agentsRes = runCatching {
-                gatewaySessionEngine.sendRpc<ProfileRpcParams, ProcessListResult>(
-                    machineId = machine.machineId,
-                    method = GatewayMethods.AGENTS_LIST,
-                    params = ProfileRpcParams(profile = profile),
+            val agentsRes = try {
+                Result.success(
+                    gatewaySessionEngine.sendRpc<ProfileRpcParams, ProcessListResult>(
+                        machineId = machine.machineId,
+                        method = GatewayMethods.AGENTS_LIST,
+                        params = ProfileRpcParams(profile = profile),
+                    ),
                 )
-            }.getOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                Result.failure(err)
+            }
 
             val processes = mutableListOf<us.snakepit.hylo.core.protocol.ProcessEntry>()
             val ownerSessions = mutableMapOf<String, String>()
-            agentsRes?.processes?.let { processes.addAll(it) }
+            agentsRes.getOrNull()?.processes?.let { processes.addAll(it) }
 
+            var anyRosterSucceeded = false
             // Also enrich via process.list for known roster session IDs when available.
             _state.value.subagentRoster.take(3).forEach { sess ->
-                runCatching {
-                    gatewaySessionEngine.sendRpc<SessionScopedRpcParams, ProcessListResult>(
+                try {
+                    val res = gatewaySessionEngine.sendRpc<SessionScopedRpcParams, ProcessListResult>(
                         machineId = machine.machineId,
                         method = GatewayMethods.PROCESS_LIST,
                         params = SessionScopedRpcParams(sessionId = sess.sessionId, profile = profile),
                     )
-                }.getOrNull()?.processes?.forEach { proc ->
-                    ownerSessions[proc.sessionId] = sess.sessionId
-                    if (processes.none { it.sessionId == proc.sessionId && it.pid == proc.pid }) {
-                        processes.add(proc)
+                    anyRosterSucceeded = true
+                    res.processes.forEach { proc ->
+                        ownerSessions[proc.sessionId] = sess.sessionId
+                        if (processes.none { it.sessionId == proc.sessionId && it.pid == proc.pid }) {
+                            processes.add(proc)
+                        }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
                 }
+            }
+            if (agentsRes.isFailure && !anyRosterSucceeded && processes.isEmpty()) {
+                throw agentsRes.exceptionOrNull()!!
             }
 
             _state.update {
+                if (currentMachine?.machineId != machine.machineId) return@update it
                 it.copy(
                     isLoading = false,
                     backgroundProcesses = processes,
@@ -1199,15 +1313,46 @@ class HostControlViewModel private constructor(
         try {
             val profile = machine.activeProfileName.takeIf { it.isNotBlank() } ?: "default"
             coroutineScope {
-                val memDeferred = async { runCatching { restClient.getMemoryStatus(machine, profile) }.getOrNull() }
-                val graphDeferred = async { runCatching { restClient.getLearningGraph(machine, profile) }.getOrNull() }
-                val curatorDeferred = async { runCatching { restClient.getCuratorStatus(machine, profile) }.getOrNull() }
+                val memDeferred = async {
+                    try {
+                        Result.success(restClient.getMemoryStatus(machine, profile))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
+                }
+                val graphDeferred = async {
+                    try {
+                        Result.success(restClient.getLearningGraph(machine, profile))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
+                }
+                val curatorDeferred = async {
+                    try {
+                        Result.success(restClient.getCuratorStatus(machine, profile))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
+                }
+                val memRes = memDeferred.await()
+                val graphRes = graphDeferred.await()
+                val curatorRes = curatorDeferred.await()
+                if (memRes.isFailure && graphRes.isFailure && curatorRes.isFailure) {
+                    throw (memRes.exceptionOrNull() ?: graphRes.exceptionOrNull() ?: curatorRes.exceptionOrNull()!!)
+                }
                 _state.update {
+                    if (currentMachine?.machineId != machine.machineId) return@update it
                     it.copy(
                         isLoading = false,
-                        memoryStatus = memDeferred.await() ?: it.memoryStatus,
-                        learningGraph = graphDeferred.await() ?: it.learningGraph,
-                        curatorStatus = curatorDeferred.await() ?: it.curatorStatus,
+                        memoryStatus = memRes.getOrNull() ?: it.memoryStatus,
+                        learningGraph = graphRes.getOrNull() ?: it.learningGraph,
+                        curatorStatus = curatorRes.getOrNull() ?: it.curatorStatus,
                     )
                 }
             }
@@ -1395,7 +1540,10 @@ class HostControlViewModel private constructor(
                             configSchemaFields = schema.fields,
                             configCategoryOrder = categories,
                             selectedConfigCategory = it.selectedConfigCategory?.takeIf { c ->
-                                c == APP_ANDROID16_CATEGORY_KEY || c in categories
+                                c == APP_ANDROID16_CATEGORY_KEY ||
+                                    c == APP_CHAT_SETTINGS_CATEGORY_KEY ||
+                                    c == APP_NOTIFICATIONS_CATEGORY_KEY ||
+                                    c in categories
                             },
                             configValues = config,
                             configIssues = issues,
@@ -1431,6 +1579,39 @@ class HostControlViewModel private constructor(
 
     fun selectConfigCategory(category: String?) {
         _state.update { it.copy(selectedConfigCategory = category) }
+        if (category == APP_NOTIFICATIONS_CATEGORY_KEY) {
+            refreshNotificationRoutines()
+        }
+    }
+
+    fun refreshNotificationRoutines() {
+        val machine = currentMachine ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingNotificationRoutines = true) }
+            try {
+                coroutineScope {
+                    val jobsDeferred = async {
+                        runCatching { restClient.listCronJobs(machine, profile = "all") }.getOrNull()
+                    }
+                    val triggersDeferred = async {
+                        runCatching { restClient.listEventTriggers(machine, profile = "all").triggers }.getOrNull()
+                    }
+                    val jobs = jobsDeferred.await()
+                    val triggers = triggersDeferred.await()
+                    _state.update { current ->
+                        current.copy(
+                            isLoadingNotificationRoutines = false,
+                            notificationCronJobs = jobs ?: current.notificationCronJobs,
+                            notificationEventTriggers = triggers ?: current.notificationEventTriggers,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                _state.update { it.copy(isLoadingNotificationRoutines = false) }
+            }
+        }
     }
 
     fun updateSchemaConfigField(dotKey: String, value: JsonElement) {
@@ -1554,6 +1735,10 @@ class HostControlViewModel private constructor(
         _state.update { it.copy(revealedEnvValues = it.revealedEnvValues - key) }
     }
 
+    fun clearRevealedEnvValues() {
+        _state.update { it.copy(revealedEnvValues = emptyMap()) }
+    }
+
     // ── Pillar 4D: Analytics, Live Logs, Doctor, Security Audit & Update ─────────────────────────
 
     private suspend fun refreshOpsSubmode(machine: MachineEntity) {
@@ -1577,10 +1762,11 @@ class HostControlViewModel private constructor(
                     _state.update { it.copy(isLoading = false, logLines = logs.lines) }
                 }
                 OpsSubMode.MAINTENANCE -> {
-                    val update = runCatching {
-                        restClient.checkHermesUpdate(machine, profile = profile, force = false)
-                    }.getOrNull()
-                    _state.update { it.copy(isLoading = false, updateCheck = update ?: it.updateCheck) }
+                    val update = restClient.checkHermesUpdate(machine, profile = profile, force = false)
+                    _state.update {
+                        if (currentMachine?.machineId != machine.machineId) return@update it
+                        it.copy(isLoading = false, updateCheck = update)
+                    }
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -1610,7 +1796,15 @@ class HostControlViewModel private constructor(
             )
         }
         val machine = currentMachine ?: return
-        viewModelScope.launch { refreshOpsSubmode(machine) }
+        logRefreshJob?.cancel()
+        logRefreshJob = viewModelScope.launch {
+            if (search != null) {
+                delay(250L)
+            }
+            if (currentMachine?.machineId == machine.machineId) {
+                refreshOpsSubmode(machine)
+            }
+        }
     }
 
     fun runDoctor() {
@@ -1738,10 +1932,34 @@ class HostControlViewModel private constructor(
     private fun startPollingAction(machine: MachineEntity, actionName: String) {
         actionPollJob?.cancel()
         actionPollJob = viewModelScope.launch {
+            var consecutiveFailures = 0
+            var lastError: Throwable? = null
             repeat(60) {
-                val status = runCatching {
+                val status = try {
                     restClient.getBackgroundActionStatus(machine, actionName = actionName, lines = 120)
-                }.getOrNull() ?: return@launch
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    lastError = err
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 10) {
+                        if (currentMachine?.machineId == machine.machineId) {
+                            _state.update { current ->
+                                current.copy(
+                                    activeOpsAction = current.activeOpsAction?.copy(running = false),
+                                    errorMessage = lastError.message ?: "Lost connection while polling $actionName.",
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                    delay(1_500L)
+                    return@repeat
+                }
+                consecutiveFailures = 0
+                if (currentMachine?.machineId != machine.machineId) {
+                    return@launch
+                }
                 _state.update { it.copy(activeOpsAction = status) }
                 if (!status.running) {
                     if (actionName.contains("curator", ignoreCase = true)) {
@@ -1756,10 +1974,24 @@ class HostControlViewModel private constructor(
 
     override fun onCleared() {
         actionPollJob?.cancel()
+        subagentRefreshJob?.cancel()
+        processRefreshJob?.cancel()
+        logRefreshJob?.cancel()
+        sectionRefreshJob?.cancel()
         super.onCleared()
     }
 
     companion object {
+        internal fun sanitizeWorkspaceEntryName(rawName: String): String? {
+            val cleaned = rawName.trim()
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }
+                .trim()
+            if (cleaned.isBlank() || cleaned == "." || cleaned == "..") return null
+            if (cleaned.contains('/') || cleaned.contains('\\')) return null
+            return cleaned
+        }
         fun buildNestedJsonObject(segments: List<String>, leaf: JsonElement): JsonObject {
             if (segments.isEmpty()) return JsonObject(emptyMap())
             if (segments.size == 1) {

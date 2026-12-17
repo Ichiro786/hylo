@@ -183,23 +183,35 @@ suspend fun HermesGatewayRestClient.uploadManagedFileStream(
     bytes: ByteArray,
     mimeType: String = "application/octet-stream",
     overwrite: Boolean = true,
-): ManagedFileMutationResponse = executeAuthenticatedJson(
-    machineId = machine.machineId,
-    baseUrl = machine.baseUrl,
-    allowPrivateCleartext = machine.allowPrivateCleartext,
-    path = buildApiPath(listOf("api", "files", "upload-stream")),
-    method = "POST",
-    bodyFactory = {
-        buildMultipartFileUploadBody(
-            remotePath = remotePath,
-            fileName = fileName,
-            bytes = bytes,
-            mimeType = mimeType,
-            overwrite = overwrite,
+): ManagedFileMutationResponse {
+    if (bytes.size.toLong() > HermesGatewayRestClient.MAX_MANAGED_FILE_UPLOAD_BYTES) {
+        val capMib = HermesGatewayRestClient.MAX_MANAGED_FILE_UPLOAD_BYTES / (1024L * 1024L)
+        throw GatewayNetworkException(
+            GatewayNetworkError.HttpStatus(
+                statusCode = 413,
+                detail = "File is too large; cap is $capMib MiB",
+            ),
         )
-    },
-    serializer = ManagedFileMutationResponse.serializer(),
-)
+    }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "files", "upload-stream")),
+        method = "POST",
+        bodyFactory = {
+            buildMultipartFileUploadBody(
+                remotePath = remotePath,
+                fileName = fileName,
+                bytes = bytes,
+                mimeType = mimeType,
+                overwrite = overwrite,
+            )
+        },
+        serializer = ManagedFileMutationResponse.serializer(),
+        writeTimeoutSeconds = 120L,
+    )
+}
 
 suspend fun HermesGatewayRestClient.createManagedDirectory(
     machine: MachineEntity,

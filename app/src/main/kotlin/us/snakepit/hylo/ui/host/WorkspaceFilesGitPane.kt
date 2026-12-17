@@ -246,8 +246,10 @@ private fun FilesBrowserSubPane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val canMutateWorkspace = uiState.currentPath.isNotBlank() && !uiState.isBusy
                         OutlinedButton(
                             onClick = { showCreateFileSheet = true },
+                            enabled = canMutateWorkspace,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -257,6 +259,7 @@ private fun FilesBrowserSubPane(
                         }
                         OutlinedButton(
                             onClick = { showCreateFolderSheet = true },
+                            enabled = canMutateWorkspace,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -266,6 +269,7 @@ private fun FilesBrowserSubPane(
                         }
                         FilledTonalButton(
                             onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                            enabled = canMutateWorkspace,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -643,7 +647,7 @@ private fun FileEditorSheet(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var content by rememberSaveable(file.path, file.text) { mutableStateOf(file.text) }
+    var content by remember(file.path, file.text) { mutableStateOf(file.text) }
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),

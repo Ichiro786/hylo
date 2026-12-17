@@ -62,6 +62,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
@@ -72,6 +73,7 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Decoded image asset fetched over Hylo's authenticated gateway endpoints (`/api/media`,
@@ -127,7 +129,13 @@ class AuthenticatedGatewayMediaLoader private constructor(
     )
 
     private val cacheLock = Any()
-    private val cache = LruCache<String, DecodedGatewayMedia>(MAX_CACHED_IMAGES)
+    private val cache = object : LruCache<String, DecodedGatewayMedia>(MAX_CACHE_KB) {
+        override fun sizeOf(key: String, value: DecodedGatewayMedia): Int {
+            val bitmapBytes = value.bitmap.width.toLong() * value.bitmap.height.toLong() * 4L
+            val totalKb = (bitmapBytes + value.rawBytes.size.toLong()) / 1024L
+            return totalKb.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        }
+    }
 
     override suspend fun loadMedia(source: String): DecodedGatewayMedia? {
         val trimmed = source.trim()
@@ -175,11 +183,18 @@ class AuthenticatedGatewayMediaLoader private constructor(
                     } else {
                         null
                     }
+                    val sourceHttpUrl = source.toHttpUrlOrNull()
+                    val pairedHttpUrl = machine.baseUrl.trim().toHttpUrlOrNull()
+                    val samePairedOrigin = sourceHttpUrl != null &&
+                        pairedHttpUrl != null &&
+                        sourceHttpUrl.scheme.equals(pairedHttpUrl.scheme, ignoreCase = true) &&
+                        sourceHttpUrl.host.equals(pairedHttpUrl.host, ignoreCase = true) &&
+                        sourceHttpUrl.port == pairedHttpUrl.port
                     if (remotePath != null) {
                         restClient.getGatewayMediaDataUrl(machine, remotePath).dataUrl
                     } else if (
                         source.startsWith("https://", ignoreCase = true) ||
-                        machine.allowPrivateCleartext
+                        (machine.allowPrivateCleartext && samePairedOrigin)
                     ) {
                         restClient.getGatewayMediaProxyDataUrl(machine, source).dataUrl
                     } else {
@@ -205,6 +220,9 @@ class AuthenticatedGatewayMediaLoader private constructor(
             return@withContext null
         }
         val encodedBody = match.groupValues[2]
+        if (encodedBody.length.toLong() > MAX_BASE64_CHARS) {
+            return@withContext null
+        }
         val rawBytes = runCatching {
             Base64.decode(encodedBody, Base64.DEFAULT)
         }.getOrNull()?.takeIf { it.isNotEmpty() && it.size <= MAX_DECODE_BYTES } ?: return@withContext null
@@ -220,15 +238,26 @@ class AuthenticatedGatewayMediaLoader private constructor(
         }
 
         var sampleSize = 1
-        while (max(width / sampleSize, height / sampleSize) > MAX_DECODE_DIMENSION_PX * 2) {
+        while (max(width / sampleSize, height / sampleSize) > MAX_DECODE_DIMENSION_PX) {
             sampleSize *= 2
         }
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+        var bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
             ?: return@withContext null
+        val decodedMax = max(bitmap.width, bitmap.height)
+        if (decodedMax > MAX_DECODE_DIMENSION_PX) {
+            val ratio = MAX_DECODE_DIMENSION_PX.toFloat() / decodedMax.toFloat()
+            val targetW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+            }
+            bitmap = scaled
+        }
 
         DecodedGatewayMedia(
             bitmap = bitmap.asImageBitmap(),
@@ -238,9 +267,10 @@ class AuthenticatedGatewayMediaLoader private constructor(
     }
 
     companion object {
-        private const val MAX_CACHED_IMAGES = 12
+        private const val MAX_CACHE_KB = 24 * 1024
         private const val MAX_CACHEABLE_BYTES = 4 * 1024 * 1024
         private const val MAX_DECODE_BYTES = 25 * 1024 * 1024
+        private const val MAX_BASE64_CHARS = (MAX_DECODE_BYTES.toLong() * 4L / 3L) + 16L
         private const val MAX_DECODE_DIMENSION_PX = 2048
         private val DATA_URL_REGEX = Regex(
             "^data:([^;,\\s]+)(?:;[^,;\\s]+)*;base64,([A-Za-z0-9+/=\\r\\n]+)$",

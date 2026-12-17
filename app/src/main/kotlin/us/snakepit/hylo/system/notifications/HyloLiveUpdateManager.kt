@@ -20,28 +20,53 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.R
 import us.snakepit.hylo.core.database.dao.MachineDao
+import us.snakepit.hylo.core.database.dao.SessionSummaryDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationKey
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
+import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
+import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.PendingServerRequest
 import us.snakepit.hylo.core.network.ServerRequestTransport
 import us.snakepit.hylo.core.network.di.GatewayEngineScope
+import us.snakepit.hylo.core.network.getCronJobRuns
+import us.snakepit.hylo.core.network.listCronJobs
+import us.snakepit.hylo.core.network.listEventTriggerDeliveries
+import us.snakepit.hylo.core.network.listEventTriggers
+import us.snakepit.hylo.core.network.sendRpc
+import us.snakepit.hylo.core.protocol.CronChangedPayload
+import us.snakepit.hylo.core.protocol.CronJobItem
+import us.snakepit.hylo.core.protocol.EventTriggerItem
 import us.snakepit.hylo.core.protocol.GatewayEvent
+import us.snakepit.hylo.core.protocol.GatewayMethods
+import us.snakepit.hylo.core.protocol.InboxItem
+import us.snakepit.hylo.core.protocol.InboxListParams
+import us.snakepit.hylo.core.protocol.InboxListResult
 import us.snakepit.hylo.core.protocol.ServerRequestPayload
+import us.snakepit.hylo.core.protocol.TriggersChangedPayload
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,6 +87,8 @@ data class LiveTurnSnapshot(
     val progress: Int = 25,
     val activeSubagents: Int = 0,
     val toolCount: Int = 0,
+    val isRoutine: Boolean = false,
+    val routineKey: String? = null,
 ) {
     val shortChipText: String
         get() = when {
@@ -74,32 +101,45 @@ data class LiveTurnSnapshot(
 
 /**
  * Coordinates Android 16 Live Updates (`Notification.ProgressStyle` + promoted ongoing notifications)
- * for in-flight turns & active subagents, plus high-priority background approval/clarify/secret alerts.
+ * for in-flight turns & active subagents, plus separated notifications for:
+ * - Live active chat replies ([CHANNEL_CHAT_REPLIES])
+ * - Live active chat approvals & prompts ([CHANNEL_APPROVALS])
+ * - Specific per-routine updates & failures ([CHANNEL_ROUTINES])
+ * - Routine approvals & prompts ([CHANNEL_ROUTINE_APPROVALS])
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class HyloLiveUpdateManager private constructor(
     private val context: Context,
     private val machineDao: MachineDao,
+    private val sessionSummaryDao: SessionSummaryDao?,
+    private val restClient: HermesGatewayRestClient?,
     private val gatewaySessionEngine: GatewaySessionEngine,
     private val scope: CoroutineScope,
     private val preferencesRepository: HyloPreferencesRepository?,
     private val monotonicClockMs: () -> Long,
+    private val routineHydrationDebounceMs: Long,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) {
     @Inject
     constructor(
         @ApplicationContext context: Context,
         machineDao: MachineDao,
+        sessionSummaryDao: SessionSummaryDao,
+        restClient: HermesGatewayRestClient,
         gatewaySessionEngine: GatewaySessionEngine,
         @GatewayEngineScope scope: CoroutineScope,
         preferencesRepository: HyloPreferencesRepository,
     ) : this(
         context = context,
         machineDao = machineDao,
+        sessionSummaryDao = sessionSummaryDao,
+        restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         scope = scope,
         preferencesRepository = preferencesRepository,
         monotonicClockMs = { SystemClock.elapsedRealtime() },
+        routineHydrationDebounceMs = ROUTINE_HYDRATION_DEBOUNCE_MS,
         unusedConstructorTag = false,
     )
 
@@ -109,13 +149,20 @@ class HyloLiveUpdateManager private constructor(
         gatewaySessionEngine: GatewaySessionEngine,
         scope: CoroutineScope,
         monotonicClockMs: () -> Long = { SystemClock.elapsedRealtime() },
+        sessionSummaryDao: SessionSummaryDao? = null,
+        restClient: HermesGatewayRestClient? = null,
+        preferencesRepository: HyloPreferencesRepository? = null,
+        routineHydrationDebounceMs: Long = ROUTINE_HYDRATION_DEBOUNCE_MS,
     ) : this(
         context = context,
         machineDao = machineDao,
+        sessionSummaryDao = sessionSummaryDao,
+        restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         scope = scope,
-        preferencesRepository = null,
+        preferencesRepository = preferencesRepository,
         monotonicClockMs = monotonicClockMs,
+        routineHydrationDebounceMs = routineHydrationDebounceMs,
         unusedConstructorTag = true,
     )
 
@@ -127,6 +174,12 @@ class HyloLiveUpdateManager private constructor(
         val snapshot: LiveTurnSnapshot,
         val activeSubagentIds: MutableSet<String> = LinkedHashSet(),
         val previewTextTail: String = "",
+        val hasActiveMainTurn: Boolean = true,
+        val parentStage: LiveTurnStage = snapshot.stage,
+        val parentDetail: String = snapshot.detail,
+        val parentProgress: Int = snapshot.progress,
+        val pendingReplyTitle: String? = null,
+        val pendingReplySummary: String? = null,
     )
 
     private data class LiveNotificationThrottleState(
@@ -134,6 +187,27 @@ class HyloLiveUpdateManager private constructor(
         var lastPostedSnapshot: LiveTurnSnapshot? = null,
         var pendingSnapshot: LiveTurnSnapshot? = null,
         var flushJob: Job? = null,
+    )
+
+    internal data class RoutineSessionMeta(
+        val routineKey: String?,
+        val routineName: String,
+        val profileName: String,
+    )
+
+    private data class CronJobWatermark(
+        val lastRunAt: String?,
+        val lastStatus: String?,
+        val lastError: String?,
+        val lastDeliveryError: String?,
+        val failureStreak: Int,
+        val state: String,
+    )
+
+    private data class TriggerWatermark(
+        val lastTriggeredAt: String?,
+        val lastStatus: String?,
+        val lastError: String?,
     )
 
     private val _activeTurn = MutableStateFlow<LiveTurnSnapshot?>(null)
@@ -144,14 +218,26 @@ class HyloLiveUpdateManager private constructor(
 
     private val liveNotifyLock = Any()
     private val liveNotifyStates = HashMap<Int, LiveNotificationThrottleState>()
-    private val lastCronAlertAtMs = AtomicLong(Long.MIN_VALUE)
 
     private val approvalLock = Any()
     private val appInForeground = AtomicBoolean(false)
-    private val cronNotificationsEnabled = AtomicBoolean(true)
+    private val preferencesRef = AtomicReference(UserPreferences())
     private var latestPendingRequests: List<PendingServerRequest> = emptyList()
     private val notifiedRequestIds = LinkedHashSet<String>()
 
+    private val routineLock = Any()
+    private val routineSessionMetaById = ConcurrentHashMap<String, RoutineSessionMeta>()
+    private val dbRoutineSessionIds = ConcurrentHashMap.newKeySet<String>()
+    private val cronWatermarksByMachine = HashMap<String, HashMap<String, CronJobWatermark>>()
+    private val triggerWatermarksByMachine = HashMap<String, HashMap<String, TriggerWatermark>>()
+    private val notifiedRunKeys = LinkedHashSet<String>()
+    private val pendingCronProfiles = LinkedHashSet<String>()
+    private val pendingTriggerProfiles = LinkedHashSet<String>()
+    private var cronHydrationJob: Job? = null
+    private var triggerHydrationJob: Job? = null
+    private var baselineSeedJob: Job? = null
+
+    @Volatile
     private var primaryMachine: MachineEntity? = null
     private var observerJob: Job? = null
 
@@ -167,28 +253,49 @@ class HyloLiveUpdateManager private constructor(
             setShowBadge(false)
         }
 
+        val chatRepliesChannel = NotificationChannel(
+            CHANNEL_CHAT_REPLIES,
+            "Chat Replies",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Replies and side tasks from live active chats while Hylo is in the background."
+            setShowBadge(true)
+        }
+
         val approvalChannel = NotificationChannel(
             CHANNEL_APPROVALS,
-            "Approval & Security Prompts",
+            "Chat Approvals & Prompts",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Alerts when Hermes requests command approval, clarification, or secret input."
+            description = "Command approvals, clarifications, credentials, and browser handoffs from active chats."
             enableVibration(true)
             setShowBadge(true)
         }
 
-        val cronBackgroundChannel = NotificationChannel(
+        val routinesChannel = NotificationChannel(
             CHANNEL_CRON_BACKGROUND,
-            "Cron & Background Results",
+            "Routine Updates",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Notifications when scheduled routines, background tasks, or background replies finish."
+            description = "Specific alerts for scheduled routines and event triggers you choose to follow."
+            setShowBadge(true)
+        }
+
+        val routineApprovalsChannel = NotificationChannel(
+            CHANNEL_ROUTINE_APPROVALS,
+            "Routine Approvals & Prompts",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Approval, clarification, credential, and browser takeover prompts from routines."
+            enableVibration(true)
             setShowBadge(true)
         }
 
         notificationManager.createNotificationChannel(liveChannel)
+        notificationManager.createNotificationChannel(chatRepliesChannel)
         notificationManager.createNotificationChannel(approvalChannel)
-        notificationManager.createNotificationChannel(cronBackgroundChannel)
+        notificationManager.createNotificationChannel(routinesChannel)
+        notificationManager.createNotificationChannel(routineApprovalsChannel)
     }
 
     fun startObserving() {
@@ -198,13 +305,57 @@ class HyloLiveUpdateManager private constructor(
         observerJob = scope.launch {
             launch {
                 machineDao.observePrimaryMachine().collect { machine ->
+                    val previousMachineId = primaryMachine?.machineId
                     primaryMachine = machine
+                    if (machine != null && machine.machineId != previousMachineId) {
+                        if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected) {
+                            launchBaselineSeed(machine)
+                        }
+                    }
+                }
+            }
+            sessionSummaryDao?.let { dao ->
+                launch {
+                    machineDao.observePrimaryMachine()
+                        .map { it?.machineId }
+                        .distinctUntilChanged()
+                        .flatMapLatest { machineId ->
+                            if (machineId.isNullOrBlank()) {
+                                flowOf(emptyList())
+                            } else {
+                                dao.observeActiveRosterAllProfiles(machineId)
+                            }
+                        }
+                        .collect { rows ->
+                            val nextRoutineIds = HashSet<String>()
+                            for (row in rows) {
+                                if (isRoutineSource(row.source) || isRoutineSessionId(row.sessionId)) {
+                                    nextRoutineIds.add(row.sessionId)
+                                    val cleanTitle = row.title.trim()
+                                    if (cleanTitle.isNotEmpty() && !routineSessionMetaById.containsKey(row.sessionId)) {
+                                        routineSessionMetaById[row.sessionId] = RoutineSessionMeta(
+                                            routineKey = null,
+                                            routineName = cleanTitle,
+                                            profileName = row.profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME },
+                                        )
+                                    }
+                                }
+                            }
+                            dbRoutineSessionIds.clear()
+                            dbRoutineSessionIds.addAll(nextRoutineIds)
+                        }
                 }
             }
             preferencesRepository?.let { repo ->
                 launch {
                     repo.preferences.collect { prefs ->
-                        cronNotificationsEnabled.set(prefs.cronNotificationsEnabled)
+                        val previous = preferencesRef.getAndSet(prefs)
+                        if (
+                            previous.chatApprovalsNotificationsEnabled != prefs.chatApprovalsNotificationsEnabled ||
+                            previous.routineApprovalsNotificationsEnabled != prefs.routineApprovalsNotificationsEnabled
+                        ) {
+                            syncApprovalAlerts(latestPendingRequests)
+                        }
                     }
                 }
             }
@@ -219,8 +370,14 @@ class HyloLiveUpdateManager private constructor(
             }
             launch {
                 gatewaySessionEngine.connectionState.collect { status ->
-                    if (status is ConnectionStatus.Disconnected || status is ConnectionStatus.ReauthRequired) {
-                        clearLiveUpdate()
+                    when (status) {
+                        is ConnectionStatus.Connected -> {
+                            primaryMachine?.let { launchBaselineSeed(it) }
+                        }
+                        is ConnectionStatus.Disconnected,
+                        is ConnectionStatus.ReauthRequired,
+                        -> clearLiveUpdate()
+                        else -> Unit
                     }
                 }
             }
@@ -243,7 +400,7 @@ class HyloLiveUpdateManager private constructor(
                 notifiedRequestIds.clear()
             } else {
                 latestPendingRequests.forEach { req ->
-                    if (req.id !in notifiedRequestIds) {
+                    if (req.id !in notifiedRequestIds && shouldPostApprovalAlert(req)) {
                         postApprovalAlert(req)
                         notifiedRequestIds.add(req.id)
                     }
@@ -268,21 +425,33 @@ class HyloLiveUpdateManager private constructor(
                     ?.profileName
                     ?.takeIf { it.isNotBlank() }
             }
+            ?: routineSessionMetaById[sessionId]?.profileName?.takeIf { it.isNotBlank() }
             ?: fallbackProfile
 
         when (event) {
             is GatewayEvent.MessageStart -> {
                 if (sessionId.isBlank()) return
                 val existingSubagents = synchronized(runLock) { activeRuns[sessionId]?.activeSubagentIds?.size ?: 0 }
+                val hintRoutine = isRoutineHint(event.payload.displayKind) ||
+                    isRoutineHint(event.payload.notificationCategory)
+                val routineMeta = routineSessionMetaById[sessionId]
+                val isRoutine = hintRoutine || isRoutineSession(sessionId, extraHint = null)
+                val resolvedTitle = when {
+                    routineMeta != null && routineMeta.routineName.isNotBlank() ->
+                        "@$profile · ${routineMeta.routineName}"
+                    else -> "@$profile · Working"
+                }
                 val snapshot = LiveTurnSnapshot(
                     machineId = machineId,
                     profileName = profile,
                     sessionId = sessionId,
-                    title = "@$profile · Working",
+                    title = resolvedTitle,
                     stage = LiveTurnStage.THINKING,
                     detail = event.payload.displayText?.takeIf { it.isNotBlank() } ?: "Thinking…",
                     progress = LiveTurnStage.THINKING.defaultProgress,
                     activeSubagents = existingSubagents,
+                    isRoutine = isRoutine,
+                    routineKey = routineMeta?.routineKey,
                 )
                 publishLiveUpdateForSession(sessionId, snapshot)
             }
@@ -294,6 +463,8 @@ class HyloLiveUpdateManager private constructor(
                     profileName = profile,
                     sessionId = targetKey,
                     title = "@$profile · Working",
+                    isRoutine = isRoutineSession(targetKey),
+                    routineKey = routineSessionMetaById[targetKey]?.routineKey,
                 )
                 val nextCount = current.toolCount + 1
                 val updated = current.copy(
@@ -341,6 +512,10 @@ class HyloLiveUpdateManager private constructor(
                     activeRuns[targetKey] = current.copy(
                         snapshot = nextSnapshot,
                         previewTextTail = mergedTail,
+                        hasActiveMainTurn = true,
+                        parentStage = LiveTurnStage.STREAMING,
+                        parentDetail = if (stageChanged) nextSnapshot.detail else current.parentDetail,
+                        parentProgress = if (stageChanged) nextSnapshot.progress else current.parentProgress,
                     )
                     if (stageChanged) {
                         refreshPrimaryActiveTurnLocked()
@@ -381,12 +556,13 @@ class HyloLiveUpdateManager private constructor(
                     payload.status in setOf("completed", "failed", "error", "interrupted", "timeout")
 
                 var shouldClear = false
+                var deferredReply: Triple<String, String, LiveTurnSnapshot>? = null
                 var snapshotToPublish: LiveTurnSnapshot? = null
                 var notificationIdToPublish = LIVE_UPDATE_NOTIFICATION_ID
 
                 synchronized(runLock) {
                     val existing = activeRuns[targetKey]
-                    val subIds = existing?.activeSubagentIds ?: LinkedHashSet()
+                    val subIds = existing?.activeSubagentIds?.let { LinkedHashSet(it) } ?: LinkedHashSet()
                     if (isCompleted) {
                         if (!subIds.remove(subKey) && subIds.isNotEmpty() &&
                             payload.subagentId.isNullOrBlank() && payload.delegationId.isNullOrBlank() && payload.childSessionId.isNullOrBlank()
@@ -398,8 +574,6 @@ class HyloLiveUpdateManager private constructor(
                                 }
                             }
                         }
-                    } else if (event.kind == GatewayEvent.EVENT_SUBAGENT_START || subIds.isEmpty()) {
-                        subIds.add(subKey)
                     } else {
                         subIds.add(subKey)
                     }
@@ -409,10 +583,52 @@ class HyloLiveUpdateManager private constructor(
                         profileName = profile,
                         sessionId = targetKey.takeUnless { it == "_subagent" }.orEmpty(),
                         title = "@$profile · Subagent",
+                        isRoutine = isRoutineSession(targetKey),
+                        routineKey = routineSessionMetaById[targetKey]?.routineKey,
                     )
+                    val parentActive = existing?.hasActiveMainTurn ?: false
+                    val savedParentStage = existing?.parentStage ?: base.stage
+                    val savedParentDetail = existing?.parentDetail ?: base.detail
+                    val savedParentProgress = existing?.parentProgress ?: base.progress
 
-                    if (isCompleted && subIds.isEmpty() && base.stage == LiveTurnStage.SUBAGENT) {
-                        shouldClear = true
+                    if (isCompleted && subIds.isEmpty()) {
+                        if (!parentActive) {
+                            shouldClear = true
+                            val replySummary = existing?.pendingReplySummary
+                            if (!replySummary.isNullOrBlank()) {
+                                deferredReply = Triple(
+                                    existing.pendingReplyTitle?.takeIf { it.isNotBlank() } ?: "Hermes replied",
+                                    replySummary,
+                                    base,
+                                )
+                            }
+                        } else {
+                            val restoredStage = if (savedParentStage == LiveTurnStage.SUBAGENT) {
+                                LiveTurnStage.THINKING
+                            } else {
+                                savedParentStage
+                            }
+                            val restoredSnapshot = base.copy(
+                                stage = restoredStage,
+                                detail = savedParentDetail.ifBlank { "Working…" },
+                                progress = savedParentProgress,
+                                activeSubagents = 0,
+                            )
+                            val nid = existing.notificationId
+                            activeRuns[targetKey] = LiveRunEntry(
+                                notificationId = nid,
+                                snapshot = restoredSnapshot,
+                                activeSubagentIds = subIds,
+                                previewTextTail = existing.previewTextTail,
+                                hasActiveMainTurn = true,
+                                parentStage = restoredStage,
+                                parentDetail = restoredSnapshot.detail,
+                                parentProgress = restoredSnapshot.progress,
+                            )
+                            notificationIdToPublish = nid
+                            snapshotToPublish = restoredSnapshot
+                            refreshPrimaryActiveTurnLocked()
+                        }
                     } else {
                         val goalSnippet = payload.goal.takeIf { it.isNotBlank() }?.take(64)
                             ?: payload.toolName?.let { "Tool: $it" }
@@ -429,6 +645,12 @@ class HyloLiveUpdateManager private constructor(
                             snapshot = updated,
                             activeSubagentIds = subIds,
                             previewTextTail = existing?.previewTextTail.orEmpty(),
+                            hasActiveMainTurn = parentActive,
+                            parentStage = savedParentStage,
+                            parentDetail = savedParentDetail,
+                            parentProgress = savedParentProgress,
+                            pendingReplyTitle = existing?.pendingReplyTitle,
+                            pendingReplySummary = existing?.pendingReplySummary,
                         )
                         notificationIdToPublish = nid
                         snapshotToPublish = updated
@@ -439,6 +661,22 @@ class HyloLiveUpdateManager private constructor(
                 val toPublish = snapshotToPublish
                 if (shouldClear) {
                     clearSessionLiveUpdate(targetKey)
+                    val deferred = deferredReply
+                    if (deferred != null) {
+                        val resolvedMachineId = deferred.third.machineId.ifBlank { machineId }
+                        val resolvedProfile = deferred.third.profileName.ifBlank { profile }
+                        val resolvedSessionId = deferred.third.sessionId.ifBlank { targetKey }
+                        maybePostSessionReplyNotification(
+                            machineId = resolvedMachineId,
+                            profileName = resolvedProfile,
+                            sessionId = resolvedSessionId,
+                            title = deferred.first,
+                            summary = deferred.second,
+                            isRoutineHint = deferred.third.isRoutine,
+                            routineKeyHint = deferred.third.routineKey,
+                            isFailure = false,
+                        )
+                    }
                 } else if (toPublish != null) {
                     notifyLiveUpdate(notificationIdToPublish, toPublish)
                 }
@@ -446,110 +684,153 @@ class HyloLiveUpdateManager private constructor(
 
             is GatewayEvent.MessageComplete -> {
                 val targetKey = sessionId.ifBlank { primaryActiveSessionKey() } ?: return
-                val current = synchronized(runLock) { activeRuns[targetKey] } ?: return
-                if (current.activeSubagentIds.isEmpty()) {
-                    clearSessionLiveUpdate(targetKey)
+                var removedNotificationId: Int? = null
+                var replyPayload: Pair<LiveTurnSnapshot, Pair<String, String>>? = null
+                var snapshotToNotify: Pair<Int, LiveTurnSnapshot>? = null
+                val isFailure = !event.payload.error.isNullOrBlank() || isFailureStatus(event.payload.status)
+
+                synchronized(runLock) {
+                    val current = activeRuns[targetKey] ?: return
                     val resolvedMachineId = current.snapshot.machineId.ifBlank { machineId }
                     val resolvedProfile = current.snapshot.profileName.ifBlank { profile }
                     val resolvedSessionId = current.snapshot.sessionId.ifBlank { targetKey }
-                    if (
-                        !appInForeground.get() &&
-                        resolvedMachineId.isNotBlank() &&
+                    val canNotifyReply = resolvedMachineId.isNotBlank() &&
                         resolvedSessionId.isNotBlank() &&
                         event.payload.paused != true &&
-                        event.payload.error.isNullOrBlank() &&
-                        cronNotificationsEnabled.get() &&
-                        canPostNotifications(context)
-                    ) {
-                        val summary = stripMarkdownForNotification(
+                        event.payload.error.isNullOrBlank()
+                    val summary = if (canNotifyReply) {
+                        stripMarkdownForNotification(
                             event.payload.text.ifBlank { current.previewTextTail },
                         ).ifBlank { "Reply ready." }
-                        ensureChannelsCreated()
-                        val notifId = completionNotificationId("reply:$resolvedMachineId:$resolvedSessionId")
-                        val notification = buildBackgroundReplyNotification(
-                            machineId = resolvedMachineId,
-                            profileName = resolvedProfile,
-                            sessionId = resolvedSessionId,
-                            title = current.snapshot.title.ifBlank { "Hermes replied" },
-                            summary = summary,
-                            notificationId = notifId,
-                        )
-                        notificationManager.notify(notifId, notification)
+                    } else {
+                        null
                     }
-                } else {
-                    publishLiveUpdateForSession(
-                        targetKey,
-                        current.snapshot.copy(
+
+                    if (current.activeSubagentIds.isEmpty()) {
+                        activeRuns.remove(targetKey)
+                        refreshPrimaryActiveTurnLocked()
+                        removedNotificationId = current.notificationId
+                        if (summary != null) {
+                            val resolvedSnapshot = current.snapshot.copy(
+                                machineId = resolvedMachineId,
+                                profileName = resolvedProfile,
+                                sessionId = resolvedSessionId,
+                            )
+                            replyPayload = resolvedSnapshot to (
+                                current.snapshot.title.ifBlank { "Hermes replied" } to summary
+                                )
+                        }
+                    } else {
+                        val pendingTitle = current.snapshot.title.ifBlank { "Hermes replied" }
+                        val updatedSnapshot = current.snapshot.copy(
                             stage = LiveTurnStage.SUBAGENT,
                             detail = "${current.activeSubagentIds.size} subagent(s) still running",
                             progress = LiveTurnStage.SUBAGENT.defaultProgress,
-                        ),
-                    )
+                        )
+                        activeRuns[targetKey] = current.copy(
+                            snapshot = updatedSnapshot,
+                            hasActiveMainTurn = false,
+                            pendingReplyTitle = pendingTitle,
+                            pendingReplySummary = summary,
+                        )
+                        refreshPrimaryActiveTurnLocked()
+                        snapshotToNotify = current.notificationId to updatedSnapshot
+                    }
+                }
+
+                if (removedNotificationId != null) {
+                    cancelPendingLiveUpdate(removedNotificationId)
+                    notificationManager.cancel(removedNotificationId)
+                    val reply = replyPayload
+                    if (reply != null) {
+                        val snap = reply.first
+                        maybePostSessionReplyNotification(
+                            machineId = snap.machineId,
+                            profileName = snap.profileName,
+                            sessionId = snap.sessionId,
+                            title = reply.second.first,
+                            summary = reply.second.second,
+                            isRoutineHint = snap.isRoutine,
+                            routineKeyHint = snap.routineKey,
+                            isFailure = isFailure,
+                        )
+                    }
+                } else if (snapshotToNotify != null) {
+                    notifyLiveUpdate(snapshotToNotify.first, snapshotToNotify.second)
                 }
             }
 
             is GatewayEvent.BackgroundComplete -> {
-                if (appInForeground.get() || !cronNotificationsEnabled.get() || !canPostNotifications(context)) return
+                if (appInForeground.get() || !canPostNotifications(context)) return
+                val isRoutine = isRoutineSession(sessionId)
+                val routineMeta = sessionId.takeIf { it.isNotBlank() }?.let { routineSessionMetaById[it] }
+                val prefs = preferencesRef.get()
+                if (isRoutine) {
+                    if (!prefs.shouldNotifyRoutine(routineMeta?.routineKey, isFailure = false)) return
+                } else {
+                    if (!prefs.chatRepliesNotificationsEnabled) return
+                }
+
                 ensureChannelsCreated()
                 val summary = stripMarkdownForNotification(event.payload.text)
                     .ifBlank { stripMarkdownForNotification(event.payload.question.orEmpty()) }
                     .ifBlank { "Background task finished." }
-                val tapIntent = if (machineId.isNotBlank() && sessionId.isNotBlank()) {
+                val questionSnippet = stripMarkdownForNotification(
+                    event.payload.question.orEmpty(),
+                    maxChars = 48,
+                )
+                val resolvedTitle = when {
+                    routineMeta != null && routineMeta.routineName.isNotBlank() ->
+                        "@$profile · ${routineMeta.routineName}"
+                    questionSnippet.isNotBlank() -> "@$profile · $questionSnippet"
+                    else -> "@$profile · Background task"
+                }
+                val tapIntent = if (machineId.isNotBlank() && sessionId.isNotBlank() && !sessionId.startsWith("cron_output:")) {
                     HyloSystemIntents.openSessionIntent(
                         context = context,
                         machineId = machineId,
                         profileName = profile,
                         sessionId = sessionId,
-                        title = "Background task complete",
+                        title = resolvedTitle,
                     )
                 } else {
-                    HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.CHATS)
+                    HyloSystemIntents.openDestinationIntent(
+                        context,
+                        if (isRoutine) TopLevelDestination.ROUTINES else TopLevelDestination.CHATS,
+                    )
                 }
+                val channelId = if (isRoutine) CHANNEL_CRON_BACKGROUND else CHANNEL_CHAT_REPLIES
+                val groupKey = if (isRoutine) GROUP_ROUTINES else GROUP_CHAT_REPLIES
                 val notifId = completionNotificationId(
                     "bg:${event.payload.taskId.ifBlank { sessionId.ifBlank { "default" } }}",
                 )
                 notificationManager.notify(
                     notifId,
-                    buildCronBackgroundAlertNotification(
-                        title = "Background task complete",
+                    buildStatusAlertNotification(
+                        channelId = channelId,
+                        title = resolvedTitle,
                         body = summary,
                         tapIntent = tapIntent,
                         notificationId = notifId,
+                        groupKey = groupKey,
                         onlyAlertOnce = true,
                     ),
                 )
             }
 
             is GatewayEvent.CronChanged -> {
-                if (appInForeground.get() || !cronNotificationsEnabled.get() || !canPostNotifications(context)) return
-                val now = monotonicClockMs()
-                val previous = lastCronAlertAtMs.get()
-                if (previous != Long.MIN_VALUE && (now - previous) < CRON_ALERT_MIN_INTERVAL_MS) {
-                    return
-                }
-                if (!lastCronAlertAtMs.compareAndSet(previous, now)) {
-                    return
-                }
-                ensureChannelsCreated()
-                val profileSummary = event.payload.profiles
-                    ?.filter { it.isNotBlank() }
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.joinToString(", ")
-                val body = if (profileSummary != null) {
-                    "Updated scheduled routine activity for $profileSummary."
-                } else {
-                    "Scheduled routine activity updated. Open Routines to inspect."
-                }
-                val tapIntent = HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
-                notificationManager.notify(
-                    CRON_CHANGED_NOTIFICATION_ID,
-                    buildCronBackgroundAlertNotification(
-                        title = "Scheduled routine update",
-                        body = body,
-                        tapIntent = tapIntent,
-                        notificationId = CRON_CHANGED_NOTIFICATION_ID,
-                        onlyAlertOnce = true,
-                    ),
+                handleCronChangedEvent(
+                    machine = machine,
+                    fallbackProfile = fallbackProfile,
+                    payload = event.payload,
+                )
+            }
+
+            is GatewayEvent.TriggersChanged -> {
+                handleTriggersChangedEvent(
+                    machine = machine,
+                    fallbackProfile = fallbackProfile,
+                    payload = event.payload,
                 )
             }
 
@@ -565,28 +846,726 @@ class HyloLiveUpdateManager private constructor(
         }
     }
 
+    private fun maybePostSessionReplyNotification(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        title: String,
+        summary: String,
+        isRoutineHint: Boolean,
+        routineKeyHint: String?,
+        isFailure: Boolean,
+    ) {
+        if (appInForeground.get() || !canPostNotifications(context)) return
+        if (machineId.isBlank() || sessionId.isBlank()) return
+
+        val routineMeta = routineSessionMetaById[sessionId]
+        val isRoutine = isRoutineHint || isRoutineSession(sessionId)
+        val prefs = preferencesRef.get()
+
+        if (isRoutine) {
+            val routineKey = routineKeyHint ?: routineMeta?.routineKey
+            if (!prefs.shouldNotifyRoutine(routineKey, isFailure = isFailure)) return
+            val dedupKey = "routine_reply:$machineId:$sessionId"
+            if (!markRunNotified(dedupKey)) return
+            ensureChannelsCreated()
+            val resolvedName = routineMeta?.routineName?.takeIf { it.isNotBlank() }
+                ?: title.removePrefix("@$profileName · ").ifBlank { "Routine" }
+            val formattedTitle = formatRoutineNotificationTitle(
+                profileName = profileName,
+                routineName = resolvedName,
+                isFailure = isFailure,
+            )
+            val tapIntent = if (!sessionId.startsWith("cron_output:")) {
+                HyloSystemIntents.openSessionIntent(
+                    context = context,
+                    machineId = machineId,
+                    profileName = profileName,
+                    sessionId = sessionId,
+                    title = resolvedName,
+                )
+            } else {
+                HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
+            }
+            val notifId = routineNotificationId(dedupKey)
+            notificationManager.notify(
+                notifId,
+                buildStatusAlertNotification(
+                    channelId = CHANNEL_CRON_BACKGROUND,
+                    title = formattedTitle,
+                    body = summary,
+                    tapIntent = tapIntent,
+                    notificationId = notifId,
+                    groupKey = GROUP_ROUTINES,
+                    onlyAlertOnce = true,
+                ),
+            )
+            return
+        }
+
+        if (!prefs.chatRepliesNotificationsEnabled) return
+        ensureChannelsCreated()
+        val notifId = completionNotificationId("reply:$machineId:$sessionId")
+        val notification = buildBackgroundReplyNotification(
+            machineId = machineId,
+            profileName = profileName,
+            sessionId = sessionId,
+            title = title,
+            summary = summary,
+            notificationId = notifId,
+        )
+        notificationManager.notify(notifId, notification)
+    }
+
+    private fun handleCronChangedEvent(
+        machine: MachineEntity?,
+        fallbackProfile: String,
+        payload: CronChangedPayload,
+    ) {
+        val hasDirectRoutineDetails = !payload.jobId.isNullOrBlank() || !payload.jobName.isNullOrBlank()
+        if (hasDirectRoutineDetails) {
+            handleEnrichedCronChanged(machine, fallbackProfile, payload)
+            return
+        }
+        // Stock gateway payload only contains `profiles` / `broadcast_id`.
+        // Never post a vague "Scheduled routine update" notification — instead hydrate
+        // specific finished/failed routine runs via REST + inbox.list against our baseline.
+        if (machine == null || restClient == null) return
+        synchronized(routineLock) {
+            payload.profiles
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.let { pendingCronProfiles.addAll(it) }
+            cronHydrationJob?.cancel()
+            cronHydrationJob = scope.launch {
+                if (routineHydrationDebounceMs > 0L) {
+                    delay(routineHydrationDebounceMs)
+                }
+                val profilesFilter = synchronized(routineLock) {
+                    val snapshot = pendingCronProfiles.toSet()
+                    pendingCronProfiles.clear()
+                    snapshot
+                }
+                hydrateAndNotifyCronChanges(machine, profilesFilter)
+            }
+        }
+    }
+
+    private fun handleEnrichedCronChanged(
+        machine: MachineEntity?,
+        fallbackProfile: String,
+        payload: CronChangedPayload,
+    ) {
+        val normalizedAction = payload.action?.trim()?.lowercase().orEmpty()
+        val normalizedStatus = payload.status?.trim()?.lowercase().orEmpty()
+        if (normalizedAction in NON_RUN_ACTIONS || normalizedStatus in IN_PROGRESS_STATUSES) {
+            return
+        }
+
+        val resolvedProfile = payload.profile?.trim()?.takeIf { it.isNotBlank() }
+            ?: payload.profiles?.firstOrNull { it.isNotBlank() }?.trim()
+            ?: fallbackProfile
+        val resolvedJobId = payload.jobId?.trim().orEmpty()
+        val resolvedName = payload.jobName?.trim()?.takeIf { it.isNotBlank() }
+            ?: resolvedJobId.ifBlank { "Scheduled routine" }
+        val routineKey = resolvedJobId.takeIf { it.isNotBlank() }?.let {
+            RoutineNotificationKey.cron(resolvedProfile, it)
+        }
+        val runSessionId = payload.runSessionId?.trim()?.takeIf { it.isNotBlank() }
+            ?: payload.sessionId?.trim()?.takeIf { it.isNotBlank() }
+        if (!runSessionId.isNullOrBlank()) {
+            recordRoutineSessionMeta(
+                sessionId = runSessionId,
+                routineKey = routineKey,
+                routineName = resolvedName,
+                profileName = resolvedProfile,
+            )
+        }
+
+        if (appInForeground.get() || !canPostNotifications(context)) return
+
+        val isFailure = !payload.error.isNullOrBlank() || isFailureStatus(normalizedStatus)
+        val prefs = preferencesRef.get()
+        if (!prefs.shouldNotifyRoutine(routineKey, isFailure = isFailure)) return
+
+        val runToken = payload.executionId?.takeIf { it.isNotBlank() }
+            ?: runSessionId
+            ?: payload.broadcastId?.takeIf { it.isNotBlank() }
+            ?: normalizedStatus.ifBlank { "run" }
+        val dedupKey = "cron:${RoutineNotificationKey.normalizeProfile(resolvedProfile)}:${resolvedJobId.ifBlank { resolvedName }}:$runToken"
+        if (!markRunNotified(dedupKey)) return
+
+        val body = if (isFailure) {
+            stripMarkdownForNotification(payload.error.orEmpty())
+                .ifBlank { stripMarkdownForNotification(payload.preview.orEmpty()) }
+                .ifBlank { "Routine run failed." }
+        } else {
+            stripMarkdownForNotification(payload.preview.orEmpty())
+                .ifBlank { "Completed." }
+        }
+        postRoutineRunNotification(
+            machineId = machine?.machineId.orEmpty(),
+            profileName = resolvedProfile,
+            routineName = resolvedName,
+            body = body,
+            isFailure = isFailure,
+            runSessionId = runSessionId,
+            dedupKey = dedupKey,
+        )
+    }
+
+    private fun handleTriggersChangedEvent(
+        machine: MachineEntity?,
+        fallbackProfile: String,
+        payload: TriggersChangedPayload,
+    ) {
+        val hasDirectDetails = !payload.triggerId.isNullOrBlank() || !payload.triggerName.isNullOrBlank()
+        if (hasDirectDetails) {
+            handleEnrichedTriggersChanged(machine, fallbackProfile, payload)
+            return
+        }
+        if (machine == null || restClient == null) return
+        synchronized(routineLock) {
+            payload.profiles
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.let { pendingTriggerProfiles.addAll(it) }
+            triggerHydrationJob?.cancel()
+            triggerHydrationJob = scope.launch {
+                if (routineHydrationDebounceMs > 0L) {
+                    delay(routineHydrationDebounceMs)
+                }
+                val profilesFilter = synchronized(routineLock) {
+                    val snapshot = pendingTriggerProfiles.toSet()
+                    pendingTriggerProfiles.clear()
+                    snapshot
+                }
+                hydrateAndNotifyTriggerChanges(machine, profilesFilter)
+            }
+        }
+    }
+
+    private fun handleEnrichedTriggersChanged(
+        machine: MachineEntity?,
+        fallbackProfile: String,
+        payload: TriggersChangedPayload,
+    ) {
+        val normalizedAction = payload.action?.trim()?.lowercase().orEmpty()
+        val normalizedStatus = payload.status?.trim()?.lowercase().orEmpty()
+        if (normalizedAction in NON_RUN_ACTIONS || normalizedStatus in IN_PROGRESS_STATUSES) {
+            return
+        }
+
+        val resolvedProfile = payload.profile?.trim()?.takeIf { it.isNotBlank() }
+            ?: payload.profiles?.firstOrNull { it.isNotBlank() }?.trim()
+            ?: fallbackProfile
+        val resolvedTriggerId = payload.triggerId?.trim().orEmpty()
+        val resolvedName = payload.triggerName?.trim()?.takeIf { it.isNotBlank() }
+            ?: resolvedTriggerId.ifBlank { "Event trigger" }
+        val routineKey = resolvedTriggerId.takeIf { it.isNotBlank() }?.let {
+            RoutineNotificationKey.trigger(resolvedProfile, it)
+        }
+        val runSessionId = payload.runSessionId?.trim()?.takeIf { it.isNotBlank() }
+            ?: payload.sessionId?.trim()?.takeIf { it.isNotBlank() }
+        if (!runSessionId.isNullOrBlank()) {
+            recordRoutineSessionMeta(
+                sessionId = runSessionId,
+                routineKey = routineKey,
+                routineName = resolvedName,
+                profileName = resolvedProfile,
+            )
+        }
+
+        if (appInForeground.get() || !canPostNotifications(context)) return
+
+        val isFailure = !payload.error.isNullOrBlank() || isFailureStatus(normalizedStatus)
+        val prefs = preferencesRef.get()
+        if (!prefs.shouldNotifyRoutine(routineKey, isFailure = isFailure)) return
+
+        val runToken = payload.deliveryId?.takeIf { it.isNotBlank() }
+            ?: runSessionId
+            ?: payload.broadcastId?.takeIf { it.isNotBlank() }
+            ?: normalizedStatus.ifBlank { "delivery" }
+        val dedupKey = "trigger:${RoutineNotificationKey.normalizeProfile(resolvedProfile)}:${resolvedTriggerId.ifBlank { resolvedName }}:$runToken"
+        if (!markRunNotified(dedupKey)) return
+
+        val body = if (isFailure) {
+            stripMarkdownForNotification(payload.error.orEmpty())
+                .ifBlank { stripMarkdownForNotification(payload.preview.orEmpty()) }
+                .ifBlank { "Trigger run failed." }
+        } else {
+            stripMarkdownForNotification(payload.preview.orEmpty())
+                .ifBlank { "Triggered and completed." }
+        }
+        postRoutineRunNotification(
+            machineId = machine?.machineId.orEmpty(),
+            profileName = resolvedProfile,
+            routineName = resolvedName,
+            body = body,
+            isFailure = isFailure,
+            runSessionId = runSessionId,
+            dedupKey = dedupKey,
+        )
+    }
+
+    private fun launchBaselineSeed(machine: MachineEntity) {
+        if (restClient == null) return
+        baselineSeedJob?.cancel()
+        baselineSeedJob = scope.launch {
+            seedRoutineBaselines(machine)
+        }
+    }
+
+    internal suspend fun seedRoutineBaselines(machine: MachineEntity) {
+        val client = restClient ?: return
+        try {
+            val jobs = client.listCronJobs(machine, profile = "all")
+            synchronized(routineLock) {
+                val map = cronWatermarksByMachine.getOrPut(machine.machineId) { HashMap() }
+                for (job in jobs) {
+                    val key = RoutineNotificationKey.cron(job.effectiveProfile, job.id)
+                    map[key] = job.toWatermark()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Best-effort baseline seed; offline/legacy hosts stay silent.
+        }
+
+        try {
+            val triggers = client.listEventTriggers(machine, profile = "all").triggers
+            synchronized(routineLock) {
+                val map = triggerWatermarksByMachine.getOrPut(machine.machineId) { HashMap() }
+                for (trigger in triggers) {
+                    val key = RoutineNotificationKey.trigger(trigger.effectiveProfile, trigger.id)
+                    map[key] = trigger.toWatermark()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Hosts without event_triggers_v1 return 404/501 — ignore cleanly.
+        }
+
+        // Seed known routine session metadata from active profile inbox (best-effort).
+        try {
+            val activeProfile = machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+            val inbox = gatewaySessionEngine.sendRpc<InboxListParams, InboxListResult>(
+                machineId = machine.machineId,
+                method = GatewayMethods.INBOX_LIST,
+                params = InboxListParams(profile = activeProfile, limit = 25),
+            )
+            for (item in inbox.items) {
+                if (item.sessionId.isNotBlank()) {
+                    recordRoutineSessionMeta(
+                        sessionId = item.sessionId,
+                        routineKey = item.jobId.takeIf { it.isNotBlank() }?.let {
+                            RoutineNotificationKey.cron(activeProfile, it)
+                        },
+                        routineName = item.jobName.ifBlank { item.jobId },
+                        profileName = activeProfile,
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Ignore when disconnected or unsupported.
+        }
+    }
+
+    internal suspend fun hydrateAndNotifyCronChanges(
+        machine: MachineEntity,
+        profilesFilter: Set<String> = emptySet(),
+    ) {
+        val client = restClient ?: return
+        val jobs = try {
+            client.listCronJobs(machine, profile = "all")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return
+        }
+
+        val changedJobs = ArrayList<Pair<CronJobItem, Boolean>>()
+        synchronized(routineLock) {
+            val existingMap = cronWatermarksByMachine[machine.machineId]
+            if (existingMap == null) {
+                // First time seeing this machine's jobs — seed baseline silently without spamming old runs.
+                val fresh = HashMap<String, CronJobWatermark>(jobs.size)
+                for (job in jobs) {
+                    fresh[RoutineNotificationKey.cron(job.effectiveProfile, job.id)] = job.toWatermark()
+                }
+                cronWatermarksByMachine[machine.machineId] = fresh
+                return
+            }
+
+            val nextKeys = HashSet<String>(jobs.size)
+            for (job in jobs) {
+                val key = RoutineNotificationKey.cron(job.effectiveProfile, job.id)
+                nextKeys.add(key)
+                val prev = existingMap[key]
+                val next = job.toWatermark()
+                existingMap[key] = next
+
+                if (profilesFilter.isNotEmpty() &&
+                    profilesFilter.none { it.equals(job.effectiveProfile, ignoreCase = true) }
+                ) {
+                    continue
+                }
+                if (job.state.equals("running", ignoreCase = true)) {
+                    continue
+                }
+
+                val isFailure = isCronJobFailure(job)
+                val runTimestampAdvanced = !next.lastRunAt.isNullOrBlank() && next.lastRunAt != prev?.lastRunAt
+                val failureNewlyRecorded = isFailure && (
+                    next.failureStreak > (prev?.failureStreak ?: 0) ||
+                        (!next.lastError.isNullOrBlank() && next.lastError != prev?.lastError) ||
+                        (!next.lastDeliveryError.isNullOrBlank() && next.lastDeliveryError != prev?.lastDeliveryError)
+                    )
+                if (runTimestampAdvanced || failureNewlyRecorded) {
+                    changedJobs.add(job to isFailure)
+                }
+            }
+            existingMap.keys.retainAll(nextKeys)
+        }
+
+        if (changedJobs.isEmpty()) return
+        if (appInForeground.get() || !canPostNotifications(context)) return
+
+        val prefs = preferencesRef.get()
+        val inboxCacheByProfile = HashMap<String, List<InboxItem>>()
+
+        for ((job, isFailure) in changedJobs) {
+            val profile = job.effectiveProfile
+            val routineKey = RoutineNotificationKey.cron(profile, job.id)
+            if (!prefs.shouldNotifyRoutine(routineKey, isFailure = isFailure)) {
+                continue
+            }
+
+            val runMarker = job.lastRunAt?.takeIf { it.isNotBlank() }
+                ?: "err:${job.failureStreak}:${job.lastError.orEmpty().hashCode()}"
+            val dedupKey = "cron:${RoutineNotificationKey.normalizeProfile(profile)}:${job.id}:$runMarker"
+            if (!markRunNotified(dedupKey)) continue
+
+            // Hydrate preview text and resumable session ID only for routines that will actually notify.
+            val inboxItems = inboxCacheByProfile.getOrPut(profile) {
+                try {
+                    gatewaySessionEngine.sendRpc<InboxListParams, InboxListResult>(
+                        machineId = machine.machineId,
+                        method = GatewayMethods.INBOX_LIST,
+                        params = InboxListParams(profile = profile, limit = 25),
+                    ).items
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            val matchedInbox = inboxItems.firstOrNull { item ->
+                item.jobId == job.id && !item.running
+            }
+            var preview = matchedInbox?.preview.orEmpty()
+            var runSessionId = matchedInbox?.sessionId?.takeIf { it.isNotBlank() }
+
+            if (preview.isBlank() || runSessionId.isNullOrBlank()) {
+                val latestRun = try {
+                    client.getCronJobRuns(
+                        machine = machine,
+                        jobId = job.id,
+                        profile = profile,
+                        limit = 1,
+                    ).runs.firstOrNull()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                }
+                if (latestRun != null) {
+                    if (preview.isBlank()) {
+                        preview = latestRun.preview.orEmpty()
+                    }
+                    if (runSessionId.isNullOrBlank() && latestRun.canOpenInChat) {
+                        runSessionId = latestRun.id
+                    }
+                }
+            }
+
+            if (!runSessionId.isNullOrBlank()) {
+                recordRoutineSessionMeta(
+                    sessionId = runSessionId,
+                    routineKey = routineKey,
+                    routineName = job.displayTitle,
+                    profileName = profile,
+                )
+            }
+
+            val body = if (isFailure) {
+                stripMarkdownForNotification(
+                    job.lastError?.takeIf { it.isNotBlank() }
+                        ?: job.lastDeliveryError?.takeIf { it.isNotBlank() }
+                        ?: preview,
+                ).ifBlank { "Routine run failed." }
+            } else {
+                stripMarkdownForNotification(preview)
+                    .ifBlank {
+                        val sched = job.scheduleDisplay.trim()
+                        if (sched.isNotEmpty()) "Finished · $sched" else "Finished."
+                    }
+            }
+
+            postRoutineRunNotification(
+                machineId = machine.machineId,
+                profileName = profile,
+                routineName = job.displayTitle,
+                body = body,
+                isFailure = isFailure,
+                runSessionId = runSessionId,
+                dedupKey = dedupKey,
+            )
+        }
+    }
+
+    internal suspend fun hydrateAndNotifyTriggerChanges(
+        machine: MachineEntity,
+        profilesFilter: Set<String> = emptySet(),
+    ) {
+        val client = restClient ?: return
+        val triggers = try {
+            client.listEventTriggers(machine, profile = "all").triggers
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return
+        }
+
+        val changedTriggers = ArrayList<Pair<EventTriggerItem, Boolean>>()
+        synchronized(routineLock) {
+            val existingMap = triggerWatermarksByMachine[machine.machineId]
+            if (existingMap == null) {
+                val fresh = HashMap<String, TriggerWatermark>(triggers.size)
+                for (trigger in triggers) {
+                    fresh[RoutineNotificationKey.trigger(trigger.effectiveProfile, trigger.id)] =
+                        trigger.toWatermark()
+                }
+                triggerWatermarksByMachine[machine.machineId] = fresh
+                return
+            }
+
+            val nextKeys = HashSet<String>(triggers.size)
+            for (trigger in triggers) {
+                val key = RoutineNotificationKey.trigger(trigger.effectiveProfile, trigger.id)
+                nextKeys.add(key)
+                val prev = existingMap[key]
+                val next = trigger.toWatermark()
+                existingMap[key] = next
+
+                if (profilesFilter.isNotEmpty() &&
+                    profilesFilter.none { it.equals(trigger.effectiveProfile, ignoreCase = true) }
+                ) {
+                    continue
+                }
+                val isFailure = isFailureStatus(trigger.lastStatus) || !trigger.lastError.isNullOrBlank()
+                val triggeredAdvanced = !next.lastTriggeredAt.isNullOrBlank() &&
+                    next.lastTriggeredAt != prev?.lastTriggeredAt
+                val errorChanged = isFailure && !next.lastError.isNullOrBlank() && next.lastError != prev?.lastError
+                if (triggeredAdvanced || errorChanged) {
+                    changedTriggers.add(trigger to isFailure)
+                }
+            }
+            existingMap.keys.retainAll(nextKeys)
+        }
+
+        if (changedTriggers.isEmpty()) return
+        if (appInForeground.get() || !canPostNotifications(context)) return
+
+        val prefs = preferencesRef.get()
+        for ((trigger, isFailure) in changedTriggers) {
+            val profile = trigger.effectiveProfile
+            val routineKey = RoutineNotificationKey.trigger(profile, trigger.id)
+            if (!prefs.shouldNotifyRoutine(routineKey, isFailure = isFailure)) continue
+
+            val marker = trigger.lastTriggeredAt?.takeIf { it.isNotBlank() }
+                ?: "err:${trigger.lastError.orEmpty().hashCode()}"
+            val dedupKey = "trigger:${RoutineNotificationKey.normalizeProfile(profile)}:${trigger.id}:$marker"
+            if (!markRunNotified(dedupKey)) continue
+
+            val latestDelivery = try {
+                client.listEventTriggerDeliveries(machine, trigger.id, limit = 1)
+                    .deliveries
+                    .firstOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+
+            val runSessionId = latestDelivery?.runSessionId?.takeIf { it.isNotBlank() }
+            if (!runSessionId.isNullOrBlank()) {
+                recordRoutineSessionMeta(
+                    sessionId = runSessionId,
+                    routineKey = routineKey,
+                    routineName = trigger.displayTitle,
+                    profileName = profile,
+                )
+            }
+
+            val effectiveFailure = isFailure || isFailureStatus(latestDelivery?.status)
+            val body = if (effectiveFailure) {
+                stripMarkdownForNotification(
+                    trigger.lastError?.takeIf { it.isNotBlank() }
+                        ?: latestDelivery?.reason?.takeIf { it.isNotBlank() }
+                        ?: latestDelivery?.summary.orEmpty(),
+                ).ifBlank { "Event trigger failed." }
+            } else {
+                stripMarkdownForNotification(
+                    latestDelivery?.summary?.takeIf { it.isNotBlank() }
+                        ?: latestDelivery?.reason.orEmpty(),
+                ).ifBlank { "Triggered via ${trigger.sourceDisplayLabel.lowercase()}." }
+            }
+
+            postRoutineRunNotification(
+                machineId = machine.machineId,
+                profileName = profile,
+                routineName = trigger.displayTitle,
+                body = body,
+                isFailure = effectiveFailure,
+                runSessionId = runSessionId,
+                dedupKey = dedupKey,
+            )
+        }
+    }
+
+    private fun postRoutineRunNotification(
+        machineId: String,
+        profileName: String,
+        routineName: String,
+        body: String,
+        isFailure: Boolean,
+        runSessionId: String?,
+        dedupKey: String,
+    ) {
+        ensureChannelsCreated()
+        val title = formatRoutineNotificationTitle(
+            profileName = profileName,
+            routineName = routineName,
+            isFailure = isFailure,
+        )
+        val canOpenSession = machineId.isNotBlank() &&
+            !runSessionId.isNullOrBlank() &&
+            !runSessionId.startsWith("cron_output:")
+        val tapIntent = if (canOpenSession) {
+            HyloSystemIntents.openSessionIntent(
+                context = context,
+                machineId = machineId,
+                profileName = profileName,
+                sessionId = runSessionId.orEmpty(),
+                title = routineName,
+            )
+        } else {
+            HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
+        }
+        val notifId = routineNotificationId(dedupKey)
+        notificationManager.notify(
+            notifId,
+            buildStatusAlertNotification(
+                channelId = CHANNEL_CRON_BACKGROUND,
+                title = title,
+                body = body,
+                tapIntent = tapIntent,
+                notificationId = notifId,
+                groupKey = GROUP_ROUTINES,
+                onlyAlertOnce = true,
+            ),
+        )
+    }
+
     internal fun syncApprovalAlerts(pendingRequests: List<PendingServerRequest>) {
         synchronized(approvalLock) {
             latestPendingRequests = pendingRequests
-            val currentIds = pendingRequests.mapTo(HashSet()) { it.id }
+            val currentById = pendingRequests.associateBy { it.id }
 
-            // Cancel notifications for answered/dismissed requests.
-            val removed = notifiedRequestIds.filterNot { it in currentIds }
-            removed.forEach { requestId ->
+            // Cancel notifications for answered/dismissed requests OR newly disabled categories.
+            val toCancel = notifiedRequestIds.filter { requestId ->
+                val req = currentById[requestId]
+                req == null || !shouldPostApprovalAlert(req)
+            }
+            toCancel.forEach { requestId ->
                 notificationManager.cancel(approvalNotificationId(requestId))
                 notifiedRequestIds.remove(requestId)
             }
 
             if (appInForeground.get()) return
 
-            // Notify any newly arrived interactive requests while backgrounded.
+            // Notify any newly arrived (or newly enabled) interactive requests while backgrounded.
             pendingRequests.forEach { req ->
-                if (req.id !in notifiedRequestIds) {
+                if (req.id !in notifiedRequestIds && shouldPostApprovalAlert(req)) {
                     postApprovalAlert(req)
                     notifiedRequestIds.add(req.id)
                 }
             }
         }
+    }
+
+    private fun shouldPostApprovalAlert(request: PendingServerRequest): Boolean {
+        val prefs = preferencesRef.get()
+        return if (isRoutineRequest(request)) {
+            prefs.routineApprovalsNotificationsEnabled
+        } else {
+            prefs.chatApprovalsNotificationsEnabled
+        }
+    }
+
+    internal fun isRoutineRequest(request: PendingServerRequest): Boolean {
+        val ownerHint = (request.payload as? ServerRequestPayload.Clarify)?.params?.owner
+        return isRoutineSession(request.sessionId, extraHint = ownerHint)
+    }
+
+    internal fun isRoutineSession(
+        sessionId: String,
+        extraHint: String? = null,
+    ): Boolean {
+        if (isRoutineHint(extraHint)) return true
+        if (sessionId.isBlank()) return false
+        if (isRoutineSessionId(sessionId)) return true
+        if (routineSessionMetaById.containsKey(sessionId)) return true
+        if (sessionId in dbRoutineSessionIds) return true
+        val liveRoutine = synchronized(runLock) { activeRuns[sessionId]?.snapshot?.isRoutine == true }
+        return liveRoutine
+    }
+
+    internal fun recordRoutineSessionMeta(
+        sessionId: String,
+        routineKey: String?,
+        routineName: String,
+        profileName: String,
+    ) {
+        if (sessionId.isBlank()) return
+        if (routineSessionMetaById.size >= MAX_TRACKED_ROUTINE_SESSIONS &&
+            !routineSessionMetaById.containsKey(sessionId)
+        ) {
+            val firstKey = routineSessionMetaById.keys.firstOrNull()
+            if (firstKey != null) {
+                routineSessionMetaById.remove(firstKey)
+            }
+        }
+        routineSessionMetaById[sessionId] = RoutineSessionMeta(
+            routineKey = routineKey,
+            routineName = routineName.trim(),
+            profileName = profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME },
+        )
+    }
+
+    private fun markRunNotified(dedupKey: String): Boolean = synchronized(routineLock) {
+        if (dedupKey in notifiedRunKeys) return false
+        notifiedRunKeys.add(dedupKey)
+        while (notifiedRunKeys.size > MAX_NOTIFIED_RUN_KEYS) {
+            val oldest = notifiedRunKeys.firstOrNull() ?: break
+            notifiedRunKeys.remove(oldest)
+        }
+        true
     }
 
     fun publishLiveUpdate(snapshot: LiveTurnSnapshot) {
@@ -599,12 +1578,19 @@ class HyloLiveUpdateManager private constructor(
         synchronized(runLock) {
             val existing = activeRuns[sessionKey]
             notificationId = existing?.notificationId ?: allocateNotificationIdLocked(sessionKey)
-            val subIds = existing?.activeSubagentIds ?: LinkedHashSet()
+            val subIds = existing?.activeSubagentIds?.let { LinkedHashSet(it) } ?: LinkedHashSet()
+            val isParentStage = snapshot.stage != LiveTurnStage.SUBAGENT
             activeRuns[sessionKey] = LiveRunEntry(
                 notificationId = notificationId,
                 snapshot = snapshot,
                 activeSubagentIds = subIds,
                 previewTextTail = existing?.previewTextTail.orEmpty(),
+                hasActiveMainTurn = true,
+                parentStage = if (isParentStage) snapshot.stage else (existing?.parentStage ?: snapshot.stage),
+                parentDetail = if (isParentStage) snapshot.detail else (existing?.parentDetail ?: snapshot.detail),
+                parentProgress = if (isParentStage) snapshot.progress else (existing?.parentProgress ?: snapshot.progress),
+                pendingReplyTitle = null,
+                pendingReplySummary = null,
             )
             refreshPrimaryActiveTurnLocked()
         }
@@ -733,9 +1719,12 @@ class HyloLiveUpdateManager private constructor(
         if (LIVE_UPDATE_NOTIFICATION_ID !in used) {
             return LIVE_UPDATE_NOTIFICATION_ID
         }
+        if (used.size >= LIVE_UPDATE_NOTIFICATION_MAX_ID - LIVE_UPDATE_NOTIFICATION_ID + 1) {
+            return LIVE_UPDATE_NOTIFICATION_ID
+        }
         var candidate = LIVE_UPDATE_NOTIFICATION_ID + 1 + ((sessionKey.hashCode() and 0x7FFF) % 90)
         while (candidate in used) {
-            candidate = if (candidate >= APPROVAL_NOTIFICATION_BASE_ID - 1) {
+            candidate = if (candidate >= LIVE_UPDATE_NOTIFICATION_MAX_ID) {
                 LIVE_UPDATE_NOTIFICATION_ID + 1
             } else {
                 candidate + 1
@@ -746,6 +1735,7 @@ class HyloLiveUpdateManager private constructor(
 
     fun postApprovalAlert(request: PendingServerRequest) {
         if (appInForeground.get() || !canPostNotifications(context)) return
+        if (!shouldPostApprovalAlert(request)) return
         ensureChannelsCreated()
         val notification = buildApprovalNotification(request)
         notificationManager.notify(approvalNotificationId(request.id), notification)
@@ -822,7 +1812,26 @@ class HyloLiveUpdateManager private constructor(
     }
 
     internal fun buildApprovalNotification(request: PendingServerRequest): Notification {
-        val (title, body) = when (val payload = request.payload) {
+        val isRoutine = isRoutineRequest(request)
+        val routineMeta = routineSessionMetaById[request.sessionId]
+        val resolvedProfile = request.sessionId.takeIf { it.isNotBlank() && request.machineId.isNotBlank() }
+            ?.let { sid ->
+                gatewaySessionEngine.getSessionWatermark(request.machineId, sid)
+                    ?.profileName
+                    ?.takeIf { it.isNotBlank() }
+            }
+            ?: (request.transport as? ServerRequestTransport.CanonicalControl)
+                ?.profileName
+                ?.takeIf { it.isNotBlank() }
+            ?: (request.payload as? ServerRequestPayload.BrowserHandoff)
+                ?.params
+                ?.profile
+                ?.takeIf { it.isNotBlank() }
+            ?: routineMeta?.profileName?.takeIf { it.isNotBlank() }
+            ?: primaryMachine?.activeProfileName?.ifBlank { "default" }
+            ?: "default"
+
+        val (baseTitle, body) = when (val payload = request.payload) {
             is ServerRequestPayload.Approval -> {
                 val cmdSnippet = payload.params.command.take(96).ifBlank { payload.params.description.take(96) }
                 "Approval needed" to cmdSnippet.ifBlank { "Hermes requested permission to run a command." }
@@ -853,22 +1862,18 @@ class HyloLiveUpdateManager private constructor(
             }
         }
 
+        val title = when {
+            isRoutine && routineMeta != null && routineMeta.routineName.isNotBlank() ->
+                "@$resolvedProfile · ${routineMeta.routineName} — $baseTitle"
+            isRoutine -> "@$resolvedProfile · Routine — $baseTitle"
+            !resolvedProfile.equals("default", ignoreCase = true) ->
+                "@$resolvedProfile · $baseTitle"
+            else -> baseTitle
+        }
+
         val notifId = approvalNotificationId(request.id)
-        val resolvedProfile = request.sessionId.takeIf { it.isNotBlank() && request.machineId.isNotBlank() }
-            ?.let { sid ->
-                gatewaySessionEngine.getSessionWatermark(request.machineId, sid)
-                    ?.profileName
-                    ?.takeIf { it.isNotBlank() }
-            }
-            ?: (request.transport as? ServerRequestTransport.CanonicalControl)
-                ?.profileName
-                ?.takeIf { it.isNotBlank() }
-            ?: (request.payload as? ServerRequestPayload.BrowserHandoff)
-                ?.params
-                ?.profile
-                ?.takeIf { it.isNotBlank() }
-            ?: primaryMachine?.activeProfileName?.ifBlank { "default" }
-            ?: "default"
+        val channelId = if (isRoutine) CHANNEL_ROUTINE_APPROVALS else CHANNEL_APPROVALS
+        val groupKey = if (isRoutine) GROUP_ROUTINE_APPROVALS else GROUP_CHAT_APPROVALS
         val tapIntent = HyloSystemIntents.openSessionIntent(
             context = context,
             machineId = request.machineId,
@@ -882,13 +1887,14 @@ class HyloLiveUpdateManager private constructor(
             intent = tapIntent,
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup(groupKey)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
@@ -1002,12 +2008,13 @@ class HyloLiveUpdateManager private constructor(
             mutable = true,
         )
 
-        return NotificationCompat.Builder(context, CHANNEL_CRON_BACKGROUND)
+        return NotificationCompat.Builder(context, CHANNEL_CHAT_REPLIES)
             .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(title)
             .setContentText(summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup(GROUP_CHAT_REPLIES)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
@@ -1020,11 +2027,13 @@ class HyloLiveUpdateManager private constructor(
             .build()
     }
 
-    internal fun buildCronBackgroundAlertNotification(
+    internal fun buildStatusAlertNotification(
+        channelId: String,
         title: String,
         body: String,
         tapIntent: Intent,
         notificationId: Int,
+        groupKey: String,
         onlyAlertOnce: Boolean = true,
     ): Notification {
         val contentIntent = HyloSystemIntents.activityPendingIntent(
@@ -1032,20 +2041,40 @@ class HyloLiveUpdateManager private constructor(
             requestCode = notificationId,
             intent = tapIntent,
         )
-        return NotificationCompat.Builder(context, CHANNEL_CRON_BACKGROUND)
+        return NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_hylo_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setGroup(groupKey)
             .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
     }
 
+    internal fun setPreferencesForTest(preferences: UserPreferences) {
+        preferencesRef.set(preferences)
+        syncApprovalAlerts(latestPendingRequests)
+    }
+
+    internal fun setPrimaryMachineForTest(machine: MachineEntity?) {
+        primaryMachine = machine
+    }
+
     internal fun setCronNotificationsEnabledForTest(enabled: Boolean) {
-        cronNotificationsEnabled.set(enabled)
+        val current = preferencesRef.get()
+        preferencesRef.set(
+            current.copy(
+                cronNotificationsEnabled = enabled,
+                routineNotificationMode = if (enabled) {
+                    RoutineNotificationMode.ALL
+                } else {
+                    RoutineNotificationMode.OFF
+                },
+            ),
+        )
     }
 
     fun canPostPromotedLiveUpdates(): Boolean = if (Build.VERSION.SDK_INT >= 36) {
@@ -1054,28 +2083,150 @@ class HyloLiveUpdateManager private constructor(
         canPostNotifications(context)
     }
 
+    private fun CronJobItem.toWatermark(): CronJobWatermark = CronJobWatermark(
+        lastRunAt = lastRunAt?.trim()?.takeIf { it.isNotEmpty() },
+        lastStatus = lastStatus?.trim()?.takeIf { it.isNotEmpty() },
+        lastError = lastError?.trim()?.takeIf { it.isNotEmpty() },
+        lastDeliveryError = lastDeliveryError?.trim()?.takeIf { it.isNotEmpty() },
+        failureStreak = failureStreak,
+        state = state.trim(),
+    )
+
+    private fun EventTriggerItem.toWatermark(): TriggerWatermark = TriggerWatermark(
+        lastTriggeredAt = lastTriggeredAt?.trim()?.takeIf { it.isNotEmpty() },
+        lastStatus = lastStatus?.trim()?.takeIf { it.isNotEmpty() },
+        lastError = lastError?.trim()?.takeIf { it.isNotEmpty() },
+    )
+
     companion object {
         const val CHANNEL_LIVE_UPDATES: String = "hylo_live_updates"
+        const val CHANNEL_CHAT_REPLIES: String = "hylo_chat_replies"
         const val CHANNEL_APPROVALS: String = "hylo_approvals"
         const val CHANNEL_CRON_BACKGROUND: String = "hylo_cron_background"
+        const val CHANNEL_ROUTINES: String = CHANNEL_CRON_BACKGROUND
+        const val CHANNEL_ROUTINE_APPROVALS: String = "hylo_routine_approvals"
+
+        private const val GROUP_CHAT_REPLIES: String = "us.snakepit.hylo.group.CHAT_REPLIES"
+        private const val GROUP_CHAT_APPROVALS: String = "us.snakepit.hylo.group.CHAT_APPROVALS"
+        private const val GROUP_ROUTINES: String = "us.snakepit.hylo.group.ROUTINES"
+        private const val GROUP_ROUTINE_APPROVALS: String = "us.snakepit.hylo.group.ROUTINE_APPROVALS"
+
         const val LIVE_UPDATE_NOTIFICATION_ID: Int = 5100
-        private const val APPROVAL_NOTIFICATION_BASE_ID: Int = 5200
+        internal const val LIVE_UPDATE_NOTIFICATION_MAX_ID: Int = 5199
+        internal const val APPROVAL_NOTIFICATION_BASE_ID: Int = 10_000
         const val CRON_CHANGED_NOTIFICATION_ID: Int = 5300
-        private const val COMPLETION_NOTIFICATION_BASE_ID: Int = 5400
+        internal const val COMPLETION_NOTIFICATION_BASE_ID: Int = 20_000
+        internal const val ROUTINE_NOTIFICATION_BASE_ID: Int = 30_000
         private const val MAX_NOTIFICATION_PREVIEW_CHARS: Int = 240
+        private const val MAX_NOTIFIED_RUN_KEYS: Int = 256
+        private const val MAX_TRACKED_ROUTINE_SESSIONS: Int = 256
         internal const val LIVE_UPDATE_MIN_INTERVAL_MS: Long = 500L
         internal const val CRON_ALERT_MIN_INTERVAL_MS: Long = 2_000L
+        internal const val ROUTINE_HYDRATION_DEBOUNCE_MS: Long = 350L
         private const val EXTRA_REQUEST_PROMOTED_ONGOING: String = "android.requestPromotedOngoing"
 
         private val COLOR_SEGMENT_THINKING: Int = "#6246EA".toColorInt()
         private val COLOR_SEGMENT_TOOLS: Int = "#007A87".toColorInt()
         private val COLOR_SEGMENT_STREAMING: Int = "#1F7A5A".toColorInt()
 
+        private val ROUTINE_SESSION_SOURCES = setOf(
+            "cron",
+            "cron_output",
+            "trigger",
+            "event_trigger",
+            "routine",
+            "automation",
+        )
+
+        private val NON_RUN_ACTIONS = setOf(
+            "created",
+            "updated",
+            "edited",
+            "paused",
+            "resumed",
+            "deleted",
+            "removed",
+            "cancelled",
+            "canceled",
+            "started",
+            "running",
+            "queued",
+            "heartbeat",
+            "schedule_updated",
+            "noop",
+        )
+
+        private val IN_PROGRESS_STATUSES = setOf(
+            "running",
+            "started",
+            "in_progress",
+            "queued",
+            "pending",
+        )
+
+        private val FAILURE_STATUSES = setOf(
+            "error",
+            "failed",
+            "failure",
+            "timeout",
+            "timed_out",
+            "crashed",
+        )
+
         fun approvalNotificationId(requestId: String): Int =
             APPROVAL_NOTIFICATION_BASE_ID + (requestId.hashCode() and 0x0FFF)
 
         fun completionNotificationId(key: String): Int =
             COMPLETION_NOTIFICATION_BASE_ID + (key.hashCode() and 0x0FFF)
+
+        fun routineNotificationId(key: String): Int =
+            ROUTINE_NOTIFICATION_BASE_ID + (key.hashCode() and 0x0FFF)
+
+        internal fun isRoutineSessionId(sessionId: String): Boolean {
+            val lower = sessionId.trim().lowercase()
+            return lower.startsWith("cron_") ||
+                lower.startsWith("cron:") ||
+                lower.startsWith("cron_output:") ||
+                lower.startsWith("trigger_") ||
+                lower.startsWith("trigger:") ||
+                lower.startsWith("routine_") ||
+                lower.startsWith("routine:")
+        }
+
+        internal fun isRoutineSource(source: String?): Boolean =
+            source?.trim()?.lowercase() in ROUTINE_SESSION_SOURCES
+
+        internal fun isRoutineHint(hint: String?): Boolean {
+            val lower = hint?.trim()?.lowercase().orEmpty()
+            if (lower.isEmpty()) return false
+            return lower.contains("cron") ||
+                lower.contains("routine") ||
+                lower.contains("trigger") ||
+                lower.contains("automation")
+        }
+
+        internal fun isFailureStatus(status: String?): Boolean =
+            status?.trim()?.lowercase() in FAILURE_STATUSES
+
+        internal fun isCronJobFailure(job: CronJobItem): Boolean =
+            isFailureStatus(job.lastStatus) ||
+                job.state.equals("error", ignoreCase = true) ||
+                !job.lastError.isNullOrBlank() ||
+                !job.lastDeliveryError.isNullOrBlank()
+
+        internal fun formatRoutineNotificationTitle(
+            profileName: String,
+            routineName: String,
+            isFailure: Boolean,
+        ): String {
+            val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+            val cleanName = routineName.trim().ifBlank { "Routine" }
+            return if (isFailure) {
+                "@$cleanProfile · $cleanName failed"
+            } else {
+                "@$cleanProfile · $cleanName"
+            }
+        }
 
         internal fun stripMarkdownForNotification(
             raw: String,
@@ -1109,6 +2260,25 @@ class HyloLiveUpdateManager private constructor(
                 ) == PackageManager.PERMISSION_GRANTED
             } else {
                 true
+            }
+
+        fun buildChannelSettingsIntent(
+            context: Context,
+            channelId: String,
+        ): Intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        fun buildAppNotificationsSettingsIntent(context: Context): Intent =
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
 
         fun buildPromotedNotificationsSettingsIntent(context: Context): Intent =

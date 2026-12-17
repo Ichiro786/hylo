@@ -3,6 +3,13 @@ package us.snakepit.hylo.core.network
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.protocol.ApprovalRuleCompileRequest
+import us.snakepit.hylo.core.protocol.ApprovalRuleCompileResponse
+import us.snakepit.hylo.core.protocol.ApprovalRuleMutationResponse
+import us.snakepit.hylo.core.protocol.ApprovalRuleSimulateRequest
+import us.snakepit.hylo.core.protocol.ApprovalRuleSimulateResponse
+import us.snakepit.hylo.core.protocol.ApprovalRuleUpsertRequest
+import us.snakepit.hylo.core.protocol.ApprovalRulesListResponse
 import us.snakepit.hylo.core.protocol.AuxiliaryModelsResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStartResponse
 import us.snakepit.hylo.core.protocol.BackgroundActionStatusResponse
@@ -10,6 +17,10 @@ import us.snakepit.hylo.core.protocol.CredentialPoolAddRequest
 import us.snakepit.hylo.core.protocol.CredentialPoolMutationResponse
 import us.snakepit.hylo.core.protocol.CredentialPoolResponse
 import us.snakepit.hylo.core.protocol.GatewayConfigUpdateRequest
+import us.snakepit.hylo.core.protocol.GatewayCloudMachinesResponse
+import us.snakepit.hylo.core.protocol.GatewayOAuthPollResponse
+import us.snakepit.hylo.core.protocol.GatewayOAuthProvidersListResponse
+import us.snakepit.hylo.core.protocol.GatewayOAuthStartResponse
 import us.snakepit.hylo.core.protocol.GatewayOkResponse
 import us.snakepit.hylo.core.protocol.InstalledSkillItem
 import us.snakepit.hylo.core.protocol.McpEnabledToggleRequest
@@ -806,4 +817,213 @@ suspend fun HermesGatewayRestClient.cancelMcpOAuthFlow(
     method = "DELETE",
     bodyFactory = { null },
     serializer = GatewayOkResponse.serializer(),
+)
+
+// ── Phase 4: Deterministic Standing Approval Rules (approval_rules_v1) ──────────────────────────
+
+suspend fun HermesGatewayRestClient.listApprovalRules(
+    machine: MachineEntity,
+    profileName: String,
+): ApprovalRulesListResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules")),
+        method = "GET",
+        bodyFactory = { null },
+        serializer = ApprovalRulesListResponse.serializer(),
+    )
+}
+
+suspend fun HermesGatewayRestClient.createApprovalRule(
+    machine: MachineEntity,
+    profileName: String,
+    request: ApprovalRuleUpsertRequest,
+): ApprovalRuleMutationResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules")),
+        method = "POST",
+        bodyFactory = { encodeJsonBody(ApprovalRuleUpsertRequest.serializer(), request) },
+        serializer = ApprovalRuleMutationResponse.serializer(),
+    )
+}
+
+suspend fun HermesGatewayRestClient.updateApprovalRule(
+    machine: MachineEntity,
+    profileName: String,
+    ruleId: String,
+    request: ApprovalRuleUpsertRequest,
+): ApprovalRuleMutationResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules", ruleId)),
+        method = "PUT",
+        bodyFactory = { encodeJsonBody(ApprovalRuleUpsertRequest.serializer(), request) },
+        serializer = ApprovalRuleMutationResponse.serializer(),
+    )
+}
+
+suspend fun HermesGatewayRestClient.deleteApprovalRule(
+    machine: MachineEntity,
+    profileName: String,
+    ruleId: String,
+): ApprovalRuleMutationResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules", ruleId)),
+        method = "DELETE",
+        bodyFactory = { null },
+        serializer = ApprovalRuleMutationResponse.serializer(),
+    )
+}
+
+suspend fun HermesGatewayRestClient.compileApprovalRules(
+    machine: MachineEntity,
+    profileName: String,
+    plainEnglish: String,
+): ApprovalRuleCompileResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules", "compile")),
+        method = "POST",
+        bodyFactory = {
+            encodeJsonBody(
+                ApprovalRuleCompileRequest.serializer(),
+                ApprovalRuleCompileRequest(plainEnglish = plainEnglish),
+            )
+        },
+        serializer = ApprovalRuleCompileResponse.serializer(),
+    )
+}
+
+suspend fun HermesGatewayRestClient.simulateApprovalRule(
+    machine: MachineEntity,
+    profileName: String,
+    request: ApprovalRuleSimulateRequest,
+): ApprovalRuleSimulateResponse {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    return executeAuthenticatedJson(
+        machineId = machine.machineId,
+        baseUrl = machine.baseUrl,
+        allowPrivateCleartext = machine.allowPrivateCleartext,
+        path = buildApiPath(listOf("api", "profiles", cleanProfile, "approval-rules", "simulate")),
+        method = "POST",
+        bodyFactory = { encodeJsonBody(ApprovalRuleSimulateRequest.serializer(), request) },
+        serializer = ApprovalRuleSimulateResponse.serializer(),
+    )
+}
+
+// ── Nous Portal OAuth Provider & Cloud Discovery on Hermes Gateway (`/api/providers/oauth`, `/api/cloud`) ─
+
+suspend fun HermesGatewayRestClient.listGatewayOAuthProviders(
+    machine: MachineEntity,
+    profile: String? = null,
+): GatewayOAuthProvidersListResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "providers", "oauth"), listOf("profile" to profile)),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = GatewayOAuthProvidersListResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.startGatewayOAuthLogin(
+    machine: MachineEntity,
+    providerId: String,
+    profile: String? = null,
+): GatewayOAuthStartResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "providers", "oauth", providerId, "start"), listOf("profile" to profile)),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = GatewayOAuthStartResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.pollGatewayOAuthSession(
+    machine: MachineEntity,
+    providerId: String,
+    sessionId: String,
+    profile: String? = null,
+    waitSeconds: Int = 5,
+): GatewayOAuthPollResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(
+        listOf("api", "providers", "oauth", providerId, "poll", sessionId),
+        listOf("profile" to profile, "wait" to waitSeconds.toString()),
+    ),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = GatewayOAuthPollResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.cancelGatewayOAuthSession(
+    machine: MachineEntity,
+    sessionId: String,
+    profile: String? = null,
+): GatewayOkResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "providers", "oauth", "sessions", sessionId), listOf("profile" to profile)),
+    method = "DELETE",
+    bodyFactory = { null },
+    serializer = GatewayOkResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.disconnectGatewayOAuthProvider(
+    machine: MachineEntity,
+    providerId: String,
+    profile: String? = null,
+): GatewayOkResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "providers", "oauth", providerId), listOf("profile" to profile)),
+    method = "DELETE",
+    bodyFactory = { null },
+    serializer = GatewayOkResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.getGatewayCloudMachines(
+    machine: MachineEntity,
+): GatewayCloudMachinesResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "cloud", "machines")),
+    method = "GET",
+    bodyFactory = { null },
+    serializer = GatewayCloudMachinesResponse.serializer(),
+)
+
+suspend fun HermesGatewayRestClient.refreshGatewayCloudMachines(
+    machine: MachineEntity,
+): GatewayCloudMachinesResponse = executeAuthenticatedJson(
+    machineId = machine.machineId,
+    baseUrl = machine.baseUrl,
+    allowPrivateCleartext = machine.allowPrivateCleartext,
+    path = buildApiPath(listOf("api", "cloud", "machines", "refresh")),
+    method = "POST",
+    bodyFactory = { emptyRequestBody() },
+    serializer = GatewayCloudMachinesResponse.serializer(),
 )

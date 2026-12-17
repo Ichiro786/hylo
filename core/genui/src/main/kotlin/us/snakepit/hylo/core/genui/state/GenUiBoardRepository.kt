@@ -22,6 +22,7 @@ import us.snakepit.hylo.core.protocol.GenUiVersionsResponse
 import us.snakepit.hylo.core.protocol.HyloJson
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight gateway coordinates required to fetch and persist GenUI boards (`W2-D7`).
@@ -169,6 +170,7 @@ class GenUiBoardRepository(
     )
 
     private val holders = ConcurrentHashMap<HolderKey, GenUiBoardStateHolder>()
+    private val loadGenerations = ConcurrentHashMap<HolderKey, AtomicLong>()
     private val pendingPutJobs = ConcurrentHashMap<HolderKey, Job>()
     private val skippedOversizePutCount = AtomicInteger(0)
 
@@ -226,6 +228,14 @@ class GenUiBoardRepository(
             return holder
         }
 
+        val holderKey = HolderKey(
+            machineId = target.machineId,
+            profile = target.profile.orEmpty(),
+            blockId = normalizedId,
+        )
+        val loadGen = loadGenerations.computeIfAbsent(holderKey) { AtomicLong(0L) }.incrementAndGet()
+        fun isSuperseded(): Boolean = loadGenerations[holderKey]?.get() != loadGen
+
         if (currentState is GenUiBoardLoadState.Unavailable && !forceRefresh && version == null) {
             holder.updateLoadState(GenUiBoardLoadState.Loading)
         }
@@ -234,6 +244,7 @@ class GenUiBoardRepository(
 
         try {
             val response = dataSource.getBoard(target, normalizedId, version = version)
+            if (isSuperseded()) return holder
             // Each board load expands `include` blocks with its own budget: the same nested board is
             // fetched once per load (memo) and a fan-out board stops after MAX_INCLUDE_FETCHES.
             val includeBudget = IncludeExpansionBudget()
@@ -244,17 +255,24 @@ class GenUiBoardRepository(
                 depth = 0,
                 budget = includeBudget,
             )
+            if (isSuperseded()) return holder
 
-            val versionsList = runCatching {
+            val versionsList = try {
                 if ((response.version ?: 1) > 1 || version != null || previousLatestVersion > 1) {
                     dataSource.getBoardVersions(target, normalizedId).versions
                 } else {
                     emptyList()
                 }
-            }.getOrDefault(emptyList())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (isSuperseded()) return holder
 
             if (parsed.hasUnsupportedBlocks || parsed.supportedBlocks.isEmpty()) {
                 val mdFallback = tryFetchMarkdown(target, normalizedId, version)
+                if (isSuperseded()) return holder
                 if (!mdFallback.isNullOrBlank()) {
                     holder.updateLoadState(
                         GenUiBoardLoadState.MarkdownFallback(
@@ -288,10 +306,16 @@ class GenUiBoardRepository(
             }
 
             // Hydrate saved checklist ticks once on load/refresh (non-fatal if /state is absent).
-            runCatching {
+            val remoteStatePayload = try {
                 dataSource.getBoardState(target, normalizedId)
-            }.onSuccess { statePayload ->
-                holder.applyRemoteBoardState(statePayload.state, resolvedBoard)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+            if (isSuperseded()) return holder
+            if (remoteStatePayload != null) {
+                holder.applyRemoteBoardState(remoteStatePayload.state, resolvedBoard)
             }
 
             holder.updateLoadState(
@@ -306,7 +330,10 @@ class GenUiBoardRepository(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
+            if (isSuperseded()) return holder
             val mdFallback = tryFetchMarkdown(target, normalizedId, version)
+            if (isSuperseded()) return holder
+            val latestState = holder.loadState.value
             if (!mdFallback.isNullOrBlank()) {
                 holder.updateLoadState(
                     GenUiBoardLoadState.MarkdownFallback(
@@ -315,7 +342,7 @@ class GenUiBoardRepository(
                         viewingVersion = version,
                     ),
                 )
-            } else if (currentState !is GenUiBoardLoadState.Ready) {
+            } else if (latestState !is GenUiBoardLoadState.Ready) {
                 holder.updateLoadState(GenUiBoardLoadState.Unavailable("Board unavailable"))
             }
         }
@@ -337,6 +364,7 @@ class GenUiBoardRepository(
             job.cancel()
         }
         pendingPutJobs.clear()
+        loadGenerations.clear()
         holders.clear()
     }
 
@@ -361,7 +389,7 @@ class GenUiBoardRepository(
                     }
                     // Null once the per-load fetch cap is reached: the include slot is dropped.
                     val includedBoard = budget.resolve(includeId) {
-                        runCatching {
+                        try {
                             val resp = dataSource.getBoard(target, includeId, version = null)
                             resolveIncludesRecursively(
                                 target = target,
@@ -370,10 +398,15 @@ class GenUiBoardRepository(
                                 depth = depth + 1,
                                 budget = budget,
                             )
-                        }.getOrNull()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            null
+                        }
                     }
                     if (includedBoard != null) {
-                        expanded += includedBoard.blocks
+                        val prefix = "inc_${block.path}_$includeId"
+                        expanded += includedBoard.blocks.map { rebaseBlockKeys(it, prefix) }
                     }
                 }
                 is GenUiBlock.Section -> {
@@ -433,6 +466,103 @@ class GenUiBoardRepository(
             }
         }
         return board.copy(blocks = expanded)
+    }
+
+    private fun rebaseBlockKeys(block: GenUiBlock, prefix: String): GenUiBlock {
+        val nextPath = "$prefix:${block.path}"
+        return when (block) {
+            is GenUiBlock.Heading -> block.copy(path = nextPath)
+            is GenUiBlock.Text -> block.copy(path = nextPath)
+            is GenUiBlock.Callout -> block.copy(path = nextPath)
+            is GenUiBlock.Divider -> block.copy(path = nextPath)
+            is GenUiBlock.Badge -> block.copy(path = nextPath)
+            is GenUiBlock.Stat -> block.copy(path = nextPath)
+            is GenUiBlock.Bar -> block.copy(path = nextPath)
+            is GenUiBlock.Link -> block.copy(path = nextPath)
+            is GenUiBlock.Button -> block.copy(path = nextPath)
+            is GenUiBlock.Image -> block.copy(path = nextPath)
+            is GenUiBlock.Section -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+                children = block.children.map { rebaseBlockKeys(it, prefix) },
+            )
+            is GenUiBlock.Tabs -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+                tabs = block.tabs.map { tab ->
+                    tab.copy(children = tab.children.map { rebaseBlockKeys(it, prefix) })
+                },
+            )
+            is GenUiBlock.Row -> block.copy(
+                path = nextPath,
+                children = block.children.map { rebaseBlockKeys(it, prefix) },
+            )
+            is GenUiBlock.Columns -> block.copy(
+                path = nextPath,
+                children = block.children.map { rebaseBlockKeys(it, prefix) },
+            )
+            is GenUiBlock.Grid -> block.copy(
+                path = nextPath,
+                children = block.children.map { rebaseBlockKeys(it, prefix) },
+            )
+            is GenUiBlock.Include -> block.copy(path = nextPath)
+            is GenUiBlock.Source -> block.copy(path = nextPath)
+            is GenUiBlock.Kpis -> block.copy(path = nextPath)
+            is GenUiBlock.ListBlock -> block.copy(path = nextPath)
+            is GenUiBlock.LegacyTable -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.StructuredTable -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Chart -> block.copy(path = nextPath)
+            is GenUiBlock.Heatmap -> block.copy(path = nextPath)
+            is GenUiBlock.Progress -> block.copy(path = nextPath)
+            is GenUiBlock.Streak -> block.copy(path = nextPath)
+            is GenUiBlock.Timeline -> block.copy(path = nextPath)
+            is GenUiBlock.Calendar -> block.copy(path = nextPath)
+            is GenUiBlock.UpNext -> block.copy(path = nextPath)
+            is GenUiBlock.Weather -> block.copy(path = nextPath)
+            is GenUiBlock.Flow -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Steps -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Layers -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Flip -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Images -> block.copy(path = nextPath)
+            is GenUiBlock.Checklist -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+                identityStateKey = "k:$prefix:${block.identityStateKey.removePrefix("k:")}",
+            )
+            is GenUiBlock.Actions -> block.copy(path = nextPath)
+            is GenUiBlock.Tiles -> block.copy(path = nextPath)
+            is GenUiBlock.Form -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Calculator -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Simulate -> block.copy(
+                path = nextPath,
+                stateKey = "$prefix:${block.stateKey}",
+            )
+            is GenUiBlock.Unsupported -> block.copy(path = nextPath)
+        }
     }
 
     private fun scheduleDebouncedStateWrite(

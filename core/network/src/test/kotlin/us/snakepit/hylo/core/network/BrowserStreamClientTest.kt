@@ -372,4 +372,35 @@ class BrowserStreamClientTest {
             engine.disconnect()
         }
     }
+
+    @Test
+    fun browserStreamClient_rejectsTraversalOrMalformedSessionIds() = runBlocking {
+        val machine = MachineEntity(
+            machineId = "machine-bad-sid",
+            displayName = "Browser Host",
+            baseUrl = "http://127.0.0.1:${server.port}",
+            authKind = AuthKind.SESSION_TOKEN,
+            authProviderName = "token",
+            allowPrivateCleartext = true,
+            activeProfileName = "default",
+            isPrimary = true,
+            createdAtEpochMs = 1_000L,
+        )
+        val factory = BrowserStreamClientFactory(
+            okHttpClient = okHttpClient,
+            restClient = restClient,
+            endpointSecurityValidator = validator,
+            credentialVault = vault,
+        )
+
+        for (badId in listOf(".", "..", "../etc", "foo/bar", "a?b=1", "a#frag")) {
+            val client = factory.create()
+            client.connect(machine = machine, browserSessionId = badId, interactive = false)
+            assertTrue(
+                "Expected error state for '$badId'",
+                client.state.value.connectionState is BrowserStreamConnectionState.Error,
+            )
+            assertEquals(0, server.requestCount)
+        }
+    }
 }

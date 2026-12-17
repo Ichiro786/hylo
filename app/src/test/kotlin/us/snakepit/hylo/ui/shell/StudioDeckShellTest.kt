@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ import us.snakepit.hylo.MainActivity
 import us.snakepit.hylo.core.database.HyloDatabase
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.AppExperienceMode
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.designsystem.color.HyloColorTokens
 import us.snakepit.hylo.core.designsystem.color.HyloPaletteEngine
@@ -815,5 +817,139 @@ class StudioDeckShellTest {
         // Matching eventId consumes cleanly
         deckViewModel.consumeSystemAction(queued!!.eventId)
         assertEquals(null, deckViewModel.pendingSystemAction.value)
+    }
+
+    @Test
+    fun destinationSelection_persistsAndRestoresViaSavedStateHandle() {
+        runBlocking { seedPrimaryMachineAndAgents() }
+        val connectionFlow = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
+        val savedStateHandle = SavedStateHandle(
+            mapOf("studio_destination" to TopLevelDestination.ROUTINES.name),
+        )
+        val deckViewModel = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            connectionStateFlow = connectionFlow,
+            connectAction = {},
+            reconnectAction = {},
+            savedStateHandle = savedStateHandle,
+        )
+
+        assertEquals(TopLevelDestination.ROUTINES, deckViewModel.uiState.value.currentDestination)
+        val collectJob = prefsScope.launch {
+            deckViewModel.uiState.collect { }
+        }
+        try {
+            awaitMainLooper {
+                deckViewModel.uiState.value.isInitialLoadComplete
+            }
+            assertEquals(TopLevelDestination.ROUTINES, deckViewModel.uiState.value.currentDestination)
+
+            deckViewModel.selectDestination(TopLevelDestination.HOST)
+            awaitMainLooper {
+                deckViewModel.uiState.value.currentDestination == TopLevelDestination.HOST
+            }
+            assertEquals(TopLevelDestination.HOST.name, savedStateHandle.get<String>("studio_destination"))
+            assertEquals(TopLevelDestination.HOST, deckViewModel.uiState.value.currentDestination)
+        } finally {
+            collectJob.cancel()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun topBar_replacesAgentSwitcherInBotModeChatsAndShowsModeGuideTooltip() {
+        runBlocking { seedPrimaryMachineAndAgents() }
+        val connectionFlow = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Connected(machineId = "m-1"))
+        val viewModel = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            connectionStateFlow = connectionFlow,
+            connectAction = {},
+            reconnectAction = {},
+        )
+
+        composeTestRule.setContent {
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            HyloExpressiveTheme(
+                darkTheme = false,
+                paletteSource = state.resolvedPaletteSource,
+                amoledBlack = state.preferences.amoledDark,
+                calmerMotion = state.preferences.calmerMotion,
+            ) {
+                StudioDeckShell(
+                    uiState = state,
+                    onSelectDestination = viewModel::selectDestination,
+                    onSelectAgentProfile = viewModel::selectAgentProfile,
+                    onOpenAgentSwitcher = viewModel::openAgentSwitcher,
+                    onDismissAgentSwitcher = viewModel::dismissAgentSwitcher,
+                    onOpenAppearanceSheet = viewModel::openAppearanceSheet,
+                    onDismissAppearanceSheet = viewModel::dismissAppearanceSheet,
+                    onOpenMachineSheet = viewModel::openMachineDiagnosticsSheet,
+                    onDismissMachineSheet = viewModel::dismissMachineDiagnosticsSheet,
+                    onSelectPrimaryMachine = viewModel::switchPrimaryMachine,
+                    onThemeModeChange = viewModel::setThemeMode,
+                    onPaletteSourceChange = viewModel::setPaletteSource,
+                    onAmoledDarkChange = viewModel::setAmoledDark,
+                    onCalmerMotionChange = viewModel::setCalmerMotion,
+                    onLinkPreviewsChange = viewModel::setLinkPreviewsEnabled,
+                    onAppModeChange = viewModel::setAppMode,
+                    onReconnect = viewModel::reconnect,
+                    onRequestReauth = {},
+                    onRequestAddMachine = {},
+                )
+            }
+        }
+
+        awaitMainLooper {
+            viewModel.uiState.value.primaryMachine != null &&
+                viewModel.uiState.value.profiles.size == 2
+        }
+
+        // 1. Classic Mode on Chats: shows '?' mode guide button AND agent switcher avatar, hides appearance shortcut
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_MODE_GUIDE_BUTTON)
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_AVATAR)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_APPEARANCE_BUTTON)
+            .assertDoesNotExist()
+
+        // 2. Open '?' Mode Guide -> verifies Classic Mode Teammates chips tip, switches tab to Bot Mode, switches app mode
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_MODE_GUIDE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.MODE_GUIDE_SHEET).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Teammates chips").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("${StudioDeckTestTags.MODE_GUIDE_TAB_PREFIX}${AppExperienceMode.BOT_FIRST.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("All bots in one dashboard").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.MODE_GUIDE_SWITCH_BUTTON).performClick()
+        awaitMainLooper { viewModel.uiState.value.preferences.appMode == AppExperienceMode.BOT_FIRST }
+        composeTestRule.waitForIdle()
+
+        // 3. Bot Mode on Chats: single-agent switcher avatar is hidden; Appearance button + '?' guide button shown
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_AVATAR).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_MODE_GUIDE_BUTTON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_APPEARANCE_BUTTON)
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.CALMER_MOTION_SWITCH).assertIsDisplayed()
+
+        // Dismiss Appearance sheet and switch to Agents tab while still in Bot Mode -> Agent Switcher returns
+        viewModel.dismissAppearanceSheet()
+        viewModel.selectDestination(TopLevelDestination.AGENTS)
+        awaitMainLooper { viewModel.uiState.value.currentDestination == TopLevelDestination.AGENTS }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_AVATAR).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(StudioDeckTestTags.TOP_BAR_MODE_GUIDE_BUTTON).assertDoesNotExist()
     }
 }

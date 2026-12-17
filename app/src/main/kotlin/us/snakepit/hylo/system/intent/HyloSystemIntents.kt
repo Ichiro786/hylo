@@ -6,6 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import us.snakepit.hylo.MainActivity
 import us.snakepit.hylo.system.notifications.HyloNotificationActionReceiver
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
@@ -24,6 +27,8 @@ sealed interface HyloSystemAction {
     data class StartNewChat(
         val initialText: String? = null,
         val sharedImageUris: List<Uri> = emptyList(),
+        val cachedImagePaths: List<String> = emptyList(),
+        val droppedImageCount: Int = 0,
         val profileOverride: String? = null,
         val requiresConfirmation: Boolean = false,
     ) : HyloSystemAction
@@ -42,6 +47,7 @@ object HyloSystemIntents {
     const val ACTION_NOTIFICATION_QUICK_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_QUICK_REPLY"
 
     const val MAX_SHARED_TEXT_CHARS: Int = 16_000
+    const val MAX_SHARED_IMAGES: Int = 4
 
     const val EXTRA_MACHINE_ID: String = "us.snakepit.hylo.extra.MACHINE_ID"
     const val EXTRA_PROFILE_NAME: String = "us.snakepit.hylo.extra.PROFILE_NAME"
@@ -61,17 +67,38 @@ object HyloSystemIntents {
     private const val PREF_INTERNAL_TOKEN: String = "internal_token"
     private const val TOKEN_BYTES: Int = 32
 
-    @Synchronized
-    internal fun getOrCreateInternalToken(context: Context): String {
-        val prefs = context.applicationContext.getSharedPreferences(INTERNAL_PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = prefs.getString(PREF_INTERNAL_TOKEN, null)?.takeIf { it.isNotBlank() }
-        if (existing != null) return existing
+    @Volatile
+    private var cachedInternalToken: String? = null
 
-        val bytes = ByteArray(TOKEN_BYTES)
-        SecureRandom().nextBytes(bytes)
-        val generated = bytes.joinToString("") { "%02x".format(it) }
-        prefs.edit { putString(PREF_INTERNAL_TOKEN, generated) }
-        return generated
+    internal fun warmInternalTokenAsync(
+        context: Context,
+        scope: CoroutineScope,
+    ) {
+        if (cachedInternalToken != null) return
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            runCatching { getOrCreateInternalToken(appContext) }
+        }
+    }
+
+    internal fun getOrCreateInternalToken(context: Context): String {
+        cachedInternalToken?.let { return it }
+        synchronized(this) {
+            cachedInternalToken?.let { return it }
+            val prefs = context.applicationContext.getSharedPreferences(INTERNAL_PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(PREF_INTERNAL_TOKEN, null)?.takeIf { it.isNotBlank() }
+            if (existing != null) {
+                cachedInternalToken = existing
+                return existing
+            }
+
+            val bytes = ByteArray(TOKEN_BYTES)
+            SecureRandom().nextBytes(bytes)
+            val generated = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit { putString(PREF_INTERNAL_TOKEN, generated) }
+            cachedInternalToken = generated
+            return generated
+        }
     }
 
     internal fun hasValidInternalToken(context: Context, intent: Intent): Boolean {
@@ -263,8 +290,8 @@ object HyloSystemIntents {
     @Suppress("DEPRECATION")
     private fun parseShareSendIntent(context: Context, intent: Intent): HyloSystemAction? {
         val combinedText = combineSubjectAndBody(
-            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            body = intent.getStringExtra(Intent.EXTRA_TEXT),
+            subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
+            body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
         )
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -273,8 +300,7 @@ object HyloSystemIntents {
         }
         val imageUris = if (
             streamUri != null &&
-            isSafeExternalImageUri(context, streamUri) &&
-            (intent.type?.startsWith("image/") == true || combinedText == null)
+            isAllowedSharedImageUri(context, streamUri, intent.type)
         ) {
             listOf(streamUri)
         } else {
@@ -290,21 +316,38 @@ object HyloSystemIntents {
 
     @Suppress("DEPRECATION")
     private fun parseShareMultipleIntent(context: Context, intent: Intent): HyloSystemAction? {
-        val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val validUris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        }.filter { isSafeExternalImageUri(context, it) }
+        }.filter { isAllowedSharedImageUri(context, it, intent.type) }
+        val cappedUris = validUris.take(MAX_SHARED_IMAGES)
+        val droppedCount = (validUris.size - cappedUris.size).coerceAtLeast(0)
         val combinedText = combineSubjectAndBody(
-            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            body = intent.getStringExtra(Intent.EXTRA_TEXT),
+            subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
+            body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
         )
-        if (uris.isEmpty() && combinedText.isNullOrBlank()) return null
+        if (cappedUris.isEmpty() && combinedText.isNullOrBlank()) return null
         return HyloSystemAction.StartNewChat(
             initialText = combinedText,
-            sharedImageUris = uris,
+            sharedImageUris = cappedUris,
+            droppedImageCount = droppedCount,
             requiresConfirmation = true,
         )
+    }
+
+    private fun isAllowedSharedImageUri(
+        context: Context,
+        uri: Uri,
+        intentType: String?,
+    ): Boolean {
+        if (!isSafeExternalImageUri(context, uri)) return false
+        val resolvedMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return if (resolvedMime != null) {
+            resolvedMime.startsWith("image/", ignoreCase = true)
+        } else {
+            intentType?.startsWith("image/", ignoreCase = true) == true
+        }
     }
 
     private fun combineSubjectAndBody(subject: String?, body: String?): String? {

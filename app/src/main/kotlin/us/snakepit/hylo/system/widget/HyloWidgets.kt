@@ -205,12 +205,12 @@ object HyloWidgetUpdater {
         return manager.requestPinAppWidget(provider, null, null)
     }
 
-    private const val REQ_QUICK_NEW_CHAT = 5401
-    private const val REQ_QUICK_AGENTS = 5402
-    private const val REQ_QUICK_ROUTINES = 5403
-    private const val REQ_QUICK_HOST = 5404
-    private const val REQ_RECENTS_NEW_CHAT = 5405
-    private const val REQ_RECENTS_ROW_BASE = 5410
+    internal const val REQ_QUICK_NEW_CHAT = 5501
+    internal const val REQ_QUICK_AGENTS = 5502
+    internal const val REQ_QUICK_ROUTINES = 5503
+    internal const val REQ_QUICK_HOST = 5504
+    internal const val REQ_RECENTS_NEW_CHAT = 5505
+    internal const val REQ_RECENTS_ROW_BASE = 5510
 }
 
 class HyloQuickLauncherWidgetProvider : AppWidgetProvider() {

@@ -127,6 +127,18 @@ class BrowserStreamClient(
             }
             return
         }
+        if (trimmedSession == "." ||
+            trimmedSession == ".." ||
+            trimmedSession.any { it == '/' || it == '\\' || it == '?' || it == '#' || it < ' ' }
+        ) {
+            _state.update {
+                it.copy(
+                    connectionState = BrowserStreamConnectionState.Error("Invalid browser session ID."),
+                    errorMessage = "Invalid browser session ID.",
+                )
+            }
+            return
+        }
 
         isClosed.set(false)
         closeActiveSocketQuietly()

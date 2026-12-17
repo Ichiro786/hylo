@@ -87,7 +87,7 @@ class CleartextEnforcingInterceptor : Interceptor {
  * and TCP connection establishment.
  *
  * When invoked directly outside an [OkHttpClient] interceptor chain (e.g. direct unit tests),
- * defaults to strict private-IP cleartext validation so public IPs always fail closed.
+ * defaults to strict HTTPS / no cleartext opt-in so uncontextualized calls always fail closed.
  */
 class CleartextEnforcingDns(
     private val validator: EndpointSecurityValidator,
@@ -97,7 +97,7 @@ class CleartextEnforcingDns(
     override fun lookup(hostname: String): List<InetAddress> {
         val callContext = CleartextEnforcingInterceptor.currentContext()
         val isCleartext = callContext?.isCleartext ?: true
-        val allowPrivateCleartext = callContext?.allowPrivateCleartext ?: true
+        val allowPrivateCleartext = callContext?.allowPrivateCleartext ?: false
         return try {
             validator.resolveForConnect(
                 host = hostname,

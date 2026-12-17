@@ -8,6 +8,7 @@ enum class AuthKind {
     NATIVE_PKCE,
     SESSION_TOKEN,
     LOOPBACK_OPEN,
+    NOUS_CLOUD_PASS,
 }
 
 @Serializable

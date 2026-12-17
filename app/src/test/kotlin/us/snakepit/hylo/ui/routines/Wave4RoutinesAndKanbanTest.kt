@@ -475,4 +475,57 @@ class Wave4RoutinesAndKanbanTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue("Condition timed out after ${timeoutMs}ms", predicate())
     }
+
+    @Test
+    fun switchingPrimaryMachine_clearsStaleCronJobsAndRevealedTriggerSecrets() {
+        val viewModel = RoutinesViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+        )
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                RoutinesHubScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenSession = { _, _, _, _, _ -> },
+                )
+            }
+        }
+        waitUntil { viewModel.uiState.value.cronJobs.isNotEmpty() }
+
+        // Simulate empty cron response on second machine -> old machine's cronJobs must be cleared
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/cron/jobs") -> jsonResponse("[]")
+                    path.startsWith("/api/cron/delivery-targets") -> jsonResponse("""{"targets":[]}""")
+                    path.startsWith("/api/triggers") -> jsonResponse("""{"triggers":[]}""")
+                    else -> jsonResponse("""{"ok":true}""")
+                }
+            }
+        }
+        runBlocking {
+            database.machineDao().upsertAsPrimary(
+                MachineEntity(
+                    machineId = "m-routines-2",
+                    displayName = "Host 2",
+                    baseUrl = "http://127.0.0.1:${server.port}",
+                    authKind = AuthKind.NATIVE_PKCE,
+                    authProviderName = "nous",
+                    allowPrivateCleartext = true,
+                    activeProfileName = "default",
+                    isPrimary = true,
+                    createdAtEpochMs = 1_797_305_000_000L,
+                ),
+            )
+        }
+        waitUntil {
+            viewModel.uiState.value.machine?.machineId == "m-routines-2" &&
+                viewModel.uiState.value.cronJobs.isEmpty()
+        }
+    }
 }

@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,14 +15,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.network.GatewayNetworkError
 import us.snakepit.hylo.core.network.GatewayNetworkException
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.NousCloudDiscoveryResult
+import us.snakepit.hylo.core.network.NousCloudPassResult
+import us.snakepit.hylo.core.network.NousPortalAccountSession
+import us.snakepit.hylo.core.network.NousPortalClient
 import us.snakepit.hylo.core.protocol.AuthKind
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+import us.snakepit.hylo.core.protocol.NousCloudAgent
+import us.snakepit.hylo.core.protocol.NousPortalDefaults
+import us.snakepit.hylo.core.protocol.NousPortalOrg
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.core.security.EndpointRejectionReason
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
@@ -39,15 +49,56 @@ sealed interface OnboardingEffect {
     data class Completed(val machineId: String) : OnboardingEffect
 }
 
+private class PortalClientHolder(val client: NousPortalClient?)
+
 @HiltViewModel
-class OnboardingViewModel @Inject constructor(
+class OnboardingViewModel private constructor(
     private val restClient: HermesGatewayRestClient,
     private val endpointSecurityValidator: EndpointSecurityValidator,
     private val loopbackPkceServer: LoopbackPkceServer,
     private val credentialVault: CredentialVault,
     private val machineDao: MachineDao,
     private val gatewaySessionEngine: GatewaySessionEngine,
+    portalClientHolder: PortalClientHolder,
 ) : ViewModel() {
+
+    private val nousPortalClient: NousPortalClient? = portalClientHolder.client
+
+    @Inject
+    constructor(
+        restClient: HermesGatewayRestClient,
+        endpointSecurityValidator: EndpointSecurityValidator,
+        loopbackPkceServer: LoopbackPkceServer,
+        credentialVault: CredentialVault,
+        machineDao: MachineDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+        nousPortalClient: NousPortalClient,
+    ) : this(
+        restClient = restClient,
+        endpointSecurityValidator = endpointSecurityValidator,
+        loopbackPkceServer = loopbackPkceServer,
+        credentialVault = credentialVault,
+        machineDao = machineDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        portalClientHolder = PortalClientHolder(nousPortalClient),
+    )
+
+    internal constructor(
+        restClient: HermesGatewayRestClient,
+        endpointSecurityValidator: EndpointSecurityValidator,
+        loopbackPkceServer: LoopbackPkceServer,
+        credentialVault: CredentialVault,
+        machineDao: MachineDao,
+        gatewaySessionEngine: GatewaySessionEngine,
+    ) : this(
+        restClient = restClient,
+        endpointSecurityValidator = endpointSecurityValidator,
+        loopbackPkceServer = loopbackPkceServer,
+        credentialVault = credentialVault,
+        machineDao = machineDao,
+        gatewaySessionEngine = gatewaySessionEngine,
+        portalClientHolder = PortalClientHolder(null),
+    )
 
     private val _uiState = MutableStateFlow(OnboardingUiState())
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
@@ -57,8 +108,15 @@ class OnboardingViewModel @Inject constructor(
 
     private var activePkceSession: LoopbackPkceSession? = null
     private var activePkceJob: Job? = null
+    private var activeNousLoginJob: Job? = null
+    private var activeCloudDiscoveryJob: Job? = null
+    private var activeCloudConnectJob: Job? = null
     private var reauthExistingMachine: MachineEntity? = null
     private var appliedOverlayRequestId: Long? = null
+
+    init {
+        loadNousPortalAccountSnapshot()
+    }
 
     /**
      * Applies an explicit overlay request from [us.snakepit.hylo.ui.shell.StudioDeckViewModel]
@@ -73,6 +131,7 @@ class OnboardingViewModel @Inject constructor(
 
     fun configureForMachine(existingMachine: MachineEntity?) {
         cancelActivePkceInternal(showNotice = false)
+        cancelNousPortalJobsInternal()
         reauthExistingMachine = existingMachine
         if (existingMachine == null) {
             _uiState.value = OnboardingUiState()
@@ -85,6 +144,356 @@ class OnboardingViewModel @Inject constructor(
                 advancedOptionsExpanded = existingMachine.allowPrivateCleartext,
             )
         }
+        loadNousPortalAccountSnapshot()
+    }
+
+    // ── Nous Portal OAuth Device Code & Cloud Agent Auto-Discovery ───────────────────────────────
+
+    private fun loadNousPortalAccountSnapshot() {
+        val portalClient = nousPortalClient ?: return
+        viewModelScope.launch {
+            val account = runCatching { portalClient.getSignedInAccount() }.getOrNull() ?: return@launch
+            _uiState.update { current ->
+                current.copy(
+                    nousPortal = current.nousPortal.copy(
+                        isSignedIn = true,
+                        accountLabel = account.accountLabel,
+                        selectedOrgId = account.orgId,
+                        selectedOrgName = account.orgName,
+                    ),
+                )
+            }
+            refreshNousCloudAgents()
+        }
+    }
+
+    fun startNousPortalSignIn() {
+        val portalClient = nousPortalClient ?: run {
+            _uiState.update { current ->
+                current.copy(
+                    nousPortal = current.nousPortal.copy(
+                        errorMessage = "Nous Portal login client is unavailable in this configuration.",
+                    ),
+                )
+            }
+            return
+        }
+        if (_uiState.value.nousPortal.isStartingLogin) return
+
+        cancelNousPortalJobsInternal()
+        _uiState.update { current ->
+            current.copy(
+                nousPortal = current.nousPortal.copy(
+                    isStartingLogin = true,
+                    activeDeviceCode = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+
+        activeNousLoginJob = viewModelScope.launch {
+            try {
+                val deviceCode = portalClient.requestDeviceCode()
+                _uiState.update { current ->
+                    current.copy(
+                        nousPortal = current.nousPortal.copy(
+                            isStartingLogin = true,
+                            activeDeviceCode = deviceCode,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                val launchUrl = deviceCode.verificationUriComplete.trim()
+                    .ifBlank { deviceCode.verificationUri.trim() }
+                if (launchUrl.isNotEmpty()) {
+                    _effects.send(OnboardingEffect.LaunchAuthTab(launchUrl))
+                }
+
+                val session = portalClient.pollDeviceToken(deviceCode = deviceCode)
+                applySignedInNousSession(session)
+                refreshNousCloudAgentsInternal(portalClient = portalClient, orgIdOrSlug = session.orgId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _uiState.update { current ->
+                    current.copy(
+                        nousPortal = current.nousPortal.copy(
+                            isStartingLogin = false,
+                            activeDeviceCode = null,
+                            errorMessage = err.message ?: "Nous Portal sign-in failed.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openNousPortalVerificationUrl() {
+        val code = _uiState.value.nousPortal.activeDeviceCode ?: return
+        val launchUrl = code.verificationUriComplete.trim().ifBlank { code.verificationUri.trim() }
+        if (launchUrl.isNotEmpty()) {
+            viewModelScope.launch {
+                _effects.send(OnboardingEffect.LaunchAuthTab(launchUrl))
+            }
+        }
+    }
+
+    fun cancelNousPortalSignIn() {
+        activeNousLoginJob?.cancel()
+        activeNousLoginJob = null
+        _uiState.update { current ->
+            current.copy(
+                nousPortal = current.nousPortal.copy(
+                    isStartingLogin = false,
+                    activeDeviceCode = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun signOutNousPortal() {
+        val portalClient = nousPortalClient ?: return
+        cancelNousPortalJobsInternal()
+        viewModelScope.launch {
+            runCatching { portalClient.signOut() }
+            _uiState.update { it.copy(nousPortal = NousPortalOnboardingState()) }
+        }
+    }
+
+    fun selectNousPortalOrg(org: NousPortalOrg) {
+        val portalClient = nousPortalClient ?: return
+        viewModelScope.launch {
+            credentialVault.updateNousPortalOrg(orgId = org.id, orgName = org.displayTitle)
+            _uiState.update { current ->
+                current.copy(
+                    nousPortal = current.nousPortal.copy(
+                        selectedOrgId = org.id,
+                        selectedOrgName = org.displayTitle,
+                        needsOrgSelection = false,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            refreshNousCloudAgentsInternal(portalClient = portalClient, orgIdOrSlug = org.slug ?: org.id)
+        }
+    }
+
+    fun refreshNousCloudAgents(orgIdOrSlug: String? = null) {
+        val portalClient = nousPortalClient ?: return
+        activeCloudDiscoveryJob?.cancel()
+        activeCloudDiscoveryJob = viewModelScope.launch {
+            val resolvedOrg = orgIdOrSlug ?: _uiState.value.nousPortal.selectedOrgId
+            refreshNousCloudAgentsInternal(portalClient = portalClient, orgIdOrSlug = resolvedOrg)
+        }
+    }
+
+    fun connectNousCloudAgent(agent: NousCloudAgent) {
+        val portalClient = nousPortalClient ?: return
+        if (_uiState.value.nousPortal.connectingAgentId != null) return
+
+        activeCloudConnectJob?.cancel()
+        activeCloudConnectJob = viewModelScope.launch {
+            _uiState.update { current ->
+                current.copy(
+                    nousPortal = current.nousPortal.copy(
+                        connectingAgentId = agent.id,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                var target = if (agent.isAsleep || !agent.hasDashboardUrl) {
+                    portalClient.startCloudAgent(agent.id)
+                } else {
+                    agent
+                }
+
+                var attempts = 0
+                while ((!target.hasDashboardUrl || !target.isRunning) && attempts < 6) {
+                    attempts++
+                    delay(1_200L)
+                    target = portalClient.getCloudAgent(agent.id)
+                }
+
+                val rawDashboardUrl = target.dashboardUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: run {
+                        _uiState.update { current ->
+                            current.copy(
+                                nousPortal = current.nousPortal.copy(
+                                    connectingAgentId = null,
+                                    errorMessage = "${target.displayName} is still starting up. Try connecting again in a moment.",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+
+                val validation = withContext(Dispatchers.IO) {
+                    endpointSecurityValidator.validate(
+                        rawDashboardUrl,
+                        allowPrivateCleartext = _uiState.value.allowPrivateCleartext,
+                    )
+                }
+                val validEndpoint = when (validation) {
+                    is EndpointValidationResult.Valid -> validation
+                    is EndpointValidationResult.Invalid -> {
+                        _uiState.update { current ->
+                            current.copy(
+                                nousPortal = current.nousPortal.copy(
+                                    connectingAgentId = null,
+                                    errorMessage = validation.message,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                when (val passResult = portalClient.mintCloudAgentPass(target.id)) {
+                    is NousCloudPassResult.Minted -> {
+                        val account = portalClient.getSignedInAccount()
+                        val machineId = "cloud_${target.id}"
+                        credentialVault.saveCloudAgentPass(
+                            machineId = machineId,
+                            accessToken = passResult.accessToken,
+                            expiresAtEpochSeconds = passResult.expiresAtEpochSeconds,
+                            cloudAgentId = target.id,
+                            portalBaseUrl = account?.portalBaseUrl ?: NousPortalDefaults.DEFAULT_PORTAL_URL,
+                            userId = account?.userId,
+                        )
+                        if (_uiState.value.displayNameInput.isBlank()) {
+                            _uiState.update { it.copy(displayNameInput = target.displayName) }
+                        }
+                        _uiState.update { current ->
+                            current.copy(
+                                nousPortal = current.nousPortal.copy(connectingAgentId = null),
+                            )
+                        }
+                        persistMachineAndConnect(
+                            machineId = machineId,
+                            normalizedBaseUrl = validEndpoint.normalizedBaseUrl,
+                            allowPrivateCleartext = _uiState.value.allowPrivateCleartext,
+                            authKind = AuthKind.NOUS_CLOUD_PASS,
+                            authProviderName = CredentialVault.NOUS_CLOUD_PASS_PROVIDER,
+                        )
+                    }
+
+                    is NousCloudPassResult.ExchangeUnsupported -> {
+                        _uiState.update { current ->
+                            current.copy(
+                                urlInput = validEndpoint.normalizedBaseUrl,
+                                displayNameInput = target.displayName,
+                                nousPortal = current.nousPortal.copy(
+                                    connectingAgentId = null,
+                                    errorMessage = "${passResult.message} Probing host for browser sign-in below.",
+                                ),
+                            )
+                        }
+                        probeHost()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                _uiState.update { current ->
+                    current.copy(
+                        nousPortal = current.nousPortal.copy(
+                            connectingAgentId = null,
+                            errorMessage = err.message ?: "Failed to connect to ${agent.displayName}.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applySignedInNousSession(session: NousPortalAccountSession) {
+        _uiState.update { current ->
+            current.copy(
+                nousPortal = current.nousPortal.copy(
+                    isSignedIn = true,
+                    accountLabel = session.accountLabel,
+                    selectedOrgId = session.orgId ?: current.nousPortal.selectedOrgId,
+                    selectedOrgName = session.orgName ?: current.nousPortal.selectedOrgName,
+                    isStartingLogin = false,
+                    activeDeviceCode = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    private suspend fun refreshNousCloudAgentsInternal(
+        portalClient: NousPortalClient,
+        orgIdOrSlug: String? = null,
+    ) {
+        _uiState.update { current ->
+            current.copy(
+                nousPortal = current.nousPortal.copy(
+                    isLoadingAgents = true,
+                    errorMessage = null,
+                ),
+            )
+        }
+        try {
+            when (val discovery = portalClient.discoverCloudAgents(orgIdOrSlug)) {
+                is NousCloudDiscoveryResult.NeedsOrgSelection -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            nousPortal = current.nousPortal.copy(
+                                isSignedIn = true,
+                                accountLabel = discovery.account.accountLabel,
+                                isLoadingAgents = false,
+                                needsOrgSelection = true,
+                                availableOrgs = discovery.orgs,
+                                cloudAgents = emptyList(),
+                                errorMessage = null,
+                            ),
+                        )
+                    }
+                }
+
+                is NousCloudDiscoveryResult.Ready -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            nousPortal = current.nousPortal.copy(
+                                isSignedIn = true,
+                                accountLabel = discovery.account.accountLabel,
+                                selectedOrgId = discovery.org?.id ?: discovery.account.orgId,
+                                selectedOrgName = discovery.org?.displayTitle ?: discovery.account.orgName,
+                                needsOrgSelection = false,
+                                isLoadingAgents = false,
+                                cloudAgents = discovery.agents,
+                                errorMessage = null,
+                            ),
+                        )
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            val signedInAfter = portalClient.getSignedInAccount()
+            _uiState.update { current ->
+                current.copy(
+                    nousPortal = current.nousPortal.copy(
+                        isSignedIn = signedInAfter != null,
+                        isLoadingAgents = false,
+                        errorMessage = err.message ?: "Unable to discover Hermes Cloud agents.",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun cancelNousPortalJobsInternal() {
+        activeNousLoginJob?.cancel()
+        activeNousLoginJob = null
+        activeCloudDiscoveryJob?.cancel()
+        activeCloudDiscoveryJob = null
+        activeCloudConnectJob?.cancel()
+        activeCloudConnectJob = null
     }
 
     fun onUrlChanged(newUrl: String) {
@@ -132,35 +541,38 @@ class OnboardingViewModel @Inject constructor(
 
         cancelActivePkceInternal(showNotice = false)
 
-        when (val validation = endpointSecurityValidator.validate(snapshot.urlInput, snapshot.allowPrivateCleartext)) {
-            is EndpointValidationResult.Invalid -> {
-                val revealAdvanced = validation.reason == EndpointRejectionReason.CLEARTEXT_NOT_OPTED_IN ||
-                    validation.reason == EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN
-                _uiState.update { current ->
-                    current.copy(
-                        urlError = validation.message,
-                        probeError = null,
-                        probedHost = null,
-                        isSessionTokenSheetOpen = false,
-                        advancedOptionsExpanded = current.advancedOptionsExpanded || revealAdvanced,
-                    )
-                }
-                return
-            }
+        _uiState.update { current ->
+            current.copy(
+                urlError = null,
+                probeError = null,
+                statusNotice = null,
+                isProbing = true,
+                isSessionTokenSheetOpen = false,
+            )
+        }
 
-            is EndpointValidationResult.Valid -> {
-                _uiState.update { current ->
-                    current.copy(
-                        urlError = null,
-                        probeError = null,
-                        statusNotice = null,
-                        isProbing = true,
-                        isSessionTokenSheetOpen = false,
-                    )
+        viewModelScope.launch {
+            try {
+                val validation = withContext(Dispatchers.IO) {
+                    endpointSecurityValidator.validate(snapshot.urlInput, snapshot.allowPrivateCleartext)
                 }
+                when (validation) {
+                    is EndpointValidationResult.Invalid -> {
+                        val revealAdvanced = validation.reason == EndpointRejectionReason.CLEARTEXT_NOT_OPTED_IN ||
+                            validation.reason == EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN
+                        _uiState.update { current ->
+                            current.copy(
+                                isProbing = false,
+                                urlError = validation.message,
+                                probeError = null,
+                                probedHost = null,
+                                isSessionTokenSheetOpen = false,
+                                advancedOptionsExpanded = current.advancedOptionsExpanded || revealAdvanced,
+                            )
+                        }
+                    }
 
-                viewModelScope.launch {
-                    try {
+                    is EndpointValidationResult.Valid -> {
                         val probe = restClient.probeHost(
                             baseUrl = validation.normalizedBaseUrl,
                             allowPrivateCleartext = snapshot.allowPrivateCleartext,
@@ -175,27 +587,28 @@ class OnboardingViewModel @Inject constructor(
                                 sessionTokenError = null,
                             )
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (netEx: GatewayNetworkException) {
-                        val endpointRejected = netEx.error as? GatewayNetworkError.EndpointRejected
-                        _uiState.update { current ->
-                            current.copy(
-                                isProbing = false,
-                                probedHost = null,
-                                urlError = endpointRejected?.message,
-                                probeError = if (endpointRejected == null) netEx.error.message else null,
-                            )
-                        }
-                    } catch (unexpected: Throwable) {
-                        _uiState.update { current ->
-                            current.copy(
-                                isProbing = false,
-                                probedHost = null,
-                                probeError = unexpected.message ?: "Unable to reach Hermes Gateway host.",
-                            )
-                        }
                     }
+                }
+            } catch (cancelled: CancellationException) {
+                _uiState.update { current -> current.copy(isProbing = false) }
+                throw cancelled
+            } catch (netEx: GatewayNetworkException) {
+                val endpointRejected = netEx.error as? GatewayNetworkError.EndpointRejected
+                _uiState.update { current ->
+                    current.copy(
+                        isProbing = false,
+                        probedHost = null,
+                        urlError = endpointRejected?.message,
+                        probeError = if (endpointRejected == null) netEx.error.message else null,
+                    )
+                }
+            } catch (unexpected: Throwable) {
+                _uiState.update { current ->
+                    current.copy(
+                        isProbing = false,
+                        probedHost = null,
+                        probeError = unexpected.message ?: "Unable to reach Hermes Gateway host.",
+                    )
                 }
             }
         }
@@ -208,38 +621,6 @@ class OnboardingViewModel @Inject constructor(
 
         cancelActivePkceInternal(showNotice = false)
 
-        val pkceSession = try {
-            loopbackPkceServer.start()
-        } catch (startEx: Throwable) {
-            _uiState.update {
-                it.copy(
-                    probeError = startEx.message ?: "Failed to bind local 127.0.0.1 PKCE callback port.",
-                )
-            }
-            return
-        }
-        activePkceSession = pkceSession
-
-        val authorizeUrl = try {
-            restClient.buildNativeAuthorizeUrl(
-                baseUrl = probe.normalizedBaseUrl,
-                allowPrivateCleartext = snapshot.allowPrivateCleartext,
-                provider = provider.name,
-                codeChallenge = pkceSession.challenge.codeChallenge,
-                redirectUri = pkceSession.redirectUri,
-                state = pkceSession.challenge.state,
-            )
-        } catch (urlEx: Throwable) {
-            pkceSession.close()
-            activePkceSession = null
-            _uiState.update {
-                it.copy(
-                    urlError = urlEx.message ?: "Invalid Gateway authorize URL.",
-                )
-            }
-            return
-        }
-
         _uiState.update { current ->
             current.copy(
                 isAuthenticating = true,
@@ -251,7 +632,44 @@ class OnboardingViewModel @Inject constructor(
         }
 
         activePkceJob = viewModelScope.launch {
+            var pkceSession: LoopbackPkceSession? = null
             try {
+                pkceSession = try {
+                    withContext(Dispatchers.IO) { loopbackPkceServer.start() }
+                } catch (startEx: Throwable) {
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticating = false,
+                            activeAuthProvider = null,
+                            probeError = startEx.message ?: "Failed to bind local 127.0.0.1 PKCE callback port.",
+                        )
+                    }
+                    return@launch
+                }
+                activePkceSession = pkceSession
+
+                val authorizeUrl = try {
+                    restClient.buildNativeAuthorizeUrl(
+                        baseUrl = probe.normalizedBaseUrl,
+                        allowPrivateCleartext = snapshot.allowPrivateCleartext,
+                        provider = provider.name,
+                        codeChallenge = pkceSession.challenge.codeChallenge,
+                        redirectUri = pkceSession.redirectUri,
+                        state = pkceSession.challenge.state,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (urlEx: Throwable) {
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticating = false,
+                            activeAuthProvider = null,
+                            urlError = urlEx.message ?: "Invalid Gateway authorize URL.",
+                        )
+                    }
+                    return@launch
+                }
+
                 _effects.send(OnboardingEffect.LaunchAuthTab(authorizeUrl))
                 when (val callback = pkceSession.awaitCallback()) {
                     is LoopbackCallbackResult.Authorized -> {
@@ -291,7 +709,7 @@ class OnboardingViewModel @Inject constructor(
                     }
                 }
             } catch (cancelled: CancellationException) {
-                pkceSession.close()
+                pkceSession?.close()
                 throw cancelled
             } catch (_: LoopbackPkceTimeoutException) {
                 _uiState.update { current ->
@@ -318,8 +736,8 @@ class OnboardingViewModel @Inject constructor(
                     )
                 }
             } finally {
-                pkceSession.close()
-                if (activePkceSession === pkceSession) {
+                pkceSession?.close()
+                if (pkceSession != null && activePkceSession === pkceSession) {
                     activePkceSession = null
                 }
             }
@@ -497,6 +915,7 @@ class OnboardingViewModel @Inject constructor(
         activePkceSession?.close()
         activePkceSession = null
         activePkceJob?.cancel()
+        cancelNousPortalJobsInternal()
         super.onCleared()
     }
 

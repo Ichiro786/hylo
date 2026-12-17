@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
@@ -30,6 +32,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import us.snakepit.hylo.core.database.dao.AgentProfileDao
@@ -246,10 +249,14 @@ class ChatThreadViewModel internal constructor(
     private val syntheticIdCounter = AtomicLong(0L)
     private var attachJob: Job? = null
     private var olderTranscriptJob: Job? = null
+    private var regenerateJob: Job? = null
     private var autoTitleJob: Job? = null
     private var slashCompleteJob: Job? = null
     private val attachmentUploadJobs = ConcurrentHashMap<String, Job>()
+    private val attachmentEncodeSemaphore = Semaphore(1)
     private val outboxRetryCounts = ConcurrentHashMap<String, Int>()
+    private val restoredFailedSubmissionIds: MutableSet<String> =
+        Collections.synchronizedSet(LinkedHashSet())
     private val autoTitleAttemptedSessionIds: MutableSet<String> =
         Collections.synchronizedSet(LinkedHashSet())
     private val manuallyRenamedSessionIds: MutableSet<String> =
@@ -421,6 +428,7 @@ class ChatThreadViewModel internal constructor(
             sessionCwd = work.sessionCwd,
             sessionWorkspace = work.sessionWorkspace,
             sessionProjectName = work.sessionProjectName,
+            availableProfiles = profiles,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -627,6 +635,7 @@ class ChatThreadViewModel internal constructor(
     ) {
         attachJob?.cancel()
         olderTranscriptJob?.cancel()
+        regenerateJob?.cancel()
         autoTitleJob?.cancel()
         slashCompleteJob?.cancel()
         persistCurrentDraft()
@@ -671,6 +680,9 @@ class ChatThreadViewModel internal constructor(
                 ?.let { it.name.ifBlank { it.slug } }
                 ?.takeIf { it.isNotBlank() },
         )
+        viewModelScope.launch {
+            restoreFailedSubmissionsForSession(machineId, profileName, sid)
+        }
     }
 
     fun openExistingSession(
@@ -693,6 +705,7 @@ class ChatThreadViewModel internal constructor(
 
         attachJob?.cancel()
         olderTranscriptJob?.cancel()
+        regenerateJob?.cancel()
         autoTitleJob?.cancel()
         slashCompleteJob?.cancel()
         persistCurrentDraft()
@@ -719,6 +732,7 @@ class ChatThreadViewModel internal constructor(
                 profileName = profileName,
                 sessionId = sessionId,
             )
+            restoreFailedSubmissionsForSession(machineId, profileName, sessionId)
             flushPendingOutboxForMachine(machineId)
         }
     }
@@ -726,6 +740,7 @@ class ChatThreadViewModel internal constructor(
     fun closeActiveSession() {
         attachJob?.cancel()
         olderTranscriptJob?.cancel()
+        regenerateJob?.cancel()
         autoTitleJob?.cancel()
         slashCompleteJob?.cancel()
         attachmentUploadJobs.values.forEach { it.cancel() }
@@ -827,12 +842,37 @@ class ChatThreadViewModel internal constructor(
 
     fun onDraftChanged(nextDraft: String) {
         val currentState = workingState.value
+        var shouldClearFailed = false
+        var clearedMachineId = ""
+        var clearedProfileName = ""
+        var clearedSessionId = ""
         workingState.update { cur ->
             val sid = cur.activeSessionId
             if (!sid.isNullOrBlank() && cur.machineId.isNotBlank()) {
-                draftsBySession[SessionDraftKey(cur.machineId, cur.profileName, sid)] = nextDraft
+                val key = SessionDraftKey(cur.machineId, cur.profileName, sid)
+                if (nextDraft.isNotEmpty()) {
+                    draftsBySession[key] = nextDraft
+                } else {
+                    draftsBySession.remove(key)
+                    if (cur.draftText.isNotEmpty() && cur.draftAttachments.isEmpty()) {
+                        shouldClearFailed = true
+                        clearedMachineId = cur.machineId
+                        clearedProfileName = cur.profileName
+                        clearedSessionId = sid
+                    }
+                }
             }
             cur.copy(draftText = nextDraft)
+        }
+        if (shouldClearFailed) {
+            viewModelScope.launch {
+                pendingSubmissionDao.deleteByStatusForSession(
+                    machineId = clearedMachineId,
+                    profileName = clearedProfileName,
+                    sessionId = clearedSessionId,
+                    status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+                )
+            }
         }
         slashCompleteJob?.cancel()
         val trimmedStart = nextDraft.trimStart()
@@ -947,8 +987,12 @@ class ChatThreadViewModel internal constructor(
                 workingState.update { state ->
                     if (!state.matchesSession(machineId, activeSid, sid)) return@update state
                     val updatedTimeline = if (result.reset) {
-                        val activeStreamingTail = state.timeline.lastOrNull()
-                            ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+                        val activeStreamingTail = if (state.isRunning) {
+                            state.timeline.lastOrNull()
+                                ?.takeIf { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+                        } else {
+                            null
+                        }
                         if (activeStreamingTail != null) {
                             mappedPage + activeStreamingTail
                         } else {
@@ -1000,15 +1044,16 @@ class ChatThreadViewModel internal constructor(
     fun sendPrompt(
         textOverride: String? = null,
         queued: Boolean = false,
+        attachmentsOverride: List<CanonicalAttachment>? = null,
     ) {
         val cur = workingState.value
         val machineId = cur.machineId
         val sessionId = cur.activeSessionId ?: return
         if (machineId.isBlank()) return
 
-        val fromComposer = textOverride == null
+        val fromComposer = textOverride == null && attachmentsOverride == null
         val rawPromptText = (textOverride ?: cur.draftText).trim()
-        val attachments = if (fromComposer) {
+        val attachments = attachmentsOverride ?: if (fromComposer) {
             cur.draftAttachments.mapNotNull { it.remoteAttachment }
         } else {
             emptyList()
@@ -1085,6 +1130,14 @@ class ChatThreadViewModel internal constructor(
         }
 
         viewModelScope.launch {
+            if (fromComposer) {
+                pendingSubmissionDao.deleteByStatusForSession(
+                    machineId = machineId,
+                    profileName = cur.profileName,
+                    sessionId = sessionId,
+                    status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+                )
+            }
             val stored = pendingSubmissionDao.enqueueIdempotent(entity)
             dispatchOutboxEntity(stored)
         }
@@ -1222,11 +1275,13 @@ class ChatThreadViewModel internal constructor(
                 )
                 workingState.update { state ->
                     if (state.machineId != machineId || state.activeSessionId != sid) return@update state
+                    val settledTimeline = state.timeline.settleStreamingTurns()
+                    val steerItemKey = settledTimeline.uniqueItemKey("steer")
                     state.copy(
                         authorityEpoch = result.authorityEpoch ?: state.authorityEpoch,
                         executionGeneration = result.executionGeneration ?: state.executionGeneration,
-                        timeline = state.timeline + TimelineItem.UserMessage(
-                            itemKey = "steer_${syntheticIdCounter.incrementAndGet()}",
+                        timeline = settledTimeline + TimelineItem.UserMessage(
+                            itemKey = steerItemKey,
                             text = steerText,
                             isSteer = true,
                         ),
@@ -1397,18 +1452,21 @@ class ChatThreadViewModel internal constructor(
         val cur = workingState.value
         val sid = cur.activeSessionId ?: return
         val machineId = cur.machineId.takeIf { it.isNotBlank() } ?: return
+        val profileName = cur.profileName
         if (cur.isRunning) return
         val lastUserMsg = cur.timeline.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
             ?: return
         val targetRowId = lastUserMsg.rowId ?: return
         val replayText = lastUserMsg.text.trim()
-        if (replayText.isEmpty()) return
+        val replayAttachments = lastUserMsg.attachments
+        if (replayText.isEmpty() && replayAttachments.isEmpty()) return
 
-        viewModelScope.launch {
+        regenerateJob?.cancel()
+        regenerateJob = viewModelScope.launch {
             try {
                 val res = sendSessionMutationWithConflictRetry(
                     machineId = machineId,
-                    profileName = cur.profileName,
+                    profileName = profileName,
                     sessionId = sid,
                     operation = "rewind",
                     initialRevision = cur.sessionRevision,
@@ -1416,14 +1474,25 @@ class ChatThreadViewModel internal constructor(
                     payload = JsonObject(mapOf("target_message_id" to JsonPrimitive(targetRowId))),
                 )
                 workingState.update { state ->
-                    if (state.activeSessionId != sid) return@update state
+                    if (state.machineId != machineId || state.profileName != profileName || state.activeSessionId != sid) {
+                        return@update state
+                    }
                     state.copy(
                         sessionRevision = res.revision ?: state.sessionRevision,
                         executionGeneration = res.executionGeneration ?: state.executionGeneration,
                     )
                 }
-                reloadSessionSnapshotAndTranscript(machineId, cur.profileName, sid)
-                sendPrompt(textOverride = replayText, queued = false)
+                reloadSessionSnapshotAndTranscript(machineId, profileName, sid)
+                val postReload = workingState.value
+                val stillOnTargetSession = postReload.machineId == machineId &&
+                    postReload.profileName == profileName &&
+                    (postReload.activeSessionId == sid || postReload.storedSessionId == sid)
+                if (!stillOnTargetSession) return@launch
+                sendPrompt(
+                    textOverride = replayText,
+                    queued = false,
+                    attachmentsOverride = replayAttachments,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
@@ -1460,8 +1529,9 @@ class ChatThreadViewModel internal constructor(
                     val promoted = state.pendingAdmissions.firstOrNull { it.admissionId == admissionId }
                     val remaining = state.pendingAdmissions.filterNot { it.admissionId == admissionId }
                     val updatedTimeline = if (promoted != null && promoted.text.isNotBlank()) {
-                        state.timeline + TimelineItem.UserMessage(
-                            itemKey = "steered_$admissionId",
+                        val settledTimeline = state.timeline.settleStreamingTurns()
+                        settledTimeline + TimelineItem.UserMessage(
+                            itemKey = settledTimeline.uniqueItemKey("steered_$admissionId"),
                             text = promoted.text,
                             isSteer = true,
                         )
@@ -1675,7 +1745,9 @@ class ChatThreadViewModel internal constructor(
 
             val uploadJob = viewModelScope.launch {
                 try {
-                    val encoded = reader.read(uri)
+                    val encoded = attachmentEncodeSemaphore.withPermit {
+                        reader.read(uri)
+                    }
                     updateDraftAttachments(machineId, profileName, sid) { list ->
                         list.map { item ->
                             if (item.localId == localId) {
@@ -1782,7 +1854,9 @@ class ChatThreadViewModel internal constructor(
 
         val uploadJob = viewModelScope.launch {
             try {
-                val encoded = encodeBlock()
+                val encoded = attachmentEncodeSemaphore.withPermit {
+                    encodeBlock()
+                }
                 val attached = gatewaySessionEngine.sendRpc<ImageAttachBytesParams, AttachedImageResult>(
                     machineId = machineId,
                     method = GatewayMethods.IMAGE_ATTACH_BYTES,
@@ -1843,6 +1917,25 @@ class ChatThreadViewModel internal constructor(
         val target = cur.draftAttachments.firstOrNull { it.localId == localId } ?: return
         updateDraftAttachments(cur.machineId, cur.profileName, sid) { list ->
             list.filterNot { it.localId == localId }
+        }
+        val postRemoval = workingState.value
+        if (
+            postRemoval.machineId == cur.machineId &&
+            postRemoval.profileName == cur.profileName &&
+            postRemoval.activeSessionId == sid &&
+            postRemoval.draftText.isBlank() &&
+            postRemoval.draftAttachments.isEmpty()
+        ) {
+            val machineIdToClear = cur.machineId
+            val profileToClear = cur.profileName
+            viewModelScope.launch {
+                pendingSubmissionDao.deleteByStatusForSession(
+                    machineId = machineIdToClear,
+                    profileName = profileToClear,
+                    sessionId = sid,
+                    status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+                )
+            }
         }
         cameraCaptureCleanup(target.previewUriString)
         val remotePath = target.remoteAttachment?.path
@@ -1999,11 +2092,13 @@ class ChatThreadViewModel internal constructor(
                 ),
             )
 
-            pendingSubmissionDao.markAdmitted(
-                submissionId = entity.submissionId,
-                admissionId = result.admissionId,
-            )
             pendingSubmissionDao.deleteById(entity.submissionId)
+            pendingSubmissionDao.deleteByStatusForSession(
+                machineId = entity.machineId,
+                profileName = entity.profileName,
+                sessionId = entity.sessionId,
+                status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+            )
             outboxRetryCounts.remove(entity.submissionId)
 
             workingState.update { state ->
@@ -2111,7 +2206,7 @@ class ChatThreadViewModel internal constructor(
     ) {
         outboxRetryCounts.remove(entity.submissionId)
         pendingSubmissionDao.markFailedNonAdmitted(entity.submissionId)
-        pendingSubmissionDao.deleteById(entity.submissionId)
+        restoredFailedSubmissionIds.add(entity.submissionId)
         val draftKey = SessionDraftKey(entity.machineId, entity.profileName, entity.sessionId)
         workingState.update { state ->
             val isOpenSession = state.matchesSession(
@@ -2140,6 +2235,72 @@ class ChatThreadViewModel internal constructor(
                     draftText = restoredDraft,
                     draftAttachments = restoredAttachments,
                     statusNotice = errorMessage,
+                )
+            }
+        }
+    }
+
+    private suspend fun restoreFailedSubmissionsForSession(
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+    ) {
+        val failedRows = pendingSubmissionDao.listByStatusForSession(
+            machineId = machineId,
+            profileName = profileName,
+            sessionId = sessionId,
+            status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+        ).filter { it.submissionId !in restoredFailedSubmissionIds }
+        if (failedRows.isEmpty()) return
+
+        val draftKey = SessionDraftKey(machineId, profileName, sessionId)
+        val decodedTexts = mutableListOf<String>()
+        val decodedDraftAttachments = mutableListOf<DraftImageAttachment>()
+        for (row in failedRows) {
+            restoredFailedSubmissionIds.add(row.submissionId)
+            val text = row.text.trim()
+            if (text.isNotEmpty()) {
+                decodedTexts += text
+            }
+            val parsedAttachments = runCatching {
+                HyloJson.decodeFromString(
+                    ListSerializer(CanonicalAttachment.serializer()),
+                    row.attachmentPathsJson,
+                )
+            }.getOrDefault(emptyList())
+            decodedDraftAttachments += restoredDraftAttachments(parsedAttachments)
+        }
+        val combinedFailedText = decodedTexts.joinToString("\n")
+        if (combinedFailedText.isBlank() && decodedDraftAttachments.isEmpty()) return
+
+        workingState.update { state ->
+            val isOpenSession = state.matchesSession(
+                machineId = machineId,
+                activeSessionId = sessionId,
+                storedSessionId = sessionId,
+            )
+            val baseDraft = if (isOpenSession) state.draftText else draftsBySession[draftKey].orEmpty()
+            val mergedDraft = when {
+                combinedFailedText.isBlank() -> baseDraft
+                baseDraft.isBlank() -> combinedFailedText
+                else -> "$combinedFailedText\n$baseDraft"
+            }
+            if (mergedDraft.isNotEmpty()) {
+                draftsBySession[draftKey] = mergedDraft
+            }
+            val baseAttachments = if (isOpenSession) state.draftAttachments else attachmentsBySession[draftKey].orEmpty()
+            val mergedAttachments = (baseAttachments + decodedDraftAttachments).take(MAX_DRAFT_ATTACHMENTS)
+            if (mergedAttachments.isNotEmpty()) {
+                attachmentsBySession[draftKey] = mergedAttachments
+            }
+            if (!isOpenSession) {
+                state
+            } else {
+                state.copy(
+                    draftText = mergedDraft,
+                    draftAttachments = mergedAttachments,
+                    statusNotice = "Restored unsent message to composer",
+                    statusNoticeIsError = false,
                 )
             }
         }
@@ -2202,9 +2363,11 @@ class ChatThreadViewModel internal constructor(
                 if (cur.machineId != machineId || (cur.activeSessionId != sessionId && cur.activeSessionId != resolvedRuntimeId)) {
                     return@update cur
                 }
+                val isSessionRunning = transcript.running ?: cur.isRunning
                 val mergedTimeline = mergeTranscriptWithUnpersistedTail(
                     mappedItems = mappedItems,
                     currentTimeline = cur.timeline,
+                    isSessionRunning = isSessionRunning,
                 )
                 genUiLivingBoardRegistry.retainOccurrences(
                     sessionId = resolvedRuntimeId,
@@ -2510,21 +2673,17 @@ class ChatThreadViewModel internal constructor(
 
                 val turnId = event.payload.turnId?.takeIf { it.isNotBlank() }
                     ?: "live_turn_${envelope.seq ?: syntheticIdCounter.incrementAndGet()}"
-                val settledPrior = timelineWithPromotedUser.map { item ->
-                    if (item is TimelineItem.AssistantTurn && item.isTurnStreaming && item.turnId != turnId) {
-                        item.settleStreamingTurn()
-                    } else {
-                        item
-                    }
-                }
-                val hasMatchingTurn = settledPrior.lastOrNull().let {
+                val settledPrior = timelineWithPromotedUser.settleStreamingTurns(exceptTurnId = turnId)
+                val hasMatchingTurn = settledPrior.any {
+                    it is TimelineItem.AssistantTurn && it.isTurnStreaming && it.turnId == turnId
+                } || settledPrior.lastOrNull().let {
                     it is TimelineItem.AssistantTurn && it.turnId == turnId
                 }
                 val nextTimeline = if (hasMatchingTurn) {
                     settledPrior
                 } else {
                     settledPrior + TimelineItem.AssistantTurn(
-                        itemKey = "turn_$turnId",
+                        itemKey = settledPrior.uniqueItemKey("turn_$turnId"),
                         turnId = turnId,
                         isTurnStreaming = true,
                     )
@@ -2614,9 +2773,15 @@ class ChatThreadViewModel internal constructor(
 
             is GatewayEvent.ToolStart -> {
                 val p = event.payload
-                val resolvedId = p.toolId.ifBlank { "tool_${syntheticIdCounter.incrementAndGet()}" }
+                val pingMeta = parseAgentPingMeta(
+                    toolName = p.name,
+                    args = p.args,
+                    argsText = p.argsText,
+                )
                 val argSummary = p.preview?.takeIf { it.isNotBlank() }
+                    ?: pingMeta?.question?.takeIf { it.isNotBlank() }
                     ?: summarizeToolArgs(p.args, p.argsText)
+                val resolvedId = p.toolId.ifBlank { "tool_${syntheticIdCounter.incrementAndGet()}" }
                 state.updateActiveStreamingTurn { turn ->
                     turn.sealTrailingProse().upsertToolInTrailingGroup(
                         candidate = ToolCallItem(
@@ -2624,6 +2789,7 @@ class ChatThreadViewModel internal constructor(
                             name = p.name.ifBlank { "tool" },
                             argSummary = argSummary,
                             status = ToolExecutionStatus.RUNNING,
+                            pingMeta = pingMeta,
                         ),
                         matchGeneratingByName = true,
                     ).copy(isReasoningStreaming = false)
@@ -2644,17 +2810,33 @@ class ChatThreadViewModel internal constructor(
 
             is GatewayEvent.ToolComplete -> {
                 val p = event.payload
-                val summaryText = p.summary?.takeIf { it.isNotBlank() }
-                    ?: p.resultText?.takeIf { it.isNotBlank() }
-                    ?: summarizeJsonResult(p.result)
+                val isPing = isAgentPingToolName(p.name)
+                val summaryText = if (isPing) {
+                    extractAgentPingReply(
+                        result = p.result,
+                        resultText = p.resultText,
+                        summary = p.summary,
+                    )
+                } else {
+                    p.summary?.takeIf { it.isNotBlank() }
+                        ?: p.resultText?.takeIf { it.isNotBlank() }
+                        ?: summarizeJsonResult(p.result)
+                }
                 val failed = isToolErrorResult(p.result)
                 val memoryNote = if (failed) null else detectMemoryOrSkillUpdate(toolName = p.name)
+                val completedPingMeta = parseAgentPingMeta(
+                    toolName = p.name,
+                    args = p.args,
+                    argsText = null,
+                    result = p.result,
+                )
                 state.updateActiveStreamingTurn { turn ->
                     val updatedTurn = turn.updateMatchingTool(toolId = p.toolId, toolName = p.name) { existing ->
                         existing.copy(
                             status = if (failed) ToolExecutionStatus.FAILED else ToolExecutionStatus.COMPLETED,
                             durationSeconds = p.durationSeconds ?: existing.durationSeconds,
                             outputPreview = summaryText ?: existing.outputPreview,
+                            pingMeta = mergeAgentPingMeta(existing.pingMeta, completedPingMeta),
                         )
                     }
                     updatedTurn.copy(
@@ -2687,15 +2869,20 @@ class ChatThreadViewModel internal constructor(
                     modelOverride = state.modelLabel,
                 ) ?: state.usageSummary
 
-                val hasActiveAssistantTurn = state.timeline.lastOrNull() is TimelineItem.AssistantTurn
-                val baseState = if (!hasActiveAssistantTurn && (p.text.isNotBlank() || !p.error.isNullOrBlank())) {
+                val targetIdxInitial = state.timeline.indexOfLast {
+                    it is TimelineItem.AssistantTurn && it.isTurnStreaming
+                }.takeIf { it >= 0 } ?: state.timeline.lastIndex.takeIf {
+                    it >= 0 && state.timeline[it] is TimelineItem.AssistantTurn
+                } ?: -1
+                val baseState = if (targetIdxInitial < 0 && (p.text.isNotBlank() || !p.error.isNullOrBlank())) {
                     state.updateActiveStreamingTurn { it }
                 } else {
                     state
                 }
+                val targetIdx = if (targetIdxInitial >= 0) targetIdxInitial else baseState.timeline.lastIndex
 
                 val nextTimeline = baseState.timeline.mapIndexed { idx, item ->
-                    if (idx == baseState.timeline.lastIndex && item is TimelineItem.AssistantTurn) {
+                    if (idx == targetIdx && item is TimelineItem.AssistantTurn) {
                         var settled = item.settleStreamingTurn()
                         val existingProse = settled.concatenatedProse()
                         if (p.text.isNotBlank()) {
@@ -2729,6 +2916,8 @@ class ChatThreadViewModel internal constructor(
                             settled = settled.copy(turnError = errText)
                         }
                         settled
+                    } else if (item is TimelineItem.AssistantTurn && item.isTurnStreaming) {
+                        item.settleStreamingTurn()
                     } else {
                         item
                     }
@@ -2784,7 +2973,7 @@ class ChatThreadViewModel internal constructor(
                 val timelineWithNote = attachMemoryNoteToLatestTurn(state.timeline, memoryNote)
                 val nextTimeline = if (event.payload.kind.contains("compact", ignoreCase = true)) {
                     timelineWithNote + TimelineItem.CompactionDivider(
-                        itemKey = "compact_${syntheticIdCounter.incrementAndGet()}",
+                        itemKey = timelineWithNote.uniqueItemKey("compact"),
                     )
                 } else {
                     timelineWithNote
@@ -2818,7 +3007,9 @@ class ChatThreadViewModel internal constructor(
                     }
                     append(p.text.trim())
                 }
-                val itemKey = "btw_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}"
+                val itemKey = state.timeline.uniqueItemKey(
+                    "btw_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}",
+                )
                 state.copy(
                     timeline = state.timeline + TimelineItem.AssistantTurn(
                         itemKey = itemKey,
@@ -2840,7 +3031,9 @@ class ChatThreadViewModel internal constructor(
 
             is GatewayEvent.BackgroundComplete -> {
                 val p = event.payload
-                val itemKey = "bg_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}"
+                val itemKey = state.timeline.uniqueItemKey(
+                    "bg_${p.taskId.ifBlank { syntheticIdCounter.incrementAndGet().toString() }}",
+                )
                 state.copy(
                     timeline = state.timeline + TimelineItem.AssistantTurn(
                         itemKey = itemKey,
@@ -2980,19 +3173,53 @@ class ChatThreadViewModel internal constructor(
         }
     }
 
+    private fun List<TimelineItem>.settleStreamingTurns(
+        exceptTurnId: String? = null,
+    ): List<TimelineItem> = map { item ->
+        if (item is TimelineItem.AssistantTurn && item.isTurnStreaming && item.turnId != exceptTurnId) {
+            item.settleStreamingTurn()
+        } else {
+            item
+        }
+    }
+
+    private fun List<TimelineItem>.uniqueItemKey(baseKey: String): String =
+        if (none { it.itemKey == baseKey }) {
+            baseKey
+        } else {
+            "${baseKey}_${syntheticIdCounter.incrementAndGet()}"
+        }
+
     private fun ActiveThreadWorkingState.updateActiveStreamingTurn(
         preferredTurnId: String? = null,
         transform: (TimelineItem.AssistantTurn) -> TimelineItem.AssistantTurn,
     ): ActiveThreadWorkingState {
-        val last = timeline.lastOrNull()
-        return if (last is TimelineItem.AssistantTurn && (last.isTurnStreaming || preferredTurnId == last.turnId)) {
-            val updated = transform(last)
-            copy(timeline = timeline.dropLast(1) + updated)
+        val matchIdx = when {
+            preferredTurnId != null -> {
+                timeline.indexOfLast {
+                    it is TimelineItem.AssistantTurn && it.isTurnStreaming && it.turnId == preferredTurnId
+                }.takeIf { it >= 0 }
+                    ?: timeline.indexOfLast { it is TimelineItem.AssistantTurn && it.isTurnStreaming }.takeIf { it >= 0 }
+                    ?: timeline.lastIndex.takeIf { idx ->
+                        val tail = timeline.getOrNull(idx)
+                        tail is TimelineItem.AssistantTurn && tail.turnId == preferredTurnId
+                    }
+                    ?: -1
+            }
+            else -> timeline.indexOfLast { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+        }
+        return if (matchIdx >= 0) {
+            val matched = timeline[matchIdx] as TimelineItem.AssistantTurn
+            val updated = transform(matched)
+            val nextTimeline = timeline.mapIndexed { idx, item ->
+                if (idx == matchIdx) updated else item
+            }
+            copy(timeline = nextTimeline)
         } else {
             val turnId = preferredTurnId ?: "live_turn_${syntheticIdCounter.incrementAndGet()}"
             val created = transform(
                 TimelineItem.AssistantTurn(
-                    itemKey = "turn_$turnId",
+                    itemKey = timeline.uniqueItemKey("turn_$turnId"),
                     turnId = turnId,
                     isTurnStreaming = true,
                 ),
@@ -3576,9 +3803,10 @@ class ChatThreadViewModel internal constructor(
                 }
                 workingState.update { state ->
                     if (state.activeSessionId != sessionId) return@update state
+                    val settledTimeline = state.timeline.settleStreamingTurns()
                     state.copy(
-                        timeline = state.timeline + TimelineItem.UserMessage(
-                            itemKey = "side_${syntheticIdCounter.incrementAndGet()}",
+                        timeline = settledTimeline + TimelineItem.UserMessage(
+                            itemKey = settledTimeline.uniqueItemKey("side"),
                             text = rawPrompt,
                         ),
                         statusCaption = label,
@@ -4074,6 +4302,7 @@ internal fun insertOrMergeAdmittedUserMessage(
 internal fun mergeTranscriptWithUnpersistedTail(
     mappedItems: List<TimelineItem>,
     currentTimeline: List<TimelineItem>,
+    isSessionRunning: Boolean = false,
 ): List<TimelineItem> {
     val lastItem = currentTimeline.lastOrNull() ?: return mappedItems
     val existingRowIds = mappedItems.mapNotNull { (it as? TimelineItem.UserMessage)?.rowId }.toSet()
@@ -4082,15 +4311,15 @@ internal fun mergeTranscriptWithUnpersistedTail(
     fun unpersistedUserOrNull(item: TimelineItem?): TimelineItem.UserMessage? {
         val user = item as? TimelineItem.UserMessage ?: return null
         if (user.rowId != null && user.rowId in existingRowIds) return null
-        val isFreshLocal = user.submissionId != null || user.rowId == null
+        val isFreshLocal = user.rowId == null || (isSessionRunning && user.submissionId != null)
         if (!isFreshLocal) return null
         val alreadyAtTranscriptTail = lastMappedUser != null &&
             ((user.rowId != null && user.rowId == lastMappedUser.rowId) ||
-                (user.rowId == null && lastMappedUser.text.trim() == user.text.trim()))
+                lastMappedUser.text.trim() == user.text.trim())
         return if (alreadyAtTranscriptTail) null else user
     }
 
-    return if (lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming) {
+    return if (isSessionRunning && lastItem is TimelineItem.AssistantTurn && lastItem.isTurnStreaming) {
         val precedingUser = unpersistedUserOrNull(currentTimeline.getOrNull(currentTimeline.lastIndex - 1))
         if (precedingUser != null) mappedItems + precedingUser + lastItem else mappedItems + lastItem
     } else {
@@ -4177,12 +4406,33 @@ internal fun mapStoredRowsToTimeline(
                     existing = pendingMemoryNote,
                     detected = detectMemoryOrSkillUpdate(toolName = resolvedToolName),
                 )
+                val pingMeta = parseAgentPingMeta(
+                    toolName = resolvedToolName,
+                    args = row.args,
+                    argsText = row.context,
+                    result = row.content,
+                )
+                val resolvedOutput = if (pingMeta != null) {
+                    extractAgentPingReply(
+                        result = row.content,
+                        resultText = row.text?.takeIf { it.isNotBlank() },
+                        summary = null,
+                    ) ?: extractMessageText(row.text, row.content).takeIf { it.isNotBlank() }
+                } else {
+                    extractMessageText(row.text, row.content).takeIf { it.isNotBlank() }
+                }
                 val toolItem = ToolCallItem(
                     id = row.toolCallId?.takeIf { it.isNotBlank() } ?: "tool_$stableId",
                     name = resolvedToolName,
-                    argSummary = summarizeToolArgs(row.args, row.context),
-                    status = ToolExecutionStatus.COMPLETED,
-                    outputPreview = extractMessageText(row.text, row.content).takeIf { it.isNotBlank() },
+                    argSummary = pingMeta?.question?.takeIf { it.isNotBlank() }
+                        ?: summarizeToolArgs(row.args, row.context),
+                    status = if (pingMeta != null && isToolErrorResult(row.content)) {
+                        ToolExecutionStatus.FAILED
+                    } else {
+                        ToolExecutionStatus.COMPLETED
+                    },
+                    outputPreview = resolvedOutput,
+                    pingMeta = pingMeta,
                 )
                 val lastPart = pendingAssistantParts.lastOrNull()
                 if (lastPart is AssistantTurnPart.ToolGroup) {
@@ -4522,6 +4772,99 @@ private fun summarizeJsonResult(element: JsonElement?): String? {
         }
         else -> element.toString().take(240)
     }
+}
+
+internal fun parseAgentPingMeta(
+    toolName: String,
+    args: JsonObject?,
+    argsText: String?,
+    result: JsonElement? = null,
+): AgentPingToolMeta? {
+    if (!isAgentPingToolName(toolName)) return null
+    val resolvedArgs = args ?: argsText
+        ?.trim()
+        ?.takeIf { it.startsWith("{") }
+        ?.let { raw -> runCatching { HyloJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() }
+    val resultObj = result as? JsonObject
+
+    fun JsonObject?.firstString(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { key ->
+            (this?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+    val targetProfile = resolvedArgs.firstString("target_profile", "target", "profile", "teammate")
+        ?: resultObj.firstString("target_profile", "target", "profile", "teammate")
+        ?: "teammate"
+    val question = resolvedArgs.firstString("question", "prompt", "message")
+        ?: argsText?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("{") }
+        ?: ""
+    val contextSummary = resolvedArgs.firstString("context_summary", "context")
+    val readOnly = ((resolvedArgs?.get("read_only") ?: resultObj?.get("read_only")) as? JsonPrimitive)?.let { prim ->
+        prim.booleanOrNull ?: prim.contentOrNull?.lowercase()?.let { raw ->
+            when (raw) {
+                "false", "0", "no" -> false
+                "true", "1", "yes" -> true
+                else -> null
+            }
+        }
+    } ?: true
+    val callChain = ((resultObj?.get("call_chain") ?: resolvedArgs?.get("call_chain")) as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { item -> item.isNotEmpty() } }
+        .orEmpty()
+    val pingSessionId = resultObj.firstString("ping_session_id")
+        ?: resolvedArgs.firstString("ping_session_id")
+
+    return AgentPingToolMeta(
+        targetProfile = targetProfile,
+        question = question,
+        contextSummary = contextSummary,
+        readOnly = readOnly,
+        callChain = callChain,
+        pingSessionId = pingSessionId,
+    )
+}
+
+internal fun mergeAgentPingMeta(
+    existing: AgentPingToolMeta?,
+    incoming: AgentPingToolMeta?,
+): AgentPingToolMeta? {
+    if (existing == null) return incoming
+    if (incoming == null) return existing
+    val resolvedTarget = when {
+        existing.targetProfile.isNotBlank() && existing.targetProfile != "teammate" -> existing.targetProfile
+        incoming.targetProfile.isNotBlank() -> incoming.targetProfile
+        else -> existing.targetProfile
+    }
+    return AgentPingToolMeta(
+        targetProfile = resolvedTarget,
+        question = existing.question.ifBlank { incoming.question },
+        contextSummary = existing.contextSummary ?: incoming.contextSummary,
+        readOnly = existing.readOnly && incoming.readOnly,
+        callChain = if (incoming.callChain.isNotEmpty()) incoming.callChain else existing.callChain,
+        pingSessionId = incoming.pingSessionId ?: existing.pingSessionId,
+    )
+}
+
+internal fun extractAgentPingReply(
+    result: JsonElement?,
+    resultText: String?,
+    summary: String?,
+): String? {
+    val resultObj = (result as? JsonObject) ?: resultText
+        ?.trim()
+        ?.takeIf { it.startsWith("{") }
+        ?.let { raw -> runCatching { HyloJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() }
+    if (resultObj != null) {
+        val preferred = listOf("reply", "answer", "response", "text", "summary", "output", "message", "error")
+            .firstNotNullOfOrNull { key ->
+                (resultObj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        if (preferred != null) return preferred.take(1_200)
+    }
+    val rawText = resultText?.trim()?.takeIf { it.isNotEmpty() }
+        ?: summary?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (result as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    return rawText?.take(1_200)
 }
 
 private fun isToolErrorResult(element: JsonElement?): Boolean {

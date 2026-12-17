@@ -39,6 +39,9 @@ import us.snakepit.hylo.core.database.prefs.ChatStyle
 import us.snakepit.hylo.core.database.prefs.EffectiveChatDisplaySettings
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.database.prefs.PaletteSourceMode
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationKey
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
 import us.snakepit.hylo.core.database.prefs.ThemeMode
 import us.snakepit.hylo.core.database.prefs.UserPreferences
 import us.snakepit.hylo.core.protocol.AuthKind
@@ -1016,7 +1019,12 @@ class HyloDatabaseTest {
             assertFalse(awaitItem().linkPreviewsEnabled)
 
             repository.setCronNotificationsEnabled(false)
-            assertFalse(awaitItem().cronNotificationsEnabled)
+            val afterDisableCron = awaitItem()
+            assertFalse(afterDisableCron.cronNotificationsEnabled)
+            assertEquals(RoutineNotificationMode.OFF, afterDisableCron.routineNotificationMode)
+            assertTrue(afterDisableCron.chatRepliesNotificationsEnabled)
+            assertTrue(afterDisableCron.chatApprovalsNotificationsEnabled)
+            assertTrue(afterDisableCron.routineApprovalsNotificationsEnabled)
 
             repository.setAppMode(AppExperienceMode.BOT_FIRST)
             assertEquals(AppExperienceMode.BOT_FIRST, awaitItem().appMode)
@@ -1091,6 +1099,11 @@ class HyloDatabaseTest {
                     calmerMotion = true,
                     linkPreviewsEnabled = false,
                     cronNotificationsEnabled = false,
+                    chatRepliesNotificationsEnabled = true,
+                    chatApprovalsNotificationsEnabled = true,
+                    routineNotificationMode = RoutineNotificationMode.OFF,
+                    routineApprovalsNotificationsEnabled = true,
+                    routineAlertOverrides = emptyMap(),
                     appMode = AppExperienceMode.BOT_FIRST,
                     chatStyle = ChatStyle.BUBBLES,
                     dismissKeyboardOnSend = false,
@@ -1106,6 +1119,71 @@ class HyloDatabaseTest {
                 ),
                 finalSnapshot,
             )
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun notificationPreferences_separateChatVsRoutineAndEvaluateOverridesAccurately() = runTest {
+        val dsScope = TestScope(UnconfinedTestDispatcher(testScheduler) + Job())
+        val dsFile = File(tempFolder.newFolder("datastore_notif"), "notif_prefs.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { dsFile },
+        )
+        val repository = HyloPreferencesRepository(dataStore)
+        val briefKey = RoutineNotificationKey.cron("ops", "job-brief")
+        val cleanupKey = RoutineNotificationKey.cron("ops", "job-cleanup")
+
+        repository.preferences.test {
+            val initial = awaitItem()
+            assertEquals(RoutineNotificationMode.SELECTED_ONLY, initial.routineNotificationMode)
+            assertTrue(initial.chatRepliesNotificationsEnabled)
+            assertTrue(initial.chatApprovalsNotificationsEnabled)
+            assertTrue(initial.routineApprovalsNotificationsEnabled)
+            // Silent by default in SELECTED_ONLY
+            assertFalse(initial.shouldNotifyRoutine(briefKey, isFailure = false))
+            assertFalse(initial.shouldNotifyRoutine(briefKey, isFailure = true))
+
+            repository.setChatRepliesNotificationsEnabled(false)
+            assertFalse(awaitItem().chatRepliesNotificationsEnabled)
+
+            repository.setChatApprovalsNotificationsEnabled(false)
+            val afterChatApprovalsOff = awaitItem()
+            assertFalse(afterChatApprovalsOff.chatApprovalsNotificationsEnabled)
+            assertTrue(afterChatApprovalsOff.routineApprovalsNotificationsEnabled)
+
+            repository.setRoutineApprovalsNotificationsEnabled(false)
+            assertFalse(awaitItem().routineApprovalsNotificationsEnabled)
+
+            repository.setRoutineAlertOverride(briefKey, RoutineAlertOverride.ALWAYS)
+            val withAlways = awaitItem()
+            assertTrue(withAlways.shouldNotifyRoutine(briefKey, isFailure = false))
+            assertTrue(withAlways.shouldNotifyRoutine(briefKey, isFailure = true))
+            assertFalse(withAlways.shouldNotifyRoutine(cleanupKey, isFailure = false))
+
+            repository.setRoutineAlertOverride(cleanupKey, RoutineAlertOverride.FAILURES_ONLY)
+            val withFailures = awaitItem()
+            assertFalse(withFailures.shouldNotifyRoutine(cleanupKey, isFailure = false))
+            assertTrue(withFailures.shouldNotifyRoutine(cleanupKey, isFailure = true))
+
+            repository.setRoutineNotificationMode(RoutineNotificationMode.ALL)
+            val modeAll = awaitItem()
+            assertTrue(modeAll.shouldNotifyRoutine(RoutineNotificationKey.cron("ops", "job-new"), isFailure = false))
+
+            repository.setRoutineAlertOverride(cleanupKey, RoutineAlertOverride.SILENT)
+            val withSilent = awaitItem()
+            assertFalse(withSilent.shouldNotifyRoutine(cleanupKey, isFailure = false))
+            assertFalse(withSilent.shouldNotifyRoutine(cleanupKey, isFailure = true))
+
+            repository.setRoutineNotificationMode(RoutineNotificationMode.OFF)
+            val modeOff = awaitItem()
+            assertFalse(modeOff.shouldNotifyRoutine(briefKey, isFailure = true))
+
+            repository.clearAllRoutineAlertOverrides()
+            assertTrue(awaitItem().routineAlertOverrides.isEmpty())
 
             cancelAndIgnoreRemainingEvents()
         }

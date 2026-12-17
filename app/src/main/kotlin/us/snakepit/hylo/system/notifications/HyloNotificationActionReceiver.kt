@@ -9,7 +9,13 @@ import androidx.core.app.RemoteInput
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import us.snakepit.hylo.core.database.dao.PendingSubmissionDao
+import us.snakepit.hylo.core.database.entity.PendingSubmissionEntity
+import us.snakepit.hylo.core.database.entity.PendingSubmissionStatus
+import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.di.GatewayEngineScope
 import us.snakepit.hylo.core.network.sendRpc
@@ -38,15 +44,51 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
     @GatewayEngineScope
     lateinit var engineScope: CoroutineScope
 
+    @Inject
+    lateinit var pendingSubmissionDao: PendingSubmissionDao
+
+    internal var coldStartConnectTimeoutMs: Long = 4_500L
+
     override fun onReceive(context: Context, intent: Intent) {
         if (!HyloSystemIntents.hasValidInternalToken(context, intent)) return
         val remoteResults = RemoteInput.getResultsFromIntent(intent)
         val pendingResult = goAsync()
         engineScope.launch {
             try {
-                handleAction(context, intent, remoteResults)
+                withTimeoutOrNull(8_500L) {
+                    handleAction(context, intent, remoteResults)
+                }
             } finally {
                 pendingResult.finish()
+            }
+        }
+    }
+
+    private suspend fun ensureConnectedForColdStart(
+        targetMachineId: String?,
+        expectedRequestId: String? = null,
+    ) {
+        if (gatewaySessionEngine.connectionState.value is ConnectionStatus.Disconnected) {
+            if (!targetMachineId.isNullOrBlank()) {
+                gatewaySessionEngine.connect(machineId = targetMachineId, force = false)
+            } else {
+                gatewaySessionEngine.reconnect()
+            }
+            withTimeoutOrNull(coldStartConnectTimeoutMs) {
+                gatewaySessionEngine.connectionState.first {
+                    it is ConnectionStatus.Connected || it is ConnectionStatus.ReauthRequired
+                }
+            }
+        }
+        if (
+            expectedRequestId != null &&
+            gatewaySessionEngine.connectionState.value is ConnectionStatus.Connected &&
+            gatewaySessionEngine.pendingServerRequests.value.none { it.id == expectedRequestId }
+        ) {
+            withTimeoutOrNull(1_500L) {
+                gatewaySessionEngine.pendingServerRequests.first { list ->
+                    list.any { it.id == expectedRequestId }
+                }
             }
         }
     }
@@ -65,6 +107,9 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
                 val requestId = intent.getStringExtra(HyloSystemIntents.EXTRA_REQUEST_ID)?.trim().orEmpty()
                 if (requestId.isEmpty()) return false
                 val approveOnce = intent.getBooleanExtra(HyloSystemIntents.EXTRA_APPROVED_ONCE, false)
+
+                val targetMachineId = intent.getStringExtra(HyloSystemIntents.EXTRA_MACHINE_ID)?.trim()?.takeIf { it.isNotBlank() }
+                ensureConnectedForColdStart(targetMachineId = targetMachineId, expectedRequestId = requestId)
 
                 val pending = gatewaySessionEngine.pendingServerRequests.value
                     .firstOrNull { it.id == requestId }
@@ -99,6 +144,9 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
                     .orEmpty()
                 if (requestId.isEmpty() || questionId.isEmpty() || replyText.isEmpty()) return false
 
+                val targetMachineId = intent.getStringExtra(HyloSystemIntents.EXTRA_MACHINE_ID)?.trim()?.takeIf { it.isNotBlank() }
+                ensureConnectedForColdStart(targetMachineId = targetMachineId, expectedRequestId = requestId)
+
                 val pending = gatewaySessionEngine.pendingServerRequests.value
                     .firstOrNull { it.id == requestId }
                     ?.payload as? ServerRequestPayload.Clarify
@@ -131,6 +179,9 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
                     .orEmpty()
                 if (machineId.isEmpty() || sessionId.isEmpty() || replyText.isEmpty()) return false
 
+                ensureConnectedForColdStart(targetMachineId = machineId)
+
+                val submissionId = UUID.randomUUID().toString()
                 val sent = try {
                     gatewaySessionEngine.sendRpc<CanonicalSubmitParams, PromptSubmitResult>(
                         machineId = machineId,
@@ -139,7 +190,7 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
                             sessionId = sessionId,
                             profile = profileName,
                             text = replyText,
-                            submissionId = UUID.randomUUID().toString(),
+                            submissionId = submissionId,
                         ),
                     )
                     true
@@ -148,8 +199,30 @@ class HyloNotificationActionReceiver : BroadcastReceiver() {
                 } catch (_: Throwable) {
                     false
                 }
-                if (notificationId > 0) {
-                    notificationManager?.cancel(notificationId)
+                if (sent) {
+                    if (notificationId > 0) {
+                        notificationManager?.cancel(notificationId)
+                    }
+                } else if (::pendingSubmissionDao.isInitialized) {
+                    try {
+                        pendingSubmissionDao.enqueueIdempotent(
+                            PendingSubmissionEntity(
+                                submissionId = submissionId,
+                                machineId = machineId,
+                                profileName = profileName,
+                                sessionId = sessionId,
+                                text = replyText,
+                                attachmentPathsJson = "[]",
+                                queued = false,
+                                status = PendingSubmissionStatus.PENDING,
+                                createdAtEpochMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Best-effort outbox persistence; skip if machine row was concurrently deleted.
+                    }
                 }
                 sent
             }

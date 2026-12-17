@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Looper
 import android.util.Base64
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -653,9 +654,18 @@ class Wave6MobileEssentialsTest {
             Base64.encodeToString("<svg/>".toByteArray(), Base64.NO_WRAP)
 
         // Verify AuthenticatedGatewayMediaLoader against MockWebServer and SVG fallback
+        val proxyRequestedPaths = mutableListOf<String>()
         httpHandlerRef.set { req ->
+            val path = req.path.orEmpty()
             when {
-                req.path.orEmpty().startsWith("/api/media?path=") &&
+                path.startsWith("/api/media/proxy?") -> {
+                    proxyRequestedPaths += path
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"data_url":"data:image/png;base64,$pngBase64"}""")
+                }
+                path.startsWith("/api/media?path=") &&
                     req.getHeader("Authorization") == "Bearer at_w6" -> {
                     MockResponse()
                         .setResponseCode(200)
@@ -670,6 +680,12 @@ class Wave6MobileEssentialsTest {
             assertNotNull(realLoader.loadMedia("data:image/png;base64,$pngBase64"))
             assertNotNull(realLoader.loadMedia("/api/media?path=/tmp/remote.png"))
             assertNull(realLoader.loadMedia(svgDataUrl))
+            // External cleartext http:// URL must be blocked even when primary machine opted into allowPrivateCleartext
+            assertNull(realLoader.loadMedia("http://evil.thirdparty.test/secret.png"))
+            assertTrue(proxyRequestedPaths.none { it.contains("evil.thirdparty.test") })
+            // Same-origin paired host http:// URL is allowed when allowPrivateCleartext == true
+            assertNotNull(realLoader.loadMedia("http://127.0.0.1:${server.port}/preview.png"))
+            assertTrue(proxyRequestedPaths.any { it.contains("127.0.0.1") })
         }
 
         // Verify MarkdownContent renders CHAT_MEDIA_IMAGE_PREFIX and tapping opens lightbox with Share/Close
@@ -741,4 +757,43 @@ class Wave6MobileEssentialsTest {
     }
 
     private fun Bitmap.asImageBitmapCompat() = this.asImageBitmap()
+
+    @Test
+    fun windowSecureGuard_refCountsOverlappingWindowsAndRedactsStateStrings() {
+        val window = composeTestRule.activity.window
+        val initiallySecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        assertFalse(initiallySecure)
+
+        us.snakepit.hylo.ui.common.WindowSecureGuard.acquire(window)
+        assertEquals(1, us.snakepit.hylo.ui.common.WindowSecureGuard.activeCountForTest(window))
+        assertTrue((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
+
+        us.snakepit.hylo.ui.common.WindowSecureGuard.acquire(window)
+        assertEquals(2, us.snakepit.hylo.ui.common.WindowSecureGuard.activeCountForTest(window))
+        us.snakepit.hylo.ui.common.WindowSecureGuard.release(window)
+        assertEquals(1, us.snakepit.hylo.ui.common.WindowSecureGuard.activeCountForTest(window))
+        assertTrue(
+            "Releasing one overlapping guard must keep FLAG_SECURE active",
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        us.snakepit.hylo.ui.common.WindowSecureGuard.release(window)
+        assertEquals(0, us.snakepit.hylo.ui.common.WindowSecureGuard.activeCountForTest(window))
+        assertFalse(
+            "Final release must clear FLAG_SECURE when window was not originally secure",
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0,
+        )
+
+        val hostStr = us.snakepit.hylo.ui.host.HostControlUiState(
+            revealedEnvValues = mapOf("OPENAI_API_KEY" to "sk-secret-value-123"),
+        ).toString()
+        assertFalse(hostStr.contains("sk-secret-value-123"))
+        assertTrue(hostStr.contains("revealedEnvCount=1"))
+
+        val routinesStr = us.snakepit.hylo.ui.routines.RoutinesUiState(
+            revealedTriggerSecret = "whsec_super_secret_987" to "https://hook.test",
+        ).toString()
+        assertFalse(routinesStr.contains("whsec_super_secret_987"))
+        assertTrue(routinesStr.contains("hasRevealedTriggerSecret=true"))
+    }
 }

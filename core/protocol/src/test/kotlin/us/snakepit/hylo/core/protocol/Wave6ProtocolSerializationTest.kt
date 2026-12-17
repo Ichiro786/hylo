@@ -121,4 +121,50 @@ class Wave6ProtocolSerializationTest {
         assertTrue(ApprovalRequestParams(command = "chmod 777", risk = "destructive").isHighRiskApproval())
         assertTrue(ApprovalRequestParams(command = "curl", smartDenied = true).isHighRiskApproval())
     }
+
+    @Test
+    fun `approval unknown choices, null event payload, clarify defaults, and plugin effectiveEnabled degrade safely`() {
+        val approvalPayload = decodeServerRequestPayload(
+            method = ServerRequestMethods.APPROVAL,
+            params = HyloJson.parseToJsonElement(
+                """{"session_id":"s1","request_id":"r1","command":"ls","choices":["once","future_choice","deny"]}""",
+            ) as kotlinx.serialization.json.JsonObject,
+        )
+        assertTrue(approvalPayload is ServerRequestPayload.Approval)
+        val approval = (approvalPayload as ServerRequestPayload.Approval).params
+        assertEquals(listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY), approval.choices)
+
+        val nullPayloadFrame = parseIncomingRpcFrame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":null}}""",
+        ) as IncomingRpcFrame.EventNotification
+        assertTrue(nullPayloadFrame.event is GatewayEvent.GatewayReady)
+
+        val mismatchFrame = parseIncomingRpcFrame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","payload":{"delta":12345}}}""",
+        ) as IncomingRpcFrame.EventNotification
+        assertTrue(mismatchFrame.event is GatewayEvent.MessageDelta || mismatchFrame.event is GatewayEvent.Unknown)
+        val badObjectFrame = decodeGatewayEvent(
+            GatewayEvent.EVENT_MESSAGE_DELTA,
+            HyloJson.parseToJsonElement("""[1,2,3]"""),
+        )
+        assertTrue(badObjectFrame is GatewayEvent.Unknown)
+        assertTrue((badObjectFrame as GatewayEvent.Unknown).decodeError != null)
+
+        val clarifyPayload = decodeServerRequestPayload(
+            method = ServerRequestMethods.CLARIFY,
+            params = HyloJson.parseToJsonElement(
+                """{"session_id":"s1","questions":[{"qid":null,"question":null}]}""",
+            ) as kotlinx.serialization.json.JsonObject,
+        )
+        assertTrue(clarifyPayload is ServerRequestPayload.Clarify)
+        assertEquals("", (clarifyPayload as ServerRequestPayload.Clarify).params.questions.single().qid)
+
+        val disabledLoadedPlugin = AgentPluginHubItem(
+            name = "demo",
+            key = "demo",
+            runtimeStatus = "loaded",
+            enabled = false,
+        )
+        assertFalse(disabledLoadedPlugin.effectiveEnabled)
+    }
 }

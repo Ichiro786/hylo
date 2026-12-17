@@ -1,5 +1,6 @@
 package us.snakepit.hylo.ui.shell
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -30,6 +31,7 @@ import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.system.intent.HyloSystemAction
 import us.snakepit.hylo.ui.host.ChatSettingsAction
+import us.snakepit.hylo.ui.host.NotificationSettingsAction
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -58,6 +60,7 @@ class StudioDeckViewModel internal constructor(
     private val reconnectAction: () -> Unit,
     private val disconnectAction: () -> Unit = {},
     private val onClearMachineCredentials: suspend (String) -> Unit = {},
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     @Inject
@@ -67,6 +70,7 @@ class StudioDeckViewModel internal constructor(
         preferencesRepository: HyloPreferencesRepository,
         gatewaySessionEngine: GatewaySessionEngine,
         credentialVault: CredentialVault,
+        savedStateHandle: SavedStateHandle,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -76,9 +80,14 @@ class StudioDeckViewModel internal constructor(
         reconnectAction = { gatewaySessionEngine.reconnect() },
         disconnectAction = { gatewaySessionEngine.disconnect() },
         onClearMachineCredentials = { machineId -> credentialVault.deleteCredentials(machineId) },
+        savedStateHandle = savedStateHandle,
     )
 
-    private val overlayState = MutableStateFlow(LocalShellOverlayState())
+    private val initialDestination = savedStateHandle.get<String>(KEY_DESTINATION)
+        ?.let { raw -> TopLevelDestination.entries.firstOrNull { it.name == raw } }
+        ?: TopLevelDestination.CHATS
+
+    private val overlayState = MutableStateFlow(LocalShellOverlayState(destination = initialDestination))
     private val overlayRequestCounter = AtomicLong(0L)
 
     private val machinesFlow = machineDao.observeMachines()
@@ -119,7 +128,7 @@ class StudioDeckViewModel internal constructor(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = StudioDeckUiState(),
+        initialValue = StudioDeckUiState(currentDestination = initialDestination),
     )
 
     init {
@@ -141,7 +150,12 @@ class StudioDeckViewModel internal constructor(
     }
 
     fun selectDestination(destination: TopLevelDestination) {
+        savedStateHandle[KEY_DESTINATION] = destination.name
         overlayState.update { it.copy(destination = destination) }
+    }
+
+    private companion object {
+        const val KEY_DESTINATION: String = "studio_destination"
     }
 
     fun openAgentSwitcher() {
@@ -321,6 +335,25 @@ class StudioDeckViewModel internal constructor(
                     preferencesRepository.setOpenLinksInApp(action.enabled)
                 is ChatSettingsAction.SetShowRoomActivityEmoji ->
                     preferencesRepository.setShowRoomActivityEmoji(action.enabled)
+            }
+        }
+    }
+
+    fun applyNotificationSettingsAction(action: NotificationSettingsAction) {
+        viewModelScope.launch {
+            when (action) {
+                is NotificationSettingsAction.SetChatRepliesEnabled ->
+                    preferencesRepository.setChatRepliesNotificationsEnabled(action.enabled)
+                is NotificationSettingsAction.SetChatApprovalsEnabled ->
+                    preferencesRepository.setChatApprovalsNotificationsEnabled(action.enabled)
+                is NotificationSettingsAction.SetRoutineNotificationMode ->
+                    preferencesRepository.setRoutineNotificationMode(action.mode)
+                is NotificationSettingsAction.SetRoutineApprovalsEnabled ->
+                    preferencesRepository.setRoutineApprovalsNotificationsEnabled(action.enabled)
+                is NotificationSettingsAction.SetRoutineAlertOverride ->
+                    preferencesRepository.setRoutineAlertOverride(action.routineKey, action.override)
+                NotificationSettingsAction.ClearAllRoutineAlertOverrides ->
+                    preferencesRepository.clearAllRoutineAlertOverrides()
             }
         }
     }

@@ -233,9 +233,8 @@ class GenUiBoardStateHolder(
     fun currentFormValues(form: GenUiBlock.Form): Map<String, GenUiFormValue> {
         val existing = formDrafts[form.stateKey]
         if (existing != null) return existing
-        val initial = LinkedHashMap<String, GenUiFormValue>(form.fields.size)
-        for (field in form.fields) {
-            initial[field.id] = when (field.kind) {
+        return form.fields.associate { field ->
+            field.id to when (field.kind) {
                 FormFieldKind.TEXT -> GenUiFormValue.TextValue(field.initialText)
                 FormFieldKind.SELECT, FormFieldKind.RADIO ->
                     GenUiFormValue.SingleChoice(field.initialSelected.firstOrNull())
@@ -245,8 +244,6 @@ class GenUiBoardStateHolder(
                     GenUiFormValue.SliderNumber(field.initialNumber)
             }
         }
-        formDrafts[form.stateKey] = initial
-        return initial
     }
 
     fun updateFormField(

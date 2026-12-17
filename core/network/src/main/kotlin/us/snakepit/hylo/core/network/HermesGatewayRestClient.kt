@@ -3,6 +3,7 @@ package us.snakepit.hylo.core.network
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -16,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.AuthMeResponse
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
@@ -36,7 +38,9 @@ import us.snakepit.hylo.core.security.EndpointRejectionReason
 import us.snakepit.hylo.core.security.EndpointSecurityException
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.EndpointValidationResult
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 sealed interface GatewayNetworkError {
     val message: String
@@ -171,7 +175,7 @@ class HermesGatewayRestClient(
         )
     }
 
-    fun buildNativeAuthorizeUrl(
+    suspend fun buildNativeAuthorizeUrl(
         baseUrl: String,
         allowPrivateCleartext: Boolean,
         provider: String,
@@ -179,17 +183,7 @@ class HermesGatewayRestClient(
         redirectUri: String,
         state: String,
     ): String {
-        val valid = try {
-            endpointSecurityValidator.requireValid(baseUrl, allowPrivateCleartext)
-        } catch (securityEx: EndpointSecurityException) {
-            throw GatewayNetworkException(
-                GatewayNetworkError.EndpointRejected(
-                    reason = securityEx.reason,
-                    message = securityEx.message,
-                ),
-                securityEx,
-            )
-        }
+        val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
         return "${valid.normalizedBaseUrl}/auth/native/authorize"
             .toHttpUrl()
             .newBuilder()
@@ -239,8 +233,9 @@ class HermesGatewayRestClient(
     )
 
     /**
-     * Stores a candidate Deployment Session Token in [CredentialVault] and validates it against
-     * `GET /api/auth/me` (`D9`). Immediately purges the stored candidate on any non-200 or network failure.
+     * Validates a candidate Deployment Session Token against `GET /api/auth/me` (`D9`) and stores
+     * it in [CredentialVault] only after verification succeeds, preserving existing credentials on
+     * cancellation or failure.
      */
     suspend fun verifySessionToken(
         machineId: String,
@@ -258,10 +253,9 @@ class HermesGatewayRestClient(
             )
         }
         val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
-        credentialVault.saveSessionToken(machineId = machineId, sessionToken = trimmed)
         val customHeaders = credentialVault.getCredentials(machineId)?.customHeaders.orEmpty()
         try {
-            executeRawJsonCall(
+            val authMe = executeRawJsonCall(
                 endpoint = valid,
                 allowPrivateCleartext = allowPrivateCleartext,
                 path = "/api/auth/me",
@@ -271,11 +265,13 @@ class HermesGatewayRestClient(
                 customHeaders = customHeaders,
                 serializer = AuthMeResponse.serializer(),
             )
+            withContext(NonCancellable) {
+                credentialVault.saveSessionToken(machineId = machineId, sessionToken = trimmed)
+            }
+            authMe
         } catch (cancelled: CancellationException) {
-            credentialVault.clearAuthTokens(machineId)
             throw cancelled
         } catch (failure: Throwable) {
-            credentialVault.clearAuthTokens(machineId)
             if (failure is GatewayNetworkException) throw failure
             throw GatewayNetworkException(mapThrowableToNetworkError(failure, valid.host), failure)
         }
@@ -632,12 +628,21 @@ class HermesGatewayRestClient(
     internal fun buildApiPath(
         pathSegments: List<String>,
         queryParams: List<Pair<String, String?>> = emptyList(),
+        requiredQueryKeys: Set<String> = emptySet(),
     ): String {
         val builder = "https://placeholder.invalid".toHttpUrl().newBuilder()
         for (segment in pathSegments) {
+            require(isValidPathSegment(segment)) {
+                "Invalid API path segment: '$segment'"
+            }
             builder.addPathSegment(segment)
         }
         for ((key, value) in queryParams) {
+            if (key in requiredQueryKeys) {
+                require(!value.isNullOrBlank()) {
+                    "Required query parameter '$key' must not be blank."
+                }
+            }
             if (!value.isNullOrBlank()) {
                 builder.addQueryParameter(key, value)
             }
@@ -659,6 +664,7 @@ class HermesGatewayRestClient(
         method: String,
         bodyFactory: () -> RequestBody?,
         serializer: KSerializer<T>,
+        writeTimeoutSeconds: Long? = null,
     ): T = withContext(ioDispatcher) {
         val valid = validatePreFlight(baseUrl, allowPrivateCleartext)
         val initialCredentials = credentialVault.getCredentials(machineId)
@@ -676,6 +682,7 @@ class HermesGatewayRestClient(
                 bearerToken = initialBearer,
                 customHeaders = initialHeaders,
                 serializer = serializer,
+                writeTimeoutSeconds = writeTimeoutSeconds,
             )
         } catch (firstError: GatewayNetworkException) {
             val httpErr = firstError.error as? GatewayNetworkError.HttpStatus
@@ -703,6 +710,7 @@ class HermesGatewayRestClient(
                             bearerToken = refreshOutcome.accessToken,
                             customHeaders = refreshedHeaders,
                             serializer = serializer,
+                            writeTimeoutSeconds = writeTimeoutSeconds,
                         )
                     } catch (replayError: GatewayNetworkException) {
                         val replayHttp = replayError.error as? GatewayNetworkError.HttpStatus
@@ -743,6 +751,7 @@ class HermesGatewayRestClient(
         bearerToken: String?,
         customHeaders: Map<String, String>,
         serializer: KSerializer<T>,
+        writeTimeoutSeconds: Long? = null,
     ): T {
         val requestBuilder = Request.Builder()
             .url("${endpoint.normalizedBaseUrl}$path")
@@ -755,8 +764,15 @@ class HermesGatewayRestClient(
         }
         requestBuilder.method(method, body)
 
+        val effectiveClient = if (writeTimeoutSeconds != null) {
+            httpClient.newBuilder()
+                .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
+                .build()
+        } else {
+            httpClient
+        }
         val response = try {
-            httpClient.newCall(requestBuilder.build()).awaitResponse()
+            effectiveClient.newCall(requestBuilder.build()).awaitResponse()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (throwable: Throwable) {
@@ -765,9 +781,15 @@ class HermesGatewayRestClient(
 
         response.use { resp ->
             val rawBody = try {
-                resp.body?.string().orEmpty()
+                readBoundedBodyString(
+                    body = resp.body,
+                    host = endpoint.host,
+                    path = path,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (netEx: GatewayNetworkException) {
+                throw netEx
             } catch (readEx: Throwable) {
                 throw GatewayNetworkException(mapThrowableToNetworkError(readEx, endpoint.host), readEx)
             }
@@ -809,6 +831,52 @@ class HermesGatewayRestClient(
     companion object {
         const val MAX_GENUI_STATE_BYTES: Int = 20 * 1024
         const val MAX_CHAT_FILE_UPLOAD_BYTES: Long = 16L * 1024L * 1024L
+        const val MAX_MANAGED_FILE_UPLOAD_BYTES: Long = 50L * 1024L * 1024L
+        const val MAX_JSON_RESPONSE_BYTES: Long = 40L * 1024L * 1024L
+
+        internal fun isValidPathSegment(segment: String): Boolean {
+            if (segment.isBlank() || segment == "." || segment == "..") return false
+            return segment.none { ch ->
+                ch == '/' || ch == '\\' || ch == '\r' || ch == '\n' || ch == '\u0000'
+            }
+        }
+
+        internal fun readBoundedBodyString(
+            body: ResponseBody?,
+            host: String,
+            path: String,
+            maxBytes: Long = MAX_JSON_RESPONSE_BYTES,
+        ): String {
+            if (body == null) return ""
+            val declaredLength = body.contentLength()
+            if (declaredLength > maxBytes) {
+                throw GatewayNetworkException(
+                    GatewayNetworkError.MalformedResponse(
+                        message = "JSON response from '$host$path' exceeded ${maxBytes / (1024 * 1024)} MiB cap.",
+                    ),
+                )
+            }
+            val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            var total = 0L
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw GatewayNetworkException(
+                            GatewayNetworkError.MalformedResponse(
+                                message = "JSON response from '$host$path' exceeded ${maxBytes / (1024 * 1024)} MiB cap.",
+                            ),
+                        )
+                    }
+                    buffer.write(chunk, 0, read)
+                }
+            }
+            return buffer.toString(charset.name())
+        }
         private val GENUI_BLOCK_ID_REGEX = Regex("^[0-9a-f]{8}$")
         private val SERIALIZATION_PATH_REGEX = Regex("""at path:\s*(\$[^\s,;]+)""")
         private val SERIALIZATION_MISSING_FIELDS_REGEX = Regex("""Fields \[([A-Za-z0-9_,\s-]+)] are required""")

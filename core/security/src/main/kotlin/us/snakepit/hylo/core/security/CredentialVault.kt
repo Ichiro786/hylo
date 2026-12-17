@@ -17,6 +17,12 @@ data class MachineCredentials(
     val provider: String? = null,
     val userId: String? = null,
     val customHeaders: Map<String, String> = emptyMap(),
+    val cloudAgentId: String? = null,
+    val portalBaseUrl: String? = null,
+    val accountLabel: String? = null,
+    val orgId: String? = null,
+    val orgName: String? = null,
+    val scope: String? = null,
 ) {
     /** Active bearer credential for authenticated REST and `/api/auth/ws-ticket` requests. */
     val bearerToken: String?
@@ -29,7 +35,8 @@ data class MachineCredentials(
         val redactedHeaders = customHeaders.keys.associateWith { "[REDACTED]" }
         return "MachineCredentials(accessToken=[REDACTED], refreshToken=[REDACTED], sessionToken=[REDACTED], " +
             "expiresAtEpochSeconds=$expiresAtEpochSeconds, provider=$provider, userId=$userId, " +
-            "customHeaders=$redactedHeaders)"
+            "cloudAgentId=$cloudAgentId, portalBaseUrl=$portalBaseUrl, accountLabel=$accountLabel, " +
+            "orgId=$orgId, orgName=$orgName, scope=$scope, customHeaders=$redactedHeaders)"
     }
 }
 
@@ -64,6 +71,90 @@ interface CredentialVault {
     suspend fun clearAuthTokens(machineId: String)
 
     suspend fun deleteCredentials(machineId: String)
+
+    suspend fun getNousPortalCredentials(): MachineCredentials? =
+        getCredentials(NOUS_PORTAL_ACCOUNT_KEY)
+
+    suspend fun saveNousPortalCredentials(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtEpochSeconds: Long?,
+        portalBaseUrl: String,
+        userId: String?,
+        accountLabel: String?,
+        orgId: String?,
+        orgName: String?,
+        scope: String?,
+    ) {
+        val existing = getCredentials(NOUS_PORTAL_ACCOUNT_KEY)
+        saveCredentials(
+            machineId = NOUS_PORTAL_ACCOUNT_KEY,
+            credentials = MachineCredentials(
+                accessToken = accessToken,
+                refreshToken = refreshToken?.takeIf { it.isNotEmpty() } ?: existing?.refreshToken,
+                sessionToken = null,
+                expiresAtEpochSeconds = expiresAtEpochSeconds,
+                provider = NOUS_PORTAL_PROVIDER,
+                userId = userId?.takeIf { it.isNotBlank() } ?: existing?.userId,
+                customHeaders = existing?.customHeaders.orEmpty(),
+                cloudAgentId = null,
+                portalBaseUrl = portalBaseUrl,
+                accountLabel = accountLabel?.takeIf { it.isNotBlank() } ?: existing?.accountLabel,
+                orgId = orgId?.takeIf { it.isNotBlank() } ?: existing?.orgId,
+                orgName = orgName?.takeIf { it.isNotBlank() } ?: existing?.orgName,
+                scope = scope?.takeIf { it.isNotBlank() } ?: existing?.scope,
+            ),
+        )
+    }
+
+    suspend fun updateNousPortalOrg(
+        orgId: String?,
+        orgName: String?,
+    ) {
+        val existing = getCredentials(NOUS_PORTAL_ACCOUNT_KEY) ?: return
+        saveCredentials(
+            machineId = NOUS_PORTAL_ACCOUNT_KEY,
+            credentials = existing.copy(
+                orgId = orgId?.takeIf { it.isNotBlank() } ?: existing.orgId,
+                orgName = orgName?.takeIf { it.isNotBlank() } ?: existing.orgName,
+            ),
+        )
+    }
+
+    suspend fun clearNousPortalCredentials() {
+        deleteCredentials(NOUS_PORTAL_ACCOUNT_KEY)
+    }
+
+    suspend fun saveCloudAgentPass(
+        machineId: String,
+        accessToken: String,
+        expiresAtEpochSeconds: Long?,
+        cloudAgentId: String,
+        portalBaseUrl: String,
+        userId: String?,
+    ) {
+        val existing = getCredentials(machineId)
+        saveCredentials(
+            machineId = machineId,
+            credentials = MachineCredentials(
+                accessToken = accessToken,
+                refreshToken = null,
+                sessionToken = null,
+                expiresAtEpochSeconds = expiresAtEpochSeconds,
+                provider = NOUS_CLOUD_PASS_PROVIDER,
+                userId = userId?.takeIf { it.isNotBlank() } ?: existing?.userId,
+                customHeaders = existing?.customHeaders.orEmpty(),
+                cloudAgentId = cloudAgentId,
+                portalBaseUrl = portalBaseUrl,
+            ),
+        )
+    }
+
+    companion object {
+        const val NOUS_PORTAL_ACCOUNT_KEY: String = "__hylo_nous_portal_account__"
+        const val NOUS_PORTAL_PROVIDER: String = "nous"
+        const val NOUS_CLOUD_PASS_PROVIDER: String = "nous_cloud"
+    }
 }
 
 /**

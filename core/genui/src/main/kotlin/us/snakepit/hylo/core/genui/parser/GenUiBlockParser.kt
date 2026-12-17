@@ -91,6 +91,7 @@ object GenUiBlockParser {
 
     fun parseResponse(response: GenUiBoardResponse): ParsedGenUiBoard {
         val diagnostics = mutableListOf<String>()
+        val checklistOccurrences = mutableMapOf<String, Int>()
         val boardAlign = GenUiAlign.fromRaw(response.align)
         val boardTextAlign = GenUiAlign.fromRaw(response.textAlign)
         val parsedBlocks = response.blocks.mapIndexedNotNull { index, raw ->
@@ -101,6 +102,7 @@ object GenUiBlockParser {
                 inheritedAlign = boardAlign,
                 inheritedTextAlign = boardTextAlign,
                 diagnostics = diagnostics,
+                checklistOccurrences = checklistOccurrences,
             )
         }
         val safeLinks = response.links
@@ -177,6 +179,7 @@ object GenUiBlockParser {
         inheritedAlign: GenUiAlign?,
         inheritedTextAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
+        checklistOccurrences: MutableMap<String, Int> = mutableMapOf(),
     ): GenUiBlock? {
         if (depth > MAX_CONTAINER_DEPTH) {
             diagnostics += "$path: exceeded max container depth $MAX_CONTAINER_DEPTH."
@@ -209,13 +212,13 @@ object GenUiBlockParser {
             "link" -> parseLink(obj, path, align, textAlign, diagnostics)
             "button" -> parseButton(obj, path, align, textAlign, diagnostics)
             "image" -> parseSingleImage(obj, path, align, textAlign, diagnostics)
-            "section" -> parseSection(obj, path, depth, align, textAlign, diagnostics)
-            "tabs" -> parseTabs(obj, path, depth, align, textAlign, diagnostics)
-            "row" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 6)
+            "section" -> parseSection(obj, path, depth, align, textAlign, diagnostics, checklistOccurrences)
+            "tabs" -> parseTabs(obj, path, depth, align, textAlign, diagnostics, checklistOccurrences)
+            "row" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 6, checklistOccurrences = checklistOccurrences)
                 ?.let { GenUiBlock.Row(children = it, path = path, align = align, textAlign = textAlign) }
-            "columns" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 4)
+            "columns" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 4, checklistOccurrences = checklistOccurrences)
                 ?.let { GenUiBlock.Columns(children = it, path = path, align = align, textAlign = textAlign) }
-            "grid" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 12)
+            "grid" -> parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 12, checklistOccurrences = checklistOccurrences)
                 ?.let {
                     GenUiBlock.Grid(
                         children = it,
@@ -243,7 +246,7 @@ object GenUiBlockParser {
             "layers" -> parseLayers(obj, path, align, textAlign, diagnostics)
             "flip" -> parseFlip(obj, path, align, textAlign, diagnostics)
             "images" -> parseImages(obj, path, align, textAlign, diagnostics)
-            "checklist" -> parseChecklist(obj, path, align, textAlign, diagnostics)
+            "checklist" -> parseChecklist(obj, path, align, textAlign, diagnostics, checklistOccurrences)
             "actions" -> parseActions(obj, path, align, textAlign, diagnostics)
             "tiles" -> parseTiles(obj, path, align, textAlign, diagnostics)
             "form" -> parseForm(obj, path, align, textAlign, diagnostics)
@@ -446,8 +449,9 @@ object GenUiBlockParser {
         align: GenUiAlign?,
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
+        checklistOccurrences: MutableMap<String, Int>,
     ): GenUiBlock? {
-        val children = parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 24)
+        val children = parseContainerChildren(obj, path, depth, align, textAlign, diagnostics, maxChildren = 24, checklistOccurrences = checklistOccurrences)
             ?: return null
         val title = obj.firstText("title", "label", maxLength = 120) ?: "Details"
         val subtitle = obj.str("subtitle", maxLength = 120)
@@ -471,6 +475,7 @@ object GenUiBlockParser {
         align: GenUiAlign?,
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
+        checklistOccurrences: MutableMap<String, Int>,
     ): GenUiBlock? {
         val rawTabs = obj.array("tabs") ?: return drop(diagnostics, path, "tabs needs tabs array")
         val parsedTabs = rawTabs.take(6).mapIndexedNotNull { tabIdx, tabEl ->
@@ -486,6 +491,7 @@ object GenUiBlockParser {
                     inheritedAlign = align,
                     inheritedTextAlign = textAlign,
                     diagnostics = diagnostics,
+                    checklistOccurrences = checklistOccurrences,
                 )
             }
             if (children.isEmpty()) null else GenUiTabSpec(label = label, badge = badge, children = children)
@@ -508,6 +514,7 @@ object GenUiBlockParser {
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
         maxChildren: Int,
+        checklistOccurrences: MutableMap<String, Int>,
     ): List<GenUiBlock>? {
         val rawChildren = obj.firstArray("children", "blocks", "items")
             ?: return drop(diagnostics, path, "container needs children")
@@ -519,6 +526,7 @@ object GenUiBlockParser {
                 inheritedAlign = align,
                 inheritedTextAlign = textAlign,
                 diagnostics = diagnostics,
+                checklistOccurrences = checklistOccurrences,
             )
         }
         return parsed.ifEmpty { drop(diagnostics, path, "container has no valid children") }
@@ -777,7 +785,8 @@ object GenUiBlockParser {
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
     ): GenUiBlock? {
-        val rawColumns = obj.array("columns") ?: return drop(diagnostics, path, "structured table needs columns")
+        val rawColumns = obj.firstArray("columns", "headers", "header")
+            ?: return drop(diagnostics, path, "structured table needs columns")
         val interactive = obj.bool("interactive") == true
         if (interactive) {
             val allTypedIds = rawColumns.mapNotNull { (it as? JsonObject)?.str("id", maxLength = 40) }
@@ -1458,7 +1467,7 @@ object GenUiBlockParser {
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
     ): GenUiBlock? {
-        val dateStr = obj.str("date", maxLength = 10) ?: return drop(diagnostics, path, "calendar needs date")
+        val dateStr = obj.isoDatePrefix("date") ?: return drop(diagnostics, path, "calendar needs date")
         val parsedDate = parseIsoLocalDate(dateStr) ?: return drop(diagnostics, path, "calendar invalid YYYY-MM-DD")
         val events = obj.array("events")
             .orEmpty()
@@ -1479,7 +1488,7 @@ object GenUiBlockParser {
             .take(7)
             .mapNotNull { el ->
                 val dayObj = el as? JsonObject ?: return@mapNotNull null
-                val dayIso = dayObj.str("date", maxLength = 10) ?: return@mapNotNull null
+                val dayIso = dayObj.isoDatePrefix("date") ?: return@mapNotNull null
                 val d = parseIsoLocalDate(dayIso) ?: return@mapNotNull null
                 val hasEvents = dayObj.bool("busy") ?: dayObj.bool("events")
                     ?: ((dayObj.int("count") ?: 0) > 0)
@@ -1516,7 +1525,7 @@ object GenUiBlockParser {
             .take(12)
             .mapNotNull { el ->
                 val itObj = el as? JsonObject ?: return@mapNotNull null
-                val iso = itObj.str("date", maxLength = 10) ?: return@mapNotNull null
+                val iso = itObj.isoDatePrefix("date") ?: return@mapNotNull null
                 val date = parseIsoLocalDate(iso) ?: return@mapNotNull null
                 val title = itObj.str("title", maxLength = 120) ?: return@mapNotNull null
                 val rawAsk = itObj.rawStr("ask")
@@ -1776,6 +1785,7 @@ object GenUiBlockParser {
         align: GenUiAlign?,
         textAlign: GenUiAlign?,
         diagnostics: MutableList<String>,
+        checklistOccurrences: MutableMap<String, Int>,
     ): GenUiBlock? {
         val collected = mutableListOf<Pair<ChecklistItemSpec, Boolean>>()
 
@@ -1839,6 +1849,8 @@ object GenUiBlockParser {
         val title = obj.firstText("title", "label", maxLength = 80)
         val compact = obj.rawStr("density")?.trim()?.equals("compact", ignoreCase = true) == true
         val identityHash = computeChecklistIdentityKey(title, items)
+        val occurrence = checklistOccurrences[identityHash] ?: 0
+        checklistOccurrences[identityHash] = occurrence + 1
         return GenUiBlock.Checklist(
             title = title,
             numbered = obj.bool("numbered") == true || obj.bool("ordered") == true,
@@ -1846,7 +1858,7 @@ object GenUiBlockParser {
             items = items,
             initialTicks = initialTicks,
             stateKey = path,
-            identityStateKey = "k:$identityHash:0",
+            identityStateKey = "k:$identityHash:$occurrence",
             path = path,
             align = align,
             textAlign = textAlign,
@@ -2221,6 +2233,16 @@ object GenUiBlockParser {
     }
 
     private val DEFAULT_WEEK_INITIALS = listOf("M", "T", "W", "T", "F", "S", "S")
+}
+
+private fun JsonObject.isoDatePrefix(key: String): String? {
+    val raw = rawStr(key)?.trim() ?: return null
+    if (raw.length < 10) return null
+    val candidate = raw.substring(0, 10)
+    if (raw.length > 10 && raw[10] != 'T' && raw[10] != 't' && raw[10] != ' ') {
+        return null
+    }
+    return candidate.takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) }
 }
 
 private fun JsonObject.rawStr(key: String): String? =

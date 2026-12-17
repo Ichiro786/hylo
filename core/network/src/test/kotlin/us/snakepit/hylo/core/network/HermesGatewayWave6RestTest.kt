@@ -160,4 +160,26 @@ class HermesGatewayWave6RestTest {
             assertEquals(0, server.requestCount)
         }
     }
+
+    @Test
+    fun searchSessions_shortCircuitsBlankQuery_andUploadManagedFileCaps50MiB() = runTest {
+        val emptySearch = restClient.searchSessions(machine, query = "   ")
+        assertTrue(emptySearch.results.isEmpty())
+        assertEquals(0, server.requestCount)
+
+        val oversized = ByteArray(HermesGatewayRestClient.MAX_MANAGED_FILE_UPLOAD_BYTES.toInt() + 1)
+        try {
+            restClient.uploadManagedFileStream(
+                machine = machine,
+                remotePath = "/workspace/huge.bin",
+                fileName = "huge.bin",
+                bytes = oversized,
+            )
+            fail("Expected GatewayNetworkException for >50 MiB managed upload")
+        } catch (ex: GatewayNetworkException) {
+            val status = ex.error as GatewayNetworkError.HttpStatus
+            assertEquals(413, status.statusCode)
+            assertEquals(0, server.requestCount)
+        }
+    }
 }

@@ -68,6 +68,7 @@ fun HostControlScreen(
         appMode = appMode,
     ),
     onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -175,6 +176,7 @@ fun HostControlScreen(
                     onAppModeChange = onAppModeChange,
                     userPreferences = userPreferences,
                     onChatSettingsAction = onChatSettingsAction,
+                    onNotificationSettingsAction = onNotificationSettingsAction,
                 )
             }
         } else {
@@ -200,6 +202,7 @@ fun HostControlScreen(
                     onAppModeChange = onAppModeChange,
                     userPreferences = userPreferences,
                     onChatSettingsAction = onChatSettingsAction,
+                    onNotificationSettingsAction = onNotificationSettingsAction,
                 )
             }
         }
@@ -222,6 +225,7 @@ private fun HostControlTabContent(
     onAppModeChange: (AppExperienceMode) -> Unit,
     userPreferences: UserPreferences,
     onChatSettingsAction: (ChatSettingsAction) -> Unit,
+    onNotificationSettingsAction: (NotificationSettingsAction) -> Unit,
 ) {
     when (uiState.selectedTab) {
         HostControlTab.WORKSPACE -> WorkspaceFilesGitPane(
@@ -247,6 +251,7 @@ private fun HostControlTabContent(
             onAppModeChange = onAppModeChange,
             userPreferences = userPreferences,
             onChatSettingsAction = onChatSettingsAction,
+            onNotificationSettingsAction = onNotificationSettingsAction,
         )
 
         HostControlTab.OPS -> OpsAndAnalyticsPane(

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -45,6 +46,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -510,14 +512,17 @@ class Wave2ChatAndCardsTest {
         wsUpgradeEnabled.set(true)
         sessionEngine.connect("machine-w2", force = true)
 
-        awaitCondition("rejected outbox row cleared with a notice in the open thread") {
-            runBlocking { database.pendingSubmissionDao().getById("sub-other-session") } == null &&
+        awaitCondition("rejected outbox row marked FAILED_NON_ADMITTED with a notice in the open thread") {
+            runBlocking {
+                database.pendingSubmissionDao().getById("sub-other-session")?.status == PendingSubmissionStatus.FAILED_NON_ADMITTED
+            } &&
                 chatThreadVm.uiState.value.statusNotice?.contains("another chat") == true
         }
 
         chatThreadVm.openExistingSession("machine-w2", "coder", "sess-other-chat")
         awaitCondition("the refused prompt is back in its own session's draft with its image") {
-            chatThreadVm.uiState.value.activeSessionId == "sess-other-chat" &&
+            !chatThreadVm.uiState.value.isLoadingTranscript &&
+                chatThreadVm.uiState.value.activeSessionId == "sess-other-chat" &&
                 chatThreadVm.uiState.value.draftText == "Queued in another chat" &&
                 chatThreadVm.uiState.value.draftAttachments.size == 1 &&
                 chatThreadVm.uiState.value.draftAttachments.single().remoteAttachment?.path == "uploads/chart.png"
@@ -557,6 +562,7 @@ class Wave2ChatAndCardsTest {
             preferencesRepository = preferencesRepository,
             gatewaySessionEngine = sessionEngine,
             credentialVault = vault,
+            savedStateHandle = SavedStateHandle(),
         )
         val chatsHubVm = ChatsHubViewModel(
             machineDao = database.machineDao(),
@@ -1298,6 +1304,7 @@ class Wave2ChatAndCardsTest {
         val callFactory = HardenedCoilImageLoader.createCallFactory(
             sharedOkHttpClient = hardenedOkHttp,
             allowPrivateCleartextProvider = { allowPrivateCleartext.get() },
+            pairedOriginProvider = { baseUrl().toHttpUrlOrNull() },
         )
 
         val privateHttpImageRequest = Request.Builder()
@@ -1329,6 +1336,25 @@ class Wave2ChatAndCardsTest {
             fail("Expected public-IP cleartext HTTP image fetch to be blocked unconditionally")
         } catch (_: IOException) {
             // Expected unconditional rejection of public cleartext HTTP
+        }
+
+        // Cross-origin private/loopback HTTP & HTTPS MUST fail closed even when allowPrivateCleartext == true!
+        val foreignCallFactory = HardenedCoilImageLoader.createCallFactory(
+            sharedOkHttpClient = hardenedOkHttp,
+            allowPrivateCleartextProvider = { true },
+            pairedOriginProvider = { "https://gateway.example:8443".toHttpUrlOrNull() },
+        )
+        for (ssrfUrl in listOf(
+            "${baseUrl()}/img.png",
+            "https://127.0.0.1:${baseUrl().toHttpUrlOrNull()?.port ?: 8443}/img.png",
+            "https://192.168.1.50/img.png",
+        )) {
+            try {
+                foreignCallFactory.newCall(Request.Builder().url(ssrfUrl).get().build()).execute().close()
+                fail("Expected cross-origin private image fetch to fail closed for $ssrfUrl")
+            } catch (_: IOException) {
+                // Expected PublicOnlyDns / third-party cleartext rejection
+            }
         }
 
         // 2. Verify AndroidPhotoAttachmentEncoder downscales > 2048px images to <= 2048px and redacts base64 toString()

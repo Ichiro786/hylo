@@ -46,6 +46,7 @@ import us.snakepit.hylo.core.network.HermesGatewayRestClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
 import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
 import us.snakepit.hylo.core.protocol.AuthKind
+import us.snakepit.hylo.core.protocol.CanonicalAttachment
 import us.snakepit.hylo.core.protocol.CanonicalSnapshot
 import us.snakepit.hylo.core.protocol.CanonicalSnapshotInfo
 import us.snakepit.hylo.core.protocol.GatewayMethods
@@ -445,5 +446,239 @@ class ChatThreadViewModelTest {
                 .listPendingForMachine("m-vm", PendingSubmissionStatus.PENDING)
         }
         assertTrue(remaining.isEmpty())
+    }
+
+    @Test
+    fun interleavedSteerAndBtwDuringStreamingTurn_keepsUniqueItemKeysAndSettlesTurns() {
+        connectAndAwait()
+        rpcHandlerRef.set { ws, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            if (method == GatewayMethods.SESSION_STEER) {
+                ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-interleave","authority_epoch":1,"execution_generation":2}}""")
+                true
+            } else {
+                false
+            }
+        }
+        vm.openCreatedSession("m-vm", "default", snapshot("sess-interleave", running = true))
+        awaitCondition("session open") { vm.uiState.value.activeSessionId == "sess-interleave" }
+
+        val ws = trackedSockets.last()
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","seq":1,"session_id":"sess-interleave","payload":{"turn_id":"turn-1"}}}""")
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","seq":2,"session_id":"sess-interleave","payload":{"turn_id":"turn-1","segment":0,"offset":0,"text":"First chunk "}}}""")
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"btw.complete","seq":3,"session_id":"sess-interleave","payload":{"task_id":"btw-a","text":"Quick answer"}}}""")
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","seq":4,"session_id":"sess-interleave","payload":{"turn_id":"turn-1","segment":0,"offset":12,"text":"more pre-steer"}}}""")
+
+        awaitCondition("pre-steer interleaved delta applied") {
+            vm.uiState.value.timeline.any { item ->
+                item is TimelineItem.AssistantTurn &&
+                    item.parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+                        .joinToString("") { it.rawText }
+                        .contains("more pre-steer")
+            }
+        }
+
+        vm.steerTurn("Adjust direction")
+        awaitCondition("steer message appended and prior turn settled") {
+            val tl = vm.uiState.value.timeline
+            tl.any { it is TimelineItem.UserMessage && it.isSteer } &&
+                tl.none { it is TimelineItem.AssistantTurn && it.isTurnStreaming }
+        }
+
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","seq":5,"session_id":"sess-interleave","payload":{"turn_id":"turn-1","segment":0,"offset":26,"text":"Post-steer continuation"}}}""")
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","seq":6,"session_id":"sess-interleave","payload":{"text":"Post-steer continuation"}}}""")
+
+        awaitCondition("post-steer turn settled") {
+            val tl = vm.uiState.value.timeline
+            !vm.uiState.value.isRunning &&
+                tl.any { item ->
+                    item is TimelineItem.AssistantTurn &&
+                        item.parts.filterIsInstance<AssistantTurnPart.ProseSegment>()
+                            .joinToString("") { it.rawText }
+                            .contains("Post-steer continuation")
+                }
+        }
+
+        val timeline = vm.uiState.value.timeline
+        val itemKeys = timeline.map { it.itemKey }
+        assertEquals("All LazyColumn itemKeys must be unique", itemKeys.size, itemKeys.toSet().size)
+        assertTrue(timeline.none { it is TimelineItem.AssistantTurn && it.isTurnStreaming })
+    }
+
+    @Test
+    fun mergeTranscriptWithUnpersistedTail_doesNotResurrectRewoundRowOrStaleStreamingTail() {
+        val persistedTail = TimelineItem.UserMessage(
+            itemKey = "user_sub-1",
+            text = "Rewound prompt",
+            rowId = 42L,
+            submissionId = "sub-1",
+        )
+        val staleStreaming = TimelineItem.AssistantTurn(
+            itemKey = "turn_stale",
+            turnId = "stale",
+            isTurnStreaming = true,
+        )
+        val mergedStopped = mergeTranscriptWithUnpersistedTail(
+            mappedItems = emptyList(),
+            currentTimeline = listOf(persistedTail, staleStreaming),
+            isSessionRunning = false,
+        )
+        assertTrue("Rewound rowId!=null user msg and stopped tail must not resurrect", mergedStopped.isEmpty())
+
+        val freshLocalUser = TimelineItem.UserMessage(
+            itemKey = "user_sub-2",
+            text = "Unpersisted prompt",
+            rowId = null,
+            submissionId = "sub-2",
+        )
+        val activeStreaming = TimelineItem.AssistantTurn(
+            itemKey = "turn_live",
+            turnId = "live",
+            isTurnStreaming = true,
+        )
+        val mergedRunning = mergeTranscriptWithUnpersistedTail(
+            mappedItems = emptyList(),
+            currentTimeline = listOf(freshLocalUser, activeStreaming),
+            isSessionRunning = true,
+        )
+        assertEquals(2, mergedRunning.size)
+    }
+
+    @Test
+    fun regenerateLastTurn_fencesSessionSwitchAndPreservesImageAttachments() {
+        connectAndAwait()
+        val rewindGate = CountDownLatch(1)
+        val releaseRewindImmediately = AtomicInteger(1)
+        val submittedPrompts = CopyOnWriteArrayList<Pair<String, String>>()
+
+        rpcHandlerRef.set { ws, frame ->
+            val id = frame["id"]?.jsonPrimitive?.content ?: return@set false
+            val method = frame["method"]?.jsonPrimitive?.content ?: return@set false
+            val params = frame["params"]?.jsonObject
+            when (method) {
+                GatewayMethods.SESSION_MUTATE -> {
+                    if (releaseRewindImmediately.get() == 0) {
+                        Thread {
+                            rewindGate.await(3, TimeUnit.SECONDS)
+                            ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-fence","revision":2,"execution_generation":2}}""")
+                        }.start()
+                    } else {
+                        ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-fence","revision":2,"execution_generation":2}}""")
+                    }
+                    true
+                }
+                GatewayMethods.SESSION_RESUME -> {
+                    ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-fence","stored_session_id":"sess-fence","running":false,"authority_epoch":1,"execution_generation":2,"info":{"title":"Fence"}}}""")
+                    true
+                }
+                GatewayMethods.SESSION_TRANSCRIPT -> {
+                    val reqSid = params?.get("session_id")?.jsonPrimitive?.content
+                    ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"$reqSid","rows":[],"next_cursor":null,"reset":false}}""")
+                    true
+                }
+                GatewayMethods.PROMPT_SUBMIT -> {
+                    val sid = params?.get("session_id")?.jsonPrimitive?.content.orEmpty()
+                    submittedPrompts.add(sid to frame.toString())
+                    ws.send("""{"jsonrpc":"2.0","id":"$id","result":{"status":"admitted","admission_id":"adm-${submittedPrompts.size}","user_row_id":10,"ref":{"profile_id":"default","session_id":"$sid"}}}""")
+                    true
+                }
+                else -> false
+            }
+        }
+
+        vm.openCreatedSession("m-vm", "default", snapshot("sess-fence", running = false))
+        awaitCondition("sess-fence opened") { vm.uiState.value.activeSessionId == "sess-fence" }
+
+        // Submit image-only prompt so user row has rowId=10 and image attachment
+        vm.sendPrompt(
+            textOverride = "",
+            queued = false,
+            attachmentsOverride = listOf(CanonicalAttachment(path = "uploads/pic.png", mime = "image/png")),
+        )
+        awaitCondition("image-only user prompt admitted") {
+            vm.uiState.value.isRunning &&
+                vm.uiState.value.timeline.any { it is TimelineItem.UserMessage && it.rowId == 10L && it.attachments.isNotEmpty() }
+        }
+        val ws = trackedSockets.last()
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","seq":1,"session_id":"sess-fence","payload":{"text":"Image response"}}}""")
+        awaitCondition("turn settled") { !vm.uiState.value.isRunning }
+
+        // Test 1: Unobstructed regenerate on image-only user turn preserves image attachment
+        submittedPrompts.clear()
+        vm.regenerateLastTurn()
+        awaitCondition("image-only prompt re-submitted and admitted with attachment") {
+            submittedPrompts.any { (sid, json) -> sid == "sess-fence" && json.contains("uploads/pic.png") } &&
+                vm.uiState.value.isRunning
+        }
+
+        // Complete that regenerated turn and verify session-switch fencing during slow rewind
+        ws.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","seq":2,"session_id":"sess-fence","payload":{"text":"Image response 2"}}}""")
+        awaitCondition("second turn settled") {
+            !vm.uiState.value.isRunning &&
+                vm.uiState.value.timeline.any { it is TimelineItem.UserMessage && it.rowId == 10L }
+        }
+        submittedPrompts.clear()
+        releaseRewindImmediately.set(0)
+        vm.regenerateLastTurn()
+        vm.openCreatedSession("m-vm", "default", snapshot("sess-other", running = false))
+        awaitCondition("switched to sess-other") { vm.uiState.value.activeSessionId == "sess-other" }
+        rewindGate.countDown()
+        Thread.sleep(150L)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Regenerate must not submit into newly opened sess-other", submittedPrompts.none { it.first == "sess-other" })
+        assertTrue("Regenerate must not submit after session switch", submittedPrompts.isEmpty())
+    }
+
+    @Test
+    fun failedNonAdmittedRow_survivesAcrossViewModelRestartAndClearsWhenDraftEmptied() {
+        runBlocking {
+            database.pendingSubmissionDao().enqueueIdempotent(
+                PendingSubmissionEntity(
+                    submissionId = "sub-dead-proc",
+                    machineId = "m-vm",
+                    profileName = "default",
+                    sessionId = "sess-recover",
+                    text = "Saved before crash",
+                    attachmentPathsJson = """[{"path":"uploads/saved.png","mime":"image/png"}]""",
+                    queued = false,
+                    status = PendingSubmissionStatus.FAILED_NON_ADMITTED,
+                    createdAtEpochMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+        vm.openCreatedSession("m-vm", "default", snapshot("sess-recover", running = false))
+        awaitCondition("failed row restored into composer") {
+            vm.uiState.value.draftText == "Saved before crash" &&
+                vm.uiState.value.draftAttachments.singleOrNull()?.remoteAttachment?.path == "uploads/saved.png"
+        }
+
+        // Remove attachment and clear text -> DB row should be deleted
+        val attId = vm.uiState.value.draftAttachments.single().localId
+        vm.removeDraftAttachment(attId)
+        vm.onDraftChanged("")
+        awaitCondition("FAILED_NON_ADMITTED row cleared once draft cleared") {
+            runBlocking { database.pendingSubmissionDao().getById("sub-dead-proc") == null }
+        }
+    }
+
+    @Test
+    fun splitMarkdownForIncrementalParse_matchesFullAstParseOnRichDocument() {
+        val richDoc = buildString {
+            append("# Architectural Notes\n\n")
+            append("Introductory paragraph explaining the pipeline across multiple sentences with **bold** and `inline` spans, ensuring enough total characters for the incremental split threshold.\n\n")
+            append("- Item one\n\n  Indented list continuation with additional explanatory detail.\n\n")
+            append("```kotlin\nfun demo() {\n\n    println(\"ok\")\n}\n```\n\n")
+            append("$$\nx = \\frac{1}{2}\n\n+ y\n$$\n\n")
+            append("> Quoted block\n> continues here\n\n")
+            append("Final streaming paragraph with extra length so incremental split definitely engages at a top-level boundary.\n")
+        }
+        assertTrue(richDoc.length >= 400)
+        val (prefix, tail) = splitMarkdownForIncrementalParse(richDoc)
+        assertTrue("Expected non-empty sealed prefix", prefix.isNotEmpty())
+        assertTrue("Expected non-empty active tail", tail.isNotEmpty())
+        val expected = parseMarkdownBlocks(richDoc)
+        val combined = parseMarkdownBlocks(prefix) + parseMarkdownBlocks(tail)
+        assertEquals(expected, combined)
     }
 }

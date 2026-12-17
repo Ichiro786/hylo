@@ -828,9 +828,11 @@ data class AgentPluginHubItem(
     @SerialName("user_hidden") val userHidden: Boolean = false,
 ) {
     val effectiveEnabled: Boolean
-        get() = enabled ?: runtimeStatus.equals("enabled", ignoreCase = true) ||
-            runtimeStatus.equals("active", ignoreCase = true) ||
-            runtimeStatus.equals("loaded", ignoreCase = true)
+        get() = enabled ?: (
+            runtimeStatus.equals("enabled", ignoreCase = true) ||
+                runtimeStatus.equals("active", ignoreCase = true) ||
+                runtimeStatus.equals("loaded", ignoreCase = true)
+            )
 }
 
 @Serializable

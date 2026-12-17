@@ -2,13 +2,20 @@
 
 package us.snakepit.hylo.ui.onboarding
 
+import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.view.WindowManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,11 +51,19 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -104,7 +119,10 @@ import us.snakepit.hylo.core.designsystem.shape.full
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.network.GatewayHostProbe
 import us.snakepit.hylo.core.protocol.AuthProviderDescriptor
+import us.snakepit.hylo.core.protocol.NousCloudAgent
+import us.snakepit.hylo.core.protocol.NousPortalOrg
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
+import us.snakepit.hylo.ui.common.EnforceWindowFlagSecure
 
 /**
  * Abstraction over RFC 8252 Chrome Custom Tabs launching (`D8`) so Robolectric UI tests can
@@ -116,9 +134,18 @@ fun interface NativeAuthTabLauncher {
     companion object {
         val ChromeCustomTab: NativeAuthTabLauncher = NativeAuthTabLauncher { context, authorizeUrl ->
             val uri = authorizeUrl.toUri()
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "https" && scheme != "http") {
+                return@NativeAuthTabLauncher
+            }
+            val customTabsPackage = CustomTabsClient.getPackageName(context, null)
             val customTabsIntent = CustomTabsIntent.Builder()
                 .setShowTitle(true)
-                .build()
+                .build().apply {
+                    if (!customTabsPackage.isNullOrBlank()) {
+                        intent.setPackage(customTabsPackage)
+                    }
+                }
             if (context !is Activity) {
                 customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -126,6 +153,7 @@ fun interface NativeAuthTabLauncher {
                 customTabsIntent.launchUrl(context, uri)
             }.onFailure {
                 val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
                     if (context !is Activity) {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -151,12 +179,22 @@ fun OnboardingScreen(
     var isIgnoringBatteryOptimizations by remember(context) {
         mutableStateOf(HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context))
     }
+    var notificationsGranted by remember(context) {
+        mutableStateOf(HyloLiveUpdateManager.canPostNotifications(context))
+    }
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsGranted = granted || HyloLiveUpdateManager.canPostNotifications(context)
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isIgnoringBatteryOptimizations =
                     HyloLiveUpdateManager.isIgnoringBatteryOptimizations(context)
+                notificationsGranted =
+                    HyloLiveUpdateManager.canPostNotifications(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -211,6 +249,20 @@ fun OnboardingScreen(
         onOpenBatteryOptimizationSettings = {
             HyloLiveUpdateManager.openBatteryOptimizationSettings(context)
         },
+        notificationsGranted = notificationsGranted,
+        onRequestNotificationsPermission = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        },
+        nousPortalState = uiState.nousPortal,
+        onStartNousPortalSignIn = viewModel::startNousPortalSignIn,
+        onOpenNousPortalBrowser = viewModel::openNousPortalVerificationUrl,
+        onCancelNousPortalSignIn = viewModel::cancelNousPortalSignIn,
+        onSignOutNousPortal = viewModel::signOutNousPortal,
+        onSelectNousPortalOrg = viewModel::selectNousPortalOrg,
+        onRefreshNousCloudAgents = { viewModel.refreshNousCloudAgents() },
+        onConnectNousCloudAgent = viewModel::connectNousCloudAgent,
     )
 }
 
@@ -234,6 +286,17 @@ internal fun OnboardingContent(
     onNavigateBack: (() -> Unit)? = null,
     isIgnoringBatteryOptimizations: Boolean = true,
     onOpenBatteryOptimizationSettings: () -> Unit = {},
+    notificationsGranted: Boolean = true,
+    onRequestNotificationsPermission: () -> Unit = {},
+    nousPortalState: NousPortalOnboardingState = uiState.nousPortal,
+    onStartNousPortalSignIn: () -> Unit = {},
+    onOpenNousPortalBrowser: () -> Unit = {},
+    onCancelNousPortalSignIn: () -> Unit = {},
+    onSignOutNousPortal: () -> Unit = {},
+    onSelectNousPortalOrg: (NousPortalOrg) -> Unit = {},
+    onRefreshNousCloudAgents: () -> Unit = {},
+    onConnectNousCloudAgent: (NousCloudAgent) -> Unit = {},
+    onCopyNousDeviceCode: (String) -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -287,7 +350,23 @@ internal fun OnboardingContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             OnboardingHeroCard(
-                isLoading = uiState.isProbing || uiState.isAuthenticating,
+                isLoading = uiState.isProbing ||
+                    uiState.isAuthenticating ||
+                    (nousPortalState.isStartingLogin && nousPortalState.activeDeviceCode == null) ||
+                    nousPortalState.connectingAgentId != null,
+            )
+
+            NousPortalCard(
+                state = nousPortalState,
+                isBusy = uiState.isProbing || uiState.isAuthenticating,
+                onStartSignIn = onStartNousPortalSignIn,
+                onOpenBrowser = onOpenNousPortalBrowser,
+                onCancelSignIn = onCancelNousPortalSignIn,
+                onSignOut = onSignOutNousPortal,
+                onSelectOrg = onSelectNousPortalOrg,
+                onRefreshAgents = onRefreshNousCloudAgents,
+                onConnectAgent = onConnectNousCloudAgent,
+                onCopyDeviceCode = onCopyNousDeviceCode,
             )
 
             GatewayEndpointFormCard(
@@ -303,6 +382,12 @@ internal fun OnboardingContent(
                 BatteryOptimizationRecommendationCard(
                     isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                     onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted) {
+                NotificationPermissionCard(
+                    onRequestNotificationsPermission = onRequestNotificationsPermission,
                 )
             }
 
@@ -456,6 +541,65 @@ private fun BatteryOptimizationRecommendationCard(
                         style = MaterialTheme.typography.labelLargeEmphasized,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationPermissionCard(
+    onRequestNotificationsPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(OnboardingTestTags.NOTIFICATION_PERMISSION_CARD),
+        shape = MaterialTheme.shapes.largeIncreased,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = "Enable notifications",
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                text = "Allow notifications so Hylo can show live turn progress, approval prompts, and routine alerts.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(
+                onClick = onRequestNotificationsPermission,
+                shape = MaterialTheme.shapes.full,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(
+                        minWidth = HyloMotion.MinimumTouchTarget,
+                        minHeight = HyloMotion.MinimumTouchTarget,
+                    )
+                    .testTag(OnboardingTestTags.NOTIFICATION_PERMISSION_BUTTON),
+            ) {
+                Text(
+                    text = "Allow notifications",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
             }
         }
     }
@@ -888,17 +1032,7 @@ private fun SessionTokenSecureSheet(
     onDismiss: () -> Unit,
 ) {
     val activityWindow = LocalContext.current.findActivity()?.window
-    DisposableEffect(activityWindow) {
-        val window = activityWindow
-        val wasAlreadySecure = window != null &&
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !wasAlreadySecure) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    EnforceWindowFlagSecure(activityWindow)
 
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -1055,4 +1189,444 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun NousPortalCard(
+    state: NousPortalOnboardingState,
+    isBusy: Boolean,
+    onStartSignIn: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onCancelSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onSelectOrg: (NousPortalOrg) -> Unit,
+    onRefreshAgents: () -> Unit,
+    onConnectAgent: (NousCloudAgent) -> Unit,
+    onCopyDeviceCode: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var copiedCode by remember(state.activeDeviceCode?.userCode) { mutableStateOf(false) }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(OnboardingTestTags.NOUS_PORTAL_CARD),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column {
+                        Text(
+                            text = "Nous Portal & Hermes Cloud",
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                        )
+                        Text(
+                            text = if (state.isSignedIn) {
+                                buildString {
+                                    append("Signed in")
+                                    if (state.accountLabel.isNotBlank()) {
+                                        append(" · ")
+                                        append(state.accountLabel)
+                                    }
+                                }
+                            } else {
+                                "Sign in with Nous Portal to discover and 1-tap connect Hermes Cloud agents"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (state.isSignedIn) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onRefreshAgents,
+                            enabled = !state.isLoadingAgents && state.connectingAgentId == null,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                )
+                                .testTag(OnboardingTestTags.NOUS_PORTAL_REFRESH_AGENTS_BUTTON),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh cloud agents",
+                            )
+                        }
+                        TextButton(
+                            onClick = onSignOut,
+                            enabled = state.connectingAgentId == null,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                )
+                                .testTag(OnboardingTestTags.NOUS_PORTAL_SIGN_OUT_BUTTON),
+                        ) {
+                            Text(
+                                text = "Sign out",
+                                style = MaterialTheme.typography.labelLargeEmphasized,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!state.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Text(
+                        text = state.errorMessage,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
+            val deviceCode = state.activeDeviceCode
+            if (deviceCode != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(OnboardingTestTags.NOUS_PORTAL_DEVICE_CODE_CARD),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Approve sign-in in Nous Portal",
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                        )
+                        Text(
+                            text = "Enter this verification code at Nous Portal, or open the link directly:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = deviceCode.userCode,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = HyloMonoFontFamily,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag(OnboardingTestTags.NOUS_PORTAL_USER_CODE_TEXT),
+                            )
+                            IconButton(
+                                onClick = {
+                                    val clipboard =
+                                        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(
+                                        ClipData.newPlainText(
+                                            "Nous verification code",
+                                            deviceCode.userCode,
+                                        ),
+                                    )
+                                    onCopyDeviceCode(deviceCode.userCode)
+                                    copiedCode = true
+                                },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = HyloMotion.MinimumTouchTarget,
+                                    minHeight = HyloMotion.MinimumTouchTarget,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedCode) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.ContentCopy
+                                    },
+                                    contentDescription = if (copiedCode) "Copied code" else "Copy verification code",
+                                )
+                            }
+                        }
+
+                        if (state.isStartingLogin) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HyloLoadingIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    contentDescription = "Waiting for approval in Nous Portal",
+                                )
+                                Text(
+                                    text = "Waiting for approval in Nous Portal...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancelSignIn,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
+                                    )
+                                    .testTag(OnboardingTestTags.NOUS_PORTAL_CANCEL_LOGIN_BUTTON),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelLargeEmphasized,
+                                )
+                            }
+
+                            Button(
+                                onClick = onOpenBrowser,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(
+                                        minWidth = HyloMotion.MinimumTouchTarget,
+                                        minHeight = HyloMotion.MinimumTouchTarget,
+                                    )
+                                    .testTag(OnboardingTestTags.NOUS_PORTAL_OPEN_BROWSER_BUTTON),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Open browser",
+                                    style = MaterialTheme.typography.labelLargeEmphasized,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (!state.isSignedIn) {
+                FilledTonalButton(
+                    onClick = onStartSignIn,
+                    enabled = !isBusy && !state.isStartingLogin,
+                    shape = MaterialTheme.shapes.full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(
+                            minWidth = HyloMotion.MinimumTouchTarget,
+                            minHeight = HyloMotion.MinimumTouchTarget,
+                        )
+                        .testTag(OnboardingTestTags.NOUS_PORTAL_SIGN_IN_BUTTON),
+                ) {
+                    if (state.isStartingLogin) {
+                        HyloLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            contentDescription = "Starting Nous Portal sign-in",
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Requesting code...",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sign in with Nous Portal",
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                        )
+                    }
+                }
+            } else {
+                if (state.availableOrgs.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (state.needsOrgSelection) {
+                                "Choose a workspace"
+                            } else {
+                                "Workspace"
+                            },
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.availableOrgs.forEach { org ->
+                                val selected = org.id == state.selectedOrgId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectOrg(org) },
+                                    label = {
+                                        Text(
+                                            text = org.displayTitle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                        .testTag("${OnboardingTestTags.NOUS_PORTAL_ORG_CHIP_PREFIX}${org.id}"),
+                                )
+                            }
+                        }
+                    }
+                } else if (!state.selectedOrgName.isNullOrBlank()) {
+                    Text(
+                        text = "Workspace: ${state.selectedOrgName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                HorizontalDivider()
+
+                if (state.isLoadingAgents) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HyloLoadingIndicator(
+                            modifier = Modifier.size(20.dp),
+                            contentDescription = "Loading cloud agents",
+                        )
+                        Text(
+                            text = "Loading Hermes Cloud agents...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (state.cloudAgents.isEmpty()) {
+                    Text(
+                        text = if (state.needsOrgSelection) {
+                            "Select an organization above to list Hermes Cloud agents."
+                        } else {
+                            "No Hermes Cloud agents found in this workspace. If you use a self-hosted Hermes server, add it below — you can authorize Nous models on that host in Agents > Models."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.cloudAgents.forEach { agent ->
+                            val isConnecting = state.connectingAgentId == agent.id
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("${OnboardingTestTags.NOUS_PORTAL_AGENT_ROW_PREFIX}${agent.id}"),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = agent.displayName,
+                                            style = MaterialTheme.typography.titleSmallEmphasized,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(agent.statusBadgeLabel())
+                                                if (agent.health.isNotBlank() &&
+                                                    !agent.health.equals("UNKNOWN", ignoreCase = true)
+                                                ) {
+                                                    append(" · ")
+                                                    append(agent.health.lowercase().replaceFirstChar { it.uppercase() })
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = { onConnectAgent(agent) },
+                                        enabled = state.connectingAgentId == null,
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = HyloMotion.MinimumTouchTarget,
+                                                minHeight = HyloMotion.MinimumTouchTarget,
+                                            )
+                                            .testTag("${OnboardingTestTags.NOUS_PORTAL_CONNECT_AGENT_PREFIX}${agent.id}"),
+                                    ) {
+                                        if (isConnecting) {
+                                            HyloLoadingIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                contentDescription = "Connecting to ${agent.displayName}",
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Connecting...",
+                                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (agent.isAsleep) "Wake & Connect" else "Connect",
+                                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

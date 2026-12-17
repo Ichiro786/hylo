@@ -118,6 +118,7 @@ import us.snakepit.hylo.core.protocol.RoomContext
 import us.snakepit.hylo.core.protocol.RoomDescriptor
 import us.snakepit.hylo.core.protocol.RoomDriverStatus
 import us.snakepit.hylo.core.protocol.RoomEvent
+import us.snakepit.hylo.core.protocol.RoomMember
 import us.snakepit.hylo.core.protocol.RoomMemberInput
 import us.snakepit.hylo.core.protocol.RoomPendingAction
 
@@ -641,6 +642,7 @@ private fun ActiveGroupRoomConversation(
             initialName = room.name,
             initialSelectedProfiles = room.members.map { it.profile },
             availableProfiles = uiState.profiles,
+            initialMembers = room.members,
             showNameField = false,
             confirmLabel = "Save members",
             onConfirm = { _, members ->
@@ -911,6 +913,13 @@ private fun RoomPendingActionCard(
     }
 }
 
+private data class RoomMemberSheetCandidate(
+    val selectionKey: String,
+    val profileName: String,
+    val displayName: String,
+    val existingMember: RoomMember?,
+)
+
 @Composable
 private fun CreateOrEditRoomMembersSheet(
     title: String,
@@ -921,28 +930,74 @@ private fun CreateOrEditRoomMembersSheet(
     confirmLabel: String,
     onConfirm: (name: String, members: List<RoomMemberInput>) -> Unit,
     onDismiss: () -> Unit,
+    initialMembers: List<RoomMember> = emptyList(),
 ) {
     var roomName by remember { mutableStateOf(initialName) }
-    val selectedSet = remember {
+    val initialByKey = remember(initialMembers) {
+        initialMembers.associateBy { it.profile.ifBlank { it.memberId } }
+    }
+    val candidates = remember(availableProfiles, initialMembers) {
+        val out = ArrayList<RoomMemberSheetCandidate>()
+        val seenKeys = LinkedHashSet<String>()
+        for (profile in availableProfiles) {
+            val key = profile.profileName
+            if (seenKeys.add(key)) {
+                out += RoomMemberSheetCandidate(
+                    selectionKey = key,
+                    profileName = profile.profileName,
+                    displayName = profile.displayName,
+                    existingMember = initialByKey[key],
+                )
+            }
+        }
+        for (member in initialMembers) {
+            val key = member.profile.ifBlank { member.memberId }
+            if (seenKeys.add(key)) {
+                out += RoomMemberSheetCandidate(
+                    selectionKey = key,
+                    profileName = member.profile.ifBlank { key },
+                    displayName = member.displayName?.takeIf { it.isNotBlank() } ?: key,
+                    existingMember = member,
+                )
+            }
+        }
+        out
+    }
+    val selectedSet = remember(candidates, initialSelectedProfiles) {
         mutableStateMapOf<String, Boolean>().apply {
-            initialSelectedProfiles.forEach { put(it, true) }
+            if (initialMembers.isNotEmpty()) {
+                initialMembers.forEach { member ->
+                    put(member.profile.ifBlank { member.memberId }, true)
+                }
+            } else {
+                initialSelectedProfiles.forEach { put(it, true) }
+            }
         }
     }
-    val handleOverrides = remember {
+    val handleOverrides = remember(candidates) {
         mutableStateMapOf<String, String>().apply {
             availableProfiles.forEach { put(it.profileName, it.profileName) }
+            initialMembers.forEach { member ->
+                val key = member.profile.ifBlank { member.memberId }
+                put(key, member.handle.trim().removePrefix("@").ifBlank { key })
+            }
         }
     }
 
-    val selectedMembers = availableProfiles
-        .filter { selectedSet[it.profileName] == true }
-        .map { profile ->
-            val rawHandle = handleOverrides[profile.profileName].orEmpty().trim().removePrefix("@")
+    val selectedMembers = candidates
+        .filter { selectedSet[it.selectionKey] == true }
+        .map { candidate ->
+            val existing = candidate.existingMember
+            val rawHandle = handleOverrides[candidate.selectionKey].orEmpty().trim().removePrefix("@")
             RoomMemberInput(
-                memberId = profile.profileName,
-                profile = profile.profileName,
-                handle = rawHandle.ifBlank { profile.profileName },
-                displayName = profile.displayName,
+                memberId = existing?.memberId?.takeIf { it.isNotBlank() } ?: candidate.selectionKey,
+                profile = existing?.profile?.takeIf { it.isNotBlank() } ?: candidate.profileName,
+                handle = rawHandle.ifBlank {
+                    existing?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+                        ?: candidate.profileName
+                },
+                displayName = existing?.displayName?.takeIf { it.isNotBlank() } ?: candidate.displayName,
+                target = existing?.target,
             )
         }
     val validationError = AgentsStudioViewModel.validateRoomMembers(selectedMembers)
@@ -985,8 +1040,8 @@ private fun CreateOrEditRoomMembersSheet(
                 text = "Select 2 to 6 agents (${selectedMembers.size} selected)",
                 style = MaterialTheme.typography.titleSmallEmphasized,
             )
-            availableProfiles.forEach { profile ->
-                val checked = selectedSet[profile.profileName] == true
+            candidates.forEach { candidate ->
+                val checked = selectedSet[candidate.selectionKey] == true
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -994,9 +1049,9 @@ private fun CreateOrEditRoomMembersSheet(
                         .toggleable(
                             value = checked,
                             role = Role.Checkbox,
-                            onValueChange = { selectedSet[profile.profileName] = it },
+                            onValueChange = { selectedSet[candidate.selectionKey] = it },
                         )
-                        .testTag("${AgentsStudioTestTags.ROOM_CREATE_MEMBER_PREFIX}${profile.profileName}"),
+                        .testTag("${AgentsStudioTestTags.ROOM_CREATE_MEMBER_PREFIX}${candidate.selectionKey}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1005,17 +1060,17 @@ private fun CreateOrEditRoomMembersSheet(
                         onCheckedChange = null,
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(profile.displayName, style = MaterialTheme.typography.bodyMediumEmphasized)
+                        Text(candidate.displayName, style = MaterialTheme.typography.bodyMediumEmphasized)
                         Text(
-                            "@${profile.profileName}",
+                            "@${candidate.profileName}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (checked) {
                         OutlinedTextField(
-                            value = handleOverrides[profile.profileName].orEmpty(),
-                            onValueChange = { handleOverrides[profile.profileName] = it },
+                            value = handleOverrides[candidate.selectionKey].orEmpty(),
+                            onValueChange = { handleOverrides[candidate.selectionKey] = it },
                             label = { Text("@handle") },
                             singleLine = true,
                             modifier = Modifier.width(120.dp),

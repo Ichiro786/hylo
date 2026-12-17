@@ -12,8 +12,10 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -556,6 +558,24 @@ class HermesGatewayRestClientTest {
         )
         assertEquals("local", authMe.userId)
         assertEquals("valid_deploy_tok", credentialVault.getCredentials(machineId)?.sessionToken)
+
+        // Failed re-auth attempt MUST NOT wipe pre-existing valid credentials in vault
+        try {
+            restClient.verifySessionToken(
+                machineId = machineId,
+                baseUrl = baseUrl(),
+                allowPrivateCleartext = true,
+                sessionToken = "bad_reauth_tok",
+            )
+            fail("Expected invalid re-auth session token to fail verification")
+        } catch (_: GatewayNetworkException) {
+            // expected
+        }
+        assertEquals(
+            "Existing valid session token must be preserved on failed re-auth",
+            "valid_deploy_tok",
+            credentialVault.getCredentials(machineId)?.sessionToken,
+        )
     }
 
     @Test
@@ -568,19 +588,27 @@ class HermesGatewayRestClientTest {
                     .setBody("""{"version":"0.9.4","gateway_running":true,"gateway_state":"ready"}""")
         }
 
-        // 1. Direct CleartextEnforcingDns lookup fails closed if hostname resolves to a public IP
-        val publicDns = CleartextEnforcingDns(
-            EndpointSecurityValidator {
-                listOf(InetAddress.getByAddress(byteArrayOf(203.toByte(), 0, 113, 42)))
+        // 1. Direct CleartextEnforcingDns lookup outside an interceptor chain fails closed
+        //    even if hostname resolves to a private IP or public IP (CLEARTEXT_NOT_OPTED_IN)
+        val uncontextualizedDns = CleartextEnforcingDns(
+            EndpointSecurityValidator { host ->
+                when (host) {
+                    "private.example.test" -> listOf(
+                        InetAddress.getByAddress(byteArrayOf(192.toByte(), 168.toByte(), 1, 10)),
+                    )
+                    else -> listOf(InetAddress.getByAddress(byteArrayOf(203.toByte(), 0, 113, 42)))
+                }
             },
         )
-        try {
-            publicDns.lookup("rebind.example.test")
-            fail("Expected CleartextEnforcingDns to fail closed on public IP")
-        } catch (expected: UnknownHostException) {
-            val cause = expected.cause as? EndpointSecurityException
-            assertNotNull("Expected EndpointSecurityException cause", cause)
-            assertEquals(EndpointRejectionReason.PUBLIC_CLEARTEXT_FORBIDDEN, cause?.reason)
+        for (targetHost in listOf("rebind.example.test", "private.example.test")) {
+            try {
+                uncontextualizedDns.lookup(targetHost)
+                fail("Expected CleartextEnforcingDns to fail closed for $targetHost without interceptor context")
+            } catch (expected: UnknownHostException) {
+                val cause = expected.cause as? EndpointSecurityException
+                assertNotNull("Expected EndpointSecurityException cause for $targetHost", cause)
+                assertEquals(EndpointRejectionReason.CLEARTEXT_NOT_OPTED_IN, cause?.reason)
+            }
         }
 
         // 2. DNS-rebinding TOCTOU: lookup #1 (pre-flight) resolves private LAN IP 192.168.1.10,
@@ -975,6 +1003,39 @@ class HermesGatewayRestClientTest {
             val msg = err!!.message
             assertTrue("Expected safe field path in '$msg'", msg.contains("at $.active_sessions"))
             assertTrue("Expected structural message not to leak secret: '$msg'", !msg.contains(secretToken))
+        }
+    }
+
+    @Test
+    fun buildApiPath_rejectsTraversalSegmentsAndBlankRequiredParams_andBoundedBodyCapsSize() {
+        for (bad in listOf("", " ", ".", "..", "a/b", "a\\b", "a\nb", "a\u0000b")) {
+            try {
+                restClient.buildApiPath(listOf("api", bad))
+                fail("Expected IllegalArgumentException for segment '$bad'")
+            } catch (_: IllegalArgumentException) {
+                // Expected
+            }
+        }
+        try {
+            restClient.buildApiPath(
+                pathSegments = listOf("api", "sessions", "search"),
+                queryParams = listOf("q" to "   "),
+                requiredQueryKeys = setOf("q"),
+            )
+            fail("Expected IllegalArgumentException for blank required param 'q'")
+        } catch (_: IllegalArgumentException) {
+            // Expected
+        }
+
+        val smallOk = "{}".toResponseBody("application/json".toMediaType())
+        assertEquals("{}", HermesGatewayRestClient.readBoundedBodyString(smallOk, "127.0.0.1", "/ok", maxBytes = 64L))
+
+        val hugeBody = "x".repeat(256).toResponseBody("application/json".toMediaType())
+        try {
+            HermesGatewayRestClient.readBoundedBodyString(hugeBody, "127.0.0.1", "/huge", maxBytes = 128L)
+            fail("Expected GatewayNetworkException when response exceeds maxBytes")
+        } catch (expected: GatewayNetworkException) {
+            assertTrue(expected.error is GatewayNetworkError.MalformedResponse)
         }
     }
 }

@@ -2,6 +2,8 @@ package us.snakepit.hylo.ui.routines
 
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.RoutineAlertOverride
+import us.snakepit.hylo.core.database.prefs.RoutineNotificationMode
 import us.snakepit.hylo.core.protocol.CronBlueprintEntry
 import us.snakepit.hylo.core.protocol.CronDeliveryTarget
 import us.snakepit.hylo.core.protocol.CronJobItem
@@ -55,6 +57,10 @@ data class RoutinesUiState(
     val activeTestTrigger: EventTriggerItem? = null,
     val lastTriggerTestResult: EventTriggerTestResponse? = null,
     val revealedTriggerSecret: Pair<String, String?>? = null,
+    // Routine notification preferences
+    val routineNotificationMode: RoutineNotificationMode = RoutineNotificationMode.SELECTED_ONLY,
+    val routineApprovalsNotificationsEnabled: Boolean = true,
+    val routineAlertOverrides: Map<String, RoutineAlertOverride> = emptyMap(),
     // Automation Blueprints
     val blueprints: List<CronBlueprintEntry> = emptyList(),
     val blueprintCategoryFilter: String? = null,
@@ -138,6 +144,24 @@ data class RoutinesUiState(
         return DEFAULT_KANBAN_MOVE_TARGETS.filterNot { it == status }
     }
 
+    fun routineAlertOverrideFor(routineKey: String): RoutineAlertOverride? =
+        routineAlertOverrides[routineKey.trim()]
+
+    fun effectiveRoutineBehavior(routineKey: String): RoutineAlertOverride {
+        if (routineNotificationMode == RoutineNotificationMode.OFF) return RoutineAlertOverride.SILENT
+        return routineAlertOverrideFor(routineKey) ?: when (routineNotificationMode) {
+            RoutineNotificationMode.OFF,
+            RoutineNotificationMode.SELECTED_ONLY,
+            -> RoutineAlertOverride.SILENT
+            RoutineNotificationMode.FAILURES_ONLY -> RoutineAlertOverride.FAILURES_ONLY
+            RoutineNotificationMode.ALL -> RoutineAlertOverride.ALWAYS
+        }
+    }
+
+    override fun toString(): String =
+        "RoutinesUiState(machineId=${machine?.machineId}, profile=$activeProfileName, tab=$selectedTab, " +
+            "hasRevealedTriggerSecret=${revealedTriggerSecret != null}, isLoading=$isLoading, isBusy=$isBusy)"
+
     companion object {
         val DEFAULT_KANBAN_MOVE_TARGETS = listOf(
             "triage",
@@ -162,6 +186,9 @@ object RoutinesTestTags {
     const val CRON_SHEET_PROMPT = "routines_cron_sheet_prompt"
     const val CRON_SHEET_SUBMIT = "routines_cron_sheet_submit"
     const val ROUTINE_FILTER_PREFIX = "routines_filter_"
+    const val ROUTINE_ALERTS_POLICY_CHIP = "routines_alerts_policy_chip"
+    const val CRON_ALERT_BUTTON_PREFIX = "routines_cron_alert_"
+    const val TRIGGER_ALERT_BUTTON_PREFIX = "routines_trigger_alert_"
     const val ROUTINE_SEARCH_INPUT = "routines_search_input"
     const val ROUTINE_PROFILE_FILTER_PREFIX = "routines_profile_filter_"
     const val NEW_TRIGGER_BUTTON = "routines_new_trigger_button"

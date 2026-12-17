@@ -15,6 +15,7 @@ import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.GatewaySessionEngine
 import us.snakepit.hylo.core.network.HermesGatewayRestClient
+import us.snakepit.hylo.core.network.NousPortalClient
 import us.snakepit.hylo.core.network.TokenRefreshCoordinator
 import us.snakepit.hylo.core.network.enforceCleartextEndpointSecurity
 import us.snakepit.hylo.core.protocol.CanonicalClientIdentity
@@ -59,14 +60,30 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideNousPortalClient(
+        okHttpClient: OkHttpClient,
+        credentialVault: CredentialVault,
+        endpointSecurityValidator: EndpointSecurityValidator,
+    ): NousPortalClient = NousPortalClient(
+        okHttpClient = okHttpClient,
+        credentialVault = credentialVault,
+        endpointSecurityValidator = endpointSecurityValidator,
+    )
+
+    @Provides
+    @Singleton
     fun provideTokenRefreshCoordinator(
         okHttpClient: OkHttpClient,
         credentialVault: CredentialVault,
         endpointSecurityValidator: EndpointSecurityValidator,
+        nousPortalClient: NousPortalClient,
     ): TokenRefreshCoordinator = TokenRefreshCoordinator(
         okHttpClient = okHttpClient,
         credentialVault = credentialVault,
         endpointSecurityValidator = endpointSecurityValidator,
+        cloudPassMinter = { cloudAgentId ->
+            nousPortalClient.mintCloudAgentPassForRefresh(cloudAgentId)
+        },
     )
 
     @Provides

@@ -759,14 +759,30 @@ internal fun ChatsSearchPill(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val searchFieldState = remember { TextFieldState(initialText = query) }
+    var lastExternalQuery by remember { mutableStateOf(query) }
+    val pendingEchoedQueries = remember { ArrayDeque<String>() }
     val latestOnQueryChange by rememberUpdatedState(onQueryChange)
     LaunchedEffect(query) {
+        val echoIdx = pendingEchoedQueries.indexOf(query)
+        if (echoIdx >= 0) {
+            repeat(echoIdx + 1) { pendingEchoedQueries.removeFirst() }
+            lastExternalQuery = query
+            return@LaunchedEffect
+        }
+        lastExternalQuery = query
         if (searchFieldState.text.toString() != query) {
+            pendingEchoedQueries.clear()
             searchFieldState.setTextAndPlaceCursorAtEnd(query)
         }
     }
     LaunchedEffect(searchFieldState) {
         snapshotFlow { searchFieldState.text.toString() }.collect { latest ->
+            if (latest != lastExternalQuery || pendingEchoedQueries.isNotEmpty()) {
+                while (pendingEchoedQueries.size >= 64) {
+                    pendingEchoedQueries.removeFirst()
+                }
+                pendingEchoedQueries.addLast(latest)
+            }
             latestOnQueryChange(latest)
         }
     }
