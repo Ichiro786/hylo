@@ -165,6 +165,7 @@ private data class ActiveThreadWorkingState(
     val draftAttachments: List<DraftImageAttachment> = emptyList(),
     val usageSummary: ContextUsageSummary = ContextUsageSummary(),
     val dismissedRequestIds: Set<String> = emptySet(),
+    val browserHandoffAutoOpen: BrowserHandoffAutoOpen? = null,
     val statusCaption: String? = null,
     val statusNotice: String? = null,
     val statusNoticeIsError: Boolean = true,
@@ -401,6 +402,7 @@ class ChatThreadViewModel internal constructor(
                 model = work.usageSummary.model.ifBlank { effectiveModel },
             ),
             inlineServerRequests = inlineRequests,
+            browserHandoffAutoOpen = work.browserHandoffAutoOpen,
             activeSecretRequest = firstSecretRequest,
             statusCaption = work.statusCaption,
             statusNotice = work.statusNotice,
@@ -2018,6 +2020,33 @@ class ChatThreadViewModel internal constructor(
             result = result,
             serializer = ValueResult.serializer(),
         )
+    }
+
+    /** Marks [requestId] / [browserSessionId] to auto-open `LiveBrowserSheet` once it is pending (`P5-5B`). */
+    fun requestBrowserHandoffAutoOpen(
+        sessionId: String,
+        requestId: String,
+        browserSessionId: String,
+    ) {
+        if (sessionId.isBlank() || (requestId.isBlank() && browserSessionId.isBlank())) return
+        workingState.update {
+            it.copy(
+                browserHandoffAutoOpen = BrowserHandoffAutoOpen(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    browserSessionId = browserSessionId,
+                ),
+            )
+        }
+    }
+
+    /** Posts a non-error status caption in the Active Chat (e.g. `Pinned to Today`). */
+    fun postInfoNotice(message: String) {
+        workingState.update { it.copy(statusNotice = message, statusNoticeIsError = false) }
+    }
+
+    fun consumeBrowserHandoffAutoOpen() {
+        workingState.update { it.copy(browserHandoffAutoOpen = null) }
     }
 
     fun respondBrowserHandoff(

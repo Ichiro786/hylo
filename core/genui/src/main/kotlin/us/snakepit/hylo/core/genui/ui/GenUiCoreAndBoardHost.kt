@@ -41,11 +41,15 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,13 +82,17 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -91,6 +100,8 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedDropdownMenu
+import us.snakepit.hylo.core.designsystem.component.HyloSegmentedMenuItem
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
@@ -171,8 +182,41 @@ fun GenUiBoardHost(
     onJumpToOwner: ((ownerOccurrenceKey: String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
     onCopyMarkdown: ((String) -> Unit)? = null,
+    isPinnedToTeammate: Boolean = false,
+    isPinnedToToday: Boolean = false,
+    pinnedTeammateLabel: String? = null,
+    onPinToTeammate: (() -> Unit)? = null,
+    onPinToToday: (() -> Unit)? = null,
+    onUnpinFromTeammate: (() -> Unit)? = null,
+    onUnpinFromToday: (() -> Unit)? = null,
+    onUnpin: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
+    showPinnedIndicator: Boolean = true,
 ) {
     val context = LocalContext.current
+    val overflowSpec = remember(
+        isPinnedToTeammate,
+        isPinnedToToday,
+        pinnedTeammateLabel,
+        onPinToTeammate,
+        onPinToToday,
+        onUnpinFromTeammate,
+        onUnpinFromToday,
+        onUnpin,
+        onRefresh,
+    ) {
+        GenUiBoardOverflowSpec(
+            isPinnedToTeammate = isPinnedToTeammate,
+            isPinnedToToday = isPinnedToToday,
+            pinnedTeammateLabel = pinnedTeammateLabel,
+            onPinToTeammate = onPinToTeammate,
+            onPinToToday = onPinToToday,
+            onUnpinFromTeammate = onUnpinFromTeammate,
+            onUnpinFromToday = onUnpinFromToday,
+            onUnpin = onUnpin,
+            onRefresh = onRefresh,
+        )
+    }
     val resolvedUrlOpener: (String) -> Unit = remember(onOpenUrl, context) {
         onOpenUrl ?: { url ->
             val safe = GenUiSafetyFilter.sanitizeHttpUrl(url)
@@ -271,6 +315,14 @@ fun GenUiBoardHost(
                             .padding(innerPadding),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (showPinnedIndicator && (isPinnedToTeammate || isPinnedToToday)) {
+                            GenUiPinnedStatusChip(
+                                blockId = blockId,
+                                teammateLabel = pinnedTeammateLabel,
+                                pinnedToTeammate = isPinnedToTeammate,
+                                pinnedToToday = isPinnedToToday,
+                            )
+                        }
                         GenUiBoardLoadStateBody(
                             blockId = blockId,
                             loadState = loadState,
@@ -279,6 +331,7 @@ fun GenUiBoardHost(
                             repository = repository,
                             availableWidth = contentWidth,
                             isExpanded = false,
+                            overflowSpec = overflowSpec,
                             palette = palette,
                             onSendPrompt = onSendPrompt,
                             onPrefillComposer = onPrefillComposer,
@@ -320,6 +373,7 @@ fun GenUiBoardHost(
                     target = target,
                     repository = repository,
                     palette = palette,
+                    overflowSpec = overflowSpec,
                     onSendPrompt = onSendPrompt,
                     onPrefillComposer = onPrefillComposer,
                     onOpenUrl = resolvedUrlOpener,
@@ -373,6 +427,7 @@ private fun GenUiBoardLoadStateBody(
     repository: GenUiBoardRepository,
     availableWidth: Dp,
     isExpanded: Boolean,
+    overflowSpec: GenUiBoardOverflowSpec?,
     palette: GenUiColorPalette,
     onSendPrompt: (String) -> Unit,
     onPrefillComposer: ((String) -> Unit)?,
@@ -452,6 +507,8 @@ private fun GenUiBoardLoadStateBody(
                 onSelectVersion = onSelectVersion,
                 onCopyMarkdown = { onRequestCopyMarkdown(loadState.viewingVersion ?: loadState.version) },
                 onExpand = onRequestExpand,
+                availableWidth = availableWidth,
+                overflowSpec = overflowSpec,
             )
         }
 
@@ -485,6 +542,8 @@ private fun GenUiBoardLoadStateBody(
                 onSelectVersion = onSelectVersion,
                 onCopyMarkdown = { onRequestCopyMarkdown(loadState.displayedVersion) },
                 onExpand = onRequestExpand,
+                availableWidth = availableWidth,
+                overflowSpec = overflowSpec,
             )
         }
     }
@@ -672,8 +731,14 @@ private fun GenUiQuietBoardFooter(
     onSelectVersion: (Int?) -> Unit,
     onCopyMarkdown: () -> Unit,
     onExpand: (() -> Unit)?,
+    availableWidth: Dp = Dp.Unspecified,
+    overflowSpec: GenUiBoardOverflowSpec? = null,
 ) {
     var versionMenuOpen by remember { mutableStateOf(false) }
+    val hasOverflow = overflowSpec?.hasAnyAction == true
+    val compact = availableWidth != Dp.Unspecified && availableWidth < GENUI_FOOTER_WIDE_BREAKPOINT
+    // P5-D1: on `< 420.dp` fold Copy into the overflow menu so the footer keeps `vN` + `Live` readable.
+    val copyInline = !hasOverflow || !compact
 
     Row(
         modifier = Modifier
@@ -745,6 +810,7 @@ private fun GenUiQuietBoardFooter(
 
             if (isUpdatedInPlace) {
                 Row(
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -763,18 +829,20 @@ private fun GenUiQuietBoardFooter(
             }
         }
 
-        IconButton(
-            onClick = onCopyMarkdown,
-            modifier = Modifier
-                .size(HyloMotion.MinimumTouchTarget)
-                .testTag("genui_copy_markdown_$blockId"),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = "Copy board as Markdown",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+        if (copyInline) {
+            IconButton(
+                onClick = onCopyMarkdown,
+                modifier = Modifier
+                    .size(HyloMotion.MinimumTouchTarget)
+                    .testTag("genui_copy_markdown_$blockId"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy board as Markdown",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
 
         if (onExpand != null) {
@@ -801,6 +869,254 @@ private fun GenUiQuietBoardFooter(
                 )
             }
         }
+
+        if (hasOverflow && overflowSpec != null) {
+            GenUiBoardOverflowButton(
+                blockId = blockId,
+                spec = overflowSpec,
+                includeCopy = !copyInline,
+                onCopyMarkdown = onCopyMarkdown,
+            )
+        }
+    }
+}
+
+/** Width at which the footer keeps Copy inline instead of folding it into overflow (`P5-D1`). */
+private val GENUI_FOOTER_WIDE_BREAKPOINT = 420.dp
+
+/**
+ * Pin, unpin and refresh affordances for a [GenUiBoardHost]. All callbacks default to null so
+ * existing callers keep the legacy footer.
+ */
+@Immutable
+internal class GenUiBoardOverflowSpec(
+    val isPinnedToTeammate: Boolean,
+    val isPinnedToToday: Boolean,
+    val pinnedTeammateLabel: String?,
+    val onPinToTeammate: (() -> Unit)?,
+    val onPinToToday: (() -> Unit)?,
+    val onUnpinFromTeammate: (() -> Unit)?,
+    val onUnpinFromToday: (() -> Unit)?,
+    val onUnpin: (() -> Unit)?,
+    val onRefresh: (() -> Unit)?,
+) {
+    val canPinToTeammate: Boolean get() = onPinToTeammate != null && !isPinnedToTeammate
+    val canPinToToday: Boolean get() = onPinToToday != null && !isPinnedToToday
+
+    /** Embedded pinned surfaces expose one generic `Unpin`. */
+    val showSingleUnpin: Boolean get() = onUnpin != null
+
+    val canUnpinFromTeammate: Boolean
+        get() = !showSingleUnpin && isPinnedToTeammate && onUnpinFromTeammate != null
+    val canUnpinFromToday: Boolean
+        get() = !showSingleUnpin && isPinnedToToday && onUnpinFromToday != null
+
+    val hasAnyAction: Boolean
+        get() = canPinToTeammate || canPinToToday || showSingleUnpin ||
+            canUnpinFromTeammate || canUnpinFromToday || onRefresh != null
+
+    val stateSummary: String?
+        get() = when {
+            isPinnedToTeammate && isPinnedToToday -> "Pinned to teammate and Today"
+            isPinnedToTeammate -> "Pinned to teammate"
+            isPinnedToToday -> "Pinned to Today"
+            else -> null
+        }
+}
+
+@Composable
+private fun GenUiBoardOverflowButton(
+    blockId: String,
+    spec: GenUiBoardOverflowSpec,
+    includeCopy: Boolean,
+    onCopyMarkdown: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val teammate = spec.pinnedTeammateLabel?.trim()?.takeIf { it.isNotEmpty() }
+    Box {
+        IconButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier
+                .size(HyloMotion.MinimumTouchTarget)
+                .testTag("genui_more_$blockId")
+                .semantics {
+                    contentDescription = "Board options"
+                    spec.stateSummary?.let { stateDescription = it }
+                },
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        HyloSegmentedDropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            if (spec.canPinToTeammate) {
+                HyloSegmentedMenuItem(
+                    text = "Pin to Teammate",
+                    icon = Icons.Rounded.PushPin,
+                    modifier = Modifier
+                        .testTag("genui_menu_pin_teammate_$blockId")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (teammate != null) {
+                                "Pin board to teammate @$teammate"
+                            } else {
+                                "Pin board to teammate"
+                            }
+                        },
+                    onClick = {
+                        menuOpen = false
+                        spec.onPinToTeammate?.invoke()
+                    },
+                )
+            }
+            if (spec.canPinToToday) {
+                HyloSegmentedMenuItem(
+                    text = "Pin to Today",
+                    icon = Icons.Rounded.Dashboard,
+                    modifier = Modifier
+                        .testTag("genui_menu_pin_today_$blockId")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Pin board to Today"
+                        },
+                    onClick = {
+                        menuOpen = false
+                        spec.onPinToToday?.invoke()
+                    },
+                )
+            }
+            if (spec.showSingleUnpin) {
+                HyloSegmentedMenuItem(
+                    text = "Unpin",
+                    icon = Icons.Rounded.Close,
+                    modifier = Modifier
+                        .testTag("genui_menu_unpin_$blockId")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Unpin board"
+                        },
+                    onClick = {
+                        menuOpen = false
+                        spec.onUnpin?.invoke()
+                    },
+                )
+            }
+            if (spec.canUnpinFromTeammate) {
+                HyloSegmentedMenuItem(
+                    text = "Unpin from Teammate",
+                    icon = Icons.Rounded.Close,
+                    modifier = Modifier
+                        .testTag("genui_menu_unpin_teammate_$blockId")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (teammate != null) {
+                                "Unpin board from teammate @$teammate"
+                            } else {
+                                "Unpin board from teammate"
+                            }
+                        },
+                    onClick = {
+                        menuOpen = false
+                        spec.onUnpinFromTeammate?.invoke()
+                    },
+                )
+            }
+            if (spec.canUnpinFromToday) {
+                HyloSegmentedMenuItem(
+                    text = "Unpin from Today",
+                    icon = Icons.Rounded.Close,
+                    modifier = Modifier
+                        .testTag("genui_menu_unpin_today_$blockId")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Unpin board from Today"
+                        },
+                    onClick = {
+                        menuOpen = false
+                        spec.onUnpinFromToday?.invoke()
+                    },
+                )
+            }
+            spec.onRefresh?.let { refresh ->
+                HyloSegmentedMenuItem(
+                    text = "Refresh",
+                    icon = Icons.Rounded.Refresh,
+                    modifier = Modifier.testTag("genui_menu_refresh_$blockId"),
+                    onClick = {
+                        menuOpen = false
+                        refresh()
+                    },
+                )
+            }
+            if (includeCopy) {
+                HyloSegmentedMenuItem(
+                    text = "Copy Markdown",
+                    icon = Icons.Rounded.ContentCopy,
+                    modifier = Modifier.testTag("genui_copy_markdown_$blockId"),
+                    onClick = {
+                        menuOpen = false
+                        onCopyMarkdown()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Non-interactive pinned-status pill rendered above the first block (`P5-D1`). */
+@Composable
+private fun GenUiPinnedStatusChip(
+    blockId: String,
+    teammateLabel: String?,
+    pinnedToTeammate: Boolean,
+    pinnedToToday: Boolean,
+) {
+    val teammate = teammateLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val label = buildString {
+        append("Pinned")
+        if (pinnedToTeammate) {
+            append(" \u00B7 ")
+            append(if (teammate != null) "@$teammate" else "Teammate")
+        }
+        if (pinnedToToday) append(" \u00B7 Today")
+    }
+    Row(
+        modifier = Modifier
+            .padding(bottom = 2.dp)
+            .testTag("genui_pinned_chip_$blockId")
+            .semantics(mergeDescendants = true) { contentDescription = label },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = HyloShapeTokens.Small,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -812,6 +1128,7 @@ private fun GenUiFullScreenExpandDialog(
     target: GenUiGatewayTarget,
     repository: GenUiBoardRepository,
     palette: GenUiColorPalette,
+    overflowSpec: GenUiBoardOverflowSpec?,
     onSendPrompt: (String) -> Unit,
     onPrefillComposer: ((String) -> Unit)?,
     onOpenUrl: ((String) -> Unit)?,
@@ -851,20 +1168,38 @@ private fun GenUiFullScreenExpandDialog(
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
-                            .testTag("genui_collapse_$blockId")
-                            .semantics { this.contentDescription = "Collapse board" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloseFullscreen,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Collapse", style = MaterialTheme.typography.labelLargeEmphasized)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (overflowSpec?.hasAnyAction == true) {
+                            GenUiBoardOverflowButton(
+                                blockId = blockId,
+                                spec = overflowSpec,
+                                includeCopy = true,
+                                onCopyMarkdown = {
+                                    val version = (loadState as? GenUiBoardLoadState.Ready)?.displayedVersion
+                                    coroutineScope.launch {
+                                        val md = repository.fetchMarkdownForExport(target, blockId, version)
+                                        if (!md.isNullOrBlank()) {
+                                            copyTextToClipboard(context, "GenUI Board Markdown", md)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HyloMotion.MinimumTouchTarget)
+                                .testTag("genui_collapse_$blockId")
+                                .semantics { this.contentDescription = "Collapse board" },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloseFullscreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Collapse", style = MaterialTheme.typography.labelLargeEmphasized)
+                        }
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -890,6 +1225,7 @@ private fun GenUiFullScreenExpandDialog(
                             repository = repository,
                             availableWidth = dialogContentWidth,
                             isExpanded = true,
+                            overflowSpec = null,
                             palette = palette,
                             onSendPrompt = onSendPrompt,
                             onPrefillComposer = onPrefillComposer,

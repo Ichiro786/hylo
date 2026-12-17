@@ -38,6 +38,7 @@ import us.snakepit.hylo.core.database.prefs.AppExperienceMode
 import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
 import us.snakepit.hylo.core.genui.state.GenUiLivingBoardRegistry
+import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewayNetworkError
 import us.snakepit.hylo.core.network.GatewayNetworkException
@@ -100,6 +101,11 @@ private data class LocalRosterTransientState(
     val focusedBotProfile: String? = null,
     val collapsedBotProfiles: Set<String> = emptySet(),
     val appModeOverride: AppExperienceMode? = null,
+    val pinnedTodayBoardId: String? = null,
+    val pinnedTodayBoardProfile: String? = null,
+    val isTodaySheetOpen: Boolean = false,
+    val isTodayBoardRefreshing: Boolean = false,
+    val todayBoardRefreshedThisSession: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -112,6 +118,7 @@ class ChatsHubViewModel private constructor(
     private val genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
     private val restClient: HermesGatewayRestClient?,
     private val preferencesRepository: HyloPreferencesRepository?,
+    private val pinnedBoardsManager: PinnedBoardsManager?,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
 
@@ -124,6 +131,7 @@ class ChatsHubViewModel private constructor(
         genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
         restClient: HermesGatewayRestClient,
         preferencesRepository: HyloPreferencesRepository,
+        pinnedBoardsManager: PinnedBoardsManager,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -132,6 +140,7 @@ class ChatsHubViewModel private constructor(
         genUiLivingBoardRegistry = genUiLivingBoardRegistry,
         restClient = restClient,
         preferencesRepository = preferencesRepository,
+        pinnedBoardsManager = pinnedBoardsManager,
         unusedConstructorTag = false,
     )
 
@@ -142,6 +151,7 @@ class ChatsHubViewModel private constructor(
         gatewaySessionEngine: GatewaySessionEngine,
         genUiLivingBoardRegistry: GenUiLivingBoardRegistry,
         preferencesRepository: HyloPreferencesRepository? = null,
+        pinnedBoardsManager: PinnedBoardsManager? = null,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
@@ -150,6 +160,7 @@ class ChatsHubViewModel private constructor(
         genUiLivingBoardRegistry = genUiLivingBoardRegistry,
         restClient = null,
         preferencesRepository = preferencesRepository,
+        pinnedBoardsManager = pinnedBoardsManager,
         unusedConstructorTag = true,
     )
 
@@ -168,6 +179,7 @@ class ChatsHubViewModel private constructor(
         genUiLivingBoardRegistry = genUiLivingBoardRegistry,
         restClient = restClient,
         preferencesRepository = null,
+        pinnedBoardsManager = null,
         unusedConstructorTag = true,
     )
 
@@ -476,6 +488,16 @@ class ChatsHubViewModel private constructor(
             selectedSessionKeys = transient.selectedSessionKeys,
             isBulkOperating = transient.isBulkOperating,
             emptySessionsCount = transient.emptySessionsCount,
+            pinnedTodayBoardId = transient.pinnedTodayBoardId,
+            pinnedTodayBoardProfile = transient.pinnedTodayBoardProfile,
+            pinnedTodayBoardTarget = transient.pinnedTodayBoardId?.let {
+                primaryMachine?.toGenUiGatewayTarget(
+                    profileOverride = transient.pinnedTodayBoardProfile ?: profileName,
+                )
+            },
+            isTodaySheetOpen = transient.isTodaySheetOpen && transient.pinnedTodayBoardId != null,
+            isTodayBoardRefreshing = transient.isTodayBoardRefreshing,
+            todayBoardRefreshedThisSession = transient.todayBoardRefreshedThisSession,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -648,7 +670,20 @@ class ChatsHubViewModel private constructor(
 
         // React to live gateway events that mutate session titles, running badges, or roster changes.
         viewModelScope.launch {
+            preferencesRepository?.preferences?.collect { prefs ->
+                transientState.update {
+                    it.copy(
+                        pinnedTodayBoardId = prefs.pinnedTodayBoardId,
+                        pinnedTodayBoardProfile = prefs.pinnedTodayBoardProfile,
+                        isTodaySheetOpen = it.isTodaySheetOpen && prefs.pinnedTodayBoardId != null,
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
             gatewaySessionEngine.events.collect { envelope ->
+                refreshTodayBoardIfEventTouchesIt(envelope.event)
                 val machine = primaryMachineFlow.value ?: return@collect
                 val machineId = machine.machineId
                 val profileName = machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
@@ -795,6 +830,98 @@ class ChatsHubViewModel private constructor(
                     else -> Unit
                 }
             }
+        }
+    }
+
+    // ── Phase 5: pinned "Today" Living Board (`P5-D3`) ─────────────────────────────────────────
+
+    /** Opens the `Today` sheet (deep link `OpenLivingBoard(isTodayBoard = true)` or pill tap). */
+    fun openTodaySheet() {
+        transientState.update { it.copy(isTodaySheetOpen = true) }
+    }
+
+    fun dismissTodaySheet() {
+        transientState.update { it.copy(isTodaySheetOpen = false) }
+    }
+
+    /** Refreshes the Today board in place (`forceRefresh = true`, no `Ready` flash). */
+    fun refreshTodayBoard() {
+        val manager = pinnedBoardsManager ?: return
+        val snapshot = transientState.value
+        val boardId = snapshot.pinnedTodayBoardId ?: return
+        val machine = primaryMachineFlow.value ?: return
+        val profile = snapshot.pinnedTodayBoardProfile
+            ?: machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        if (snapshot.isTodayBoardRefreshing) return
+        val target = machine.toGenUiGatewayTarget(profileOverride = profile)
+        viewModelScope.launch {
+            transientState.update { it.copy(isTodayBoardRefreshing = true) }
+            try {
+                manager.refreshPinnedBoard(target, boardId, profile)
+                transientState.update { it.copy(todayBoardRefreshedThisSession = true) }
+            } finally {
+                transientState.update { it.copy(isTodayBoardRefreshing = false) }
+            }
+        }
+    }
+
+    /** Persists the freshly loaded Today board into the cached widget snapshot. */
+    fun onTodayBoardLoaded() {
+        val manager = pinnedBoardsManager ?: return
+        val snapshot = transientState.value
+        val boardId = snapshot.pinnedTodayBoardId ?: return
+        val machine = primaryMachineFlow.value ?: return
+        val profile = snapshot.pinnedTodayBoardProfile
+            ?: machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        viewModelScope.launch {
+            manager.onPinnedBoardLoaded(
+                target = machine.toGenUiGatewayTarget(profileOverride = profile),
+                blockId = boardId,
+                profileName = profile,
+            )
+        }
+    }
+
+    fun unpinTodayBoard() {
+        val manager = pinnedBoardsManager ?: return
+        transientState.update { it.copy(isTodaySheetOpen = false) }
+        viewModelScope.launch { manager.unpinFromToday() }
+    }
+
+    /** Pins an in-transcript board to Today (`Pin to Today`, `P5-D1`). */
+    fun pinBoardToToday(blockId: String, profileName: String) {
+        val manager = pinnedBoardsManager ?: return
+        val machineId = primaryMachineFlow.value?.machineId ?: return
+        viewModelScope.launch { manager.pinToToday(machineId, profileName, blockId) }
+    }
+
+    /** Pins an in-transcript board to [profileName]'s teammate card (`Pin to Teammate`, `P5-D1`). */
+    fun pinBoardToTeammate(blockId: String, profileName: String) {
+        val manager = pinnedBoardsManager ?: return
+        val machineId = primaryMachineFlow.value?.machineId ?: return
+        viewModelScope.launch { manager.pinToTeammate(machineId, profileName, blockId) }
+    }
+
+    fun unpinBoardFromTeammate(profileName: String) {
+        val manager = pinnedBoardsManager ?: return
+        val machineId = primaryMachineFlow.value?.machineId ?: return
+        viewModelScope.launch { manager.unpinFromTeammate(machineId, profileName) }
+    }
+
+    fun repinTodayBoard(boardId: String, profileName: String) {
+        val manager = pinnedBoardsManager ?: return
+        val machineId = primaryMachineFlow.value?.machineId ?: return
+        viewModelScope.launch { manager.pinToToday(machineId, profileName, boardId) }
+    }
+
+    private fun refreshTodayBoardIfEventTouchesIt(event: GatewayEvent) {
+        val snapshot = transientState.value
+        if (snapshot.pinnedTodayBoardId == null) return
+        val profile = snapshot.pinnedTodayBoardProfile
+            ?: primaryMachineFlow.value?.activeProfileName?.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+            ?: return
+        if (PinnedBoardsManager.eventTouchesProfile(event, profile)) {
+            refreshTodayBoard()
         }
     }
 

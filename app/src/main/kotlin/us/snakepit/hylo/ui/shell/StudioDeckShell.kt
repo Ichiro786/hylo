@@ -147,6 +147,8 @@ import us.snakepit.hylo.ui.chat.ChatsHubScreen
 import us.snakepit.hylo.ui.chat.ChatsHubUiState
 import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.chat.LocalHyloUrlOpener
+import us.snakepit.hylo.ui.chat.PinnedBoardHostDeps
+import us.snakepit.hylo.ui.chat.PinnedBoardsChatBindings
 import us.snakepit.hylo.ui.chat.TwoPaneEmptyChatStage
 import us.snakepit.hylo.ui.chat.openSafeHyloUrl
 import us.snakepit.hylo.ui.host.ChatSettingsAction
@@ -564,6 +566,8 @@ fun StudioDeckShell(
                 onRejectSecret = compactThreadVm::rejectSecretRequest,
                 onRespondBrowserHandoff = compactThreadVm::respondBrowserHandoff,
                 browserStreamClientFactory = compactThreadVm.browserStreamClientFactory,
+                pinnedBoards = rememberPinnedBoardsChatBindings(chatsHubViewModel, chatThreadState, compactThreadVm),
+                onConsumeBrowserHandoffAutoOpen = compactThreadVm::consumeBrowserHandoffAutoOpen,
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars),
@@ -903,6 +907,15 @@ private fun StudioMainWorkspace(
                     chatStyle = uiState.preferences.chatStyle,
                     dismissKeyboardOnSend = uiState.preferences.dismissKeyboardOnSend,
                     showRoomActivityEmoji = uiState.preferences.showRoomActivityEmoji,
+                    pinnedBoardDeps = chatThreadViewModel?.let {
+                        PinnedBoardHostDeps(it.genUiBoardRepository, it.genUiLivingBoardRegistry)
+                    },
+                    onSendPinnedBoardPrompt = { profile, prompt ->
+                        agentsStudioViewModel.openCanonicalBotChat(profile) { machineId, profileName, sessionId, title, model ->
+                            onOpenBotChat(machineId, profileName, sessionId, title, model)
+                            chatThreadViewModel?.sendPrompt(textOverride = prompt)
+                        }
+                    },
                     modifier = Modifier
                         .widthIn(max = 800.dp)
                         .fillMaxSize(),
@@ -999,6 +1012,26 @@ private fun StudioChatsHubWorkspace(
     onClearChatDisplayOverrides: (String) -> Unit = {},
     onViewBotRoutines: (String) -> Unit = {},
 ) {
+    val todayDeps = remember(chatThreadViewModel) {
+        chatThreadViewModel?.let { PinnedBoardHostDeps(it.genUiBoardRepository, it.genUiLivingBoardRegistry) }
+    }
+    val onSendTodayPrompt: (String) -> Unit = { prompt ->
+        val profileName = chatsHubState.pinnedTodayBoardProfile ?: chatsHubState.activeProfileName
+        val profile = chatsHubState.profiles.firstOrNull { it.profileName == profileName }
+        if (profile != null) {
+            chatsHubViewModel?.dismissTodaySheet()
+            chatsHubViewModel?.openTeammateThread(profile) { target ->
+                chatThreadViewModel?.openExistingSession(
+                    machineId = target.machineId,
+                    profileName = target.profileName,
+                    sessionId = target.sessionId,
+                    fallbackTitle = target.title,
+                    fallbackModel = target.model,
+                )
+                chatThreadViewModel?.sendPrompt(textOverride = prompt)
+            }
+        }
+    }
     val onOpenSession: (us.snakepit.hylo.core.database.entity.SessionSummaryEntity) -> Unit = { session ->
         chatsHubViewModel?.markSessionRead(session)
         if (
@@ -1153,6 +1186,14 @@ private fun StudioChatsHubWorkspace(
                         onFocusBotSessions = { chatsHubViewModel?.focusBotSessions(it) },
                         onViewBotRoutines = onViewBotRoutines,
                         onSelectAppMode = onSelectAppMode,
+                        todayDeps = todayDeps,
+                        onOpenTodaySheet = { chatsHubViewModel?.openTodaySheet() },
+                        onDismissTodaySheet = { chatsHubViewModel?.dismissTodaySheet() },
+                        onRefreshTodayBoard = { chatsHubViewModel?.refreshTodayBoard() },
+                        onUnpinTodayBoard = { chatsHubViewModel?.unpinTodayBoard() },
+                        onRepinTodayBoard = { boardId, profile -> chatsHubViewModel?.repinTodayBoard(boardId, profile) },
+                        onTodayBoardLoaded = { chatsHubViewModel?.onTodayBoardLoaded() },
+                        onSendTodayPrompt = onSendTodayPrompt,
                         modifier = Modifier
                             .width(rosterPaneWidth)
                             .fillMaxHeight(),
@@ -1271,6 +1312,8 @@ private fun StudioChatsHubWorkspace(
                                 onRejectSecret = chatThreadViewModel::rejectSecretRequest,
                                 onRespondBrowserHandoff = chatThreadViewModel::respondBrowserHandoff,
                                 browserStreamClientFactory = chatThreadViewModel.browserStreamClientFactory,
+                                pinnedBoards = rememberPinnedBoardsChatBindings(chatsHubViewModel, chatThreadState, chatThreadViewModel),
+                                onConsumeBrowserHandoffAutoOpen = chatThreadViewModel::consumeBrowserHandoffAutoOpen,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -1332,6 +1375,14 @@ private fun StudioChatsHubWorkspace(
             onFocusBotSessions = { chatsHubViewModel?.focusBotSessions(it) },
             onViewBotRoutines = onViewBotRoutines,
             onSelectAppMode = onSelectAppMode,
+            todayDeps = todayDeps,
+            onOpenTodaySheet = { chatsHubViewModel?.openTodaySheet() },
+            onDismissTodaySheet = { chatsHubViewModel?.dismissTodaySheet() },
+            onRefreshTodayBoard = { chatsHubViewModel?.refreshTodayBoard() },
+            onUnpinTodayBoard = { chatsHubViewModel?.unpinTodayBoard() },
+            onRepinTodayBoard = { boardId, profile -> chatsHubViewModel?.repinTodayBoard(boardId, profile) },
+            onTodayBoardLoaded = { chatsHubViewModel?.onTodayBoardLoaded() },
+            onSendTodayPrompt = onSendTodayPrompt,
             modifier = modifier.fillMaxSize(),
         )
     }
@@ -2212,6 +2263,39 @@ private fun MachineDiagnosticsSheet(
                     Text("Cancel")
                 }
             },
+        )
+    }
+}
+
+/** Builds the Pin / Unpin bindings handed to in-transcript GenUI boards (`P5-D1`). */
+@Composable
+private fun rememberPinnedBoardsChatBindings(
+    chatsHubViewModel: ChatsHubViewModel?,
+    chatThreadState: ChatThreadUiState,
+    chatThreadViewModel: ChatThreadViewModel,
+): PinnedBoardsChatBindings? {
+    val hub = chatsHubViewModel ?: return null
+    val hubState by hub.uiState.collectAsStateWithLifecycle()
+    val profileName = chatThreadState.profileName
+    val teammateBoardId = hubState.profiles
+        .firstOrNull { it.profileName == profileName }
+        ?.pinnedBoardId
+    val todayBoardId = hubState.pinnedTodayBoardId
+    return remember(hub, chatThreadViewModel, profileName, teammateBoardId, todayBoardId) {
+        PinnedBoardsChatBindings(
+            pinnedTodayBoardId = todayBoardId,
+            pinnedTeammateBoardId = teammateBoardId,
+            teammateLabel = profileName,
+            onPinToTeammate = { blockId ->
+                hub.pinBoardToTeammate(blockId, profileName)
+                chatThreadViewModel.postInfoNotice("Pinned to @$profileName. Open it from Agents.")
+            },
+            onPinToToday = { blockId ->
+                hub.pinBoardToToday(blockId, profileName)
+                chatThreadViewModel.postInfoNotice("Pinned to Today. Open it from Chats.")
+            },
+            onUnpinFromTeammate = { hub.unpinBoardFromTeammate(profileName) },
+            onUnpinFromToday = { hub.unpinTodayBoard() },
         )
     }
 }

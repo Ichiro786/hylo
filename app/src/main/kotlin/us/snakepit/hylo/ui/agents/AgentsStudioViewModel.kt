@@ -164,6 +164,8 @@ import us.snakepit.hylo.core.protocol.UsageBarsResult
 import us.snakepit.hylo.core.protocol.decodeNousJwtClaims
 import us.snakepit.hylo.core.security.CredentialVault
 import us.snakepit.hylo.ui.chat.CanonicalTeammateCoordinator
+import us.snakepit.hylo.ui.chat.PinnedBoardsManager
+import us.snakepit.hylo.core.genui.state.toGenUiGatewayTarget
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -241,6 +243,9 @@ private data class StudioWorkingState(
 
     val statusNotice: String? = null,
     val isErrorNotice: Boolean = false,
+    val isPinnedBoardRefreshing: Boolean = false,
+    val livingBoardExpandProfile: String? = null,
+    val livingBoardExpandToken: Int = 0,
 )
 
 private class StudioCredentialVaultHolder(val vault: CredentialVault?)
@@ -253,6 +258,7 @@ class AgentsStudioViewModel private constructor(
     private val restClient: HermesGatewayRestClient,
     private val gatewaySessionEngine: GatewaySessionEngine,
     vaultHolder: StudioCredentialVaultHolder,
+    private val pinnedBoardsManager: PinnedBoardsManager?,
 ) : ViewModel() {
 
     private val credentialVault: CredentialVault? = vaultHolder.vault
@@ -264,12 +270,14 @@ class AgentsStudioViewModel private constructor(
         restClient: HermesGatewayRestClient,
         gatewaySessionEngine: GatewaySessionEngine,
         credentialVault: CredentialVault,
+        pinnedBoardsManager: PinnedBoardsManager,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
         restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         vaultHolder = StudioCredentialVaultHolder(credentialVault),
+        pinnedBoardsManager = pinnedBoardsManager,
     )
 
     internal constructor(
@@ -277,12 +285,14 @@ class AgentsStudioViewModel private constructor(
         agentProfileDao: AgentProfileDao,
         restClient: HermesGatewayRestClient,
         gatewaySessionEngine: GatewaySessionEngine,
+        pinnedBoardsManager: PinnedBoardsManager? = null,
     ) : this(
         machineDao = machineDao,
         agentProfileDao = agentProfileDao,
         restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         vaultHolder = StudioCredentialVaultHolder(null),
+        pinnedBoardsManager = pinnedBoardsManager,
     )
 
     private val working = MutableStateFlow(StudioWorkingState())
@@ -412,6 +422,10 @@ class AgentsStudioViewModel private constructor(
             isReloadingMcp = work.isReloadingMcp,
             statusNotice = work.statusNotice,
             isErrorNotice = work.isErrorNotice,
+            pinnedBoardTarget = machine?.toGenUiGatewayTarget(profileOverride = activeProfileName),
+            isPinnedBoardRefreshing = work.isPinnedBoardRefreshing,
+            livingBoardExpandProfile = work.livingBoardExpandProfile,
+            livingBoardExpandToken = work.livingBoardExpandToken,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -437,6 +451,9 @@ class AgentsStudioViewModel private constructor(
                             StudioWorkingState(
                                 selectedTab = prev.selectedTab,
                                 selectedCapabilitiesSubTab = prev.selectedCapabilitiesSubTab,
+                                // A deep-linked `Living Board` expand request can race the profile switch.
+                                livingBoardExpandProfile = prev.livingBoardExpandProfile,
+                                livingBoardExpandToken = prev.livingBoardExpandToken,
                             )
                         }
                     }
@@ -463,6 +480,7 @@ class AgentsStudioViewModel private constructor(
         viewModelScope.launch {
             gatewaySessionEngine.events.collect { envelope ->
                 val evt = envelope.event
+                refreshPinnedBoardIfEventTouchesActiveProfile(evt)
                 if (evt is GatewayEvent.GroupsChanged) {
                     val activeRoomId = working.value.activeRoom?.roomId
                     val touched = evt.payload.roomIds
@@ -479,6 +497,65 @@ class AgentsStudioViewModel private constructor(
     fun selectTab(tab: AgentsStudioTab) {
         working.update { it.copy(selectedTab = tab, statusNotice = null) }
         refreshTab(tab)
+    }
+
+    // ── Phase 5: pinned Living Board in `ActiveAgentHeroCard` (`P5-D2`) ────────────────────────
+
+    /** Deep link `OpenLivingBoard(isTodayBoard = false)`: expand the hero card's `Living Board` drawer. */
+    fun requestExpandLivingBoard(profileName: String) {
+        working.update {
+            it.copy(
+                livingBoardExpandProfile = profileName,
+                livingBoardExpandToken = it.livingBoardExpandToken + 1,
+            )
+        }
+    }
+
+    /** Refreshes [profile]'s pinned board in place; never clears a `Ready` state. */
+    fun refreshPinnedBoard(profile: AgentProfileEntity) {
+        val manager = pinnedBoardsManager ?: return
+        val boardId = profile.pinnedBoardId?.takeIf { it.isNotBlank() } ?: return
+        val machine = currentPrimaryMachine.get() ?: return
+        if (working.value.isPinnedBoardRefreshing) return
+        val target = machine.toGenUiGatewayTarget(profileOverride = profile.profileName)
+        viewModelScope.launch {
+            working.update { it.copy(isPinnedBoardRefreshing = true) }
+            try {
+                manager.refreshPinnedBoard(target, boardId, profile.profileName)
+            } finally {
+                working.update { it.copy(isPinnedBoardRefreshing = false) }
+            }
+        }
+    }
+
+    fun onPinnedBoardLoaded(profile: AgentProfileEntity) {
+        val manager = pinnedBoardsManager ?: return
+        val boardId = profile.pinnedBoardId?.takeIf { it.isNotBlank() } ?: return
+        val machine = currentPrimaryMachine.get() ?: return
+        viewModelScope.launch {
+            manager.onPinnedBoardLoaded(
+                target = machine.toGenUiGatewayTarget(profileOverride = profile.profileName),
+                blockId = boardId,
+                profileName = profile.profileName,
+            )
+        }
+    }
+
+    fun unpinProfileBoard(profile: AgentProfileEntity) {
+        val manager = pinnedBoardsManager ?: return
+        val machineId = currentPrimaryMachine.get()?.machineId ?: profile.machineId
+        viewModelScope.launch { manager.unpinFromTeammate(machineId, profile.profileName) }
+    }
+
+    private fun refreshPinnedBoardIfEventTouchesActiveProfile(event: GatewayEvent) {
+        if (pinnedBoardsManager == null) return
+        val machine = currentPrimaryMachine.get() ?: return
+        val activeName = machine.activeProfileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+        if (!PinnedBoardsManager.eventTouchesProfile(event, activeName)) return
+        viewModelScope.launch {
+            val profile = agentProfileDao.getProfile(machine.machineId, activeName) ?: return@launch
+            if (!profile.pinnedBoardId.isNullOrBlank()) refreshPinnedBoard(profile)
+        }
     }
 
     fun selectCapabilitiesSubTab(subTab: CapabilitiesSubTab) {

@@ -3,6 +3,7 @@ package us.snakepit.hylo.ui.agents
 import androidx.compose.runtime.Immutable
 import us.snakepit.hylo.core.database.entity.AgentProfileEntity
 import us.snakepit.hylo.core.designsystem.component.AgentShapeId
+import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
 import us.snakepit.hylo.core.protocol.AgentPluginHubItem
 import us.snakepit.hylo.core.protocol.ApprovalRuleItem
 import us.snakepit.hylo.core.protocol.ApprovalRuleSimulateResponse
@@ -311,6 +312,10 @@ data class AgentsStudioUiState(
 
     val statusNotice: String? = null,
     val isErrorNotice: Boolean = false,
+    val pinnedBoardTarget: GenUiGatewayTarget? = null,
+    val isPinnedBoardRefreshing: Boolean = false,
+    val livingBoardExpandProfile: String? = null,
+    val livingBoardExpandToken: Int = 0,
 ) {
     val activeProfile: AgentProfileEntity?
         get() = profiles.firstOrNull { it.profileName == activeProfileName } ?: profiles.firstOrNull()

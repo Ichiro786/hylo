@@ -3,11 +3,16 @@
 package us.snakepit.hylo.ui.chat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -187,6 +192,14 @@ fun ChatsHubScreen(
     onFocusBotSessions: (String?) -> Unit = {},
     onViewBotRoutines: (String) -> Unit = {},
     onSelectAppMode: (AppExperienceMode) -> Unit = {},
+    todayDeps: PinnedBoardHostDeps? = null,
+    onOpenTodaySheet: () -> Unit = {},
+    onDismissTodaySheet: () -> Unit = {},
+    onRefreshTodayBoard: () -> Unit = {},
+    onUnpinTodayBoard: () -> Unit = {},
+    onRepinTodayBoard: (boardId: String, profileName: String) -> Unit = { _, _ -> },
+    onTodayBoardLoaded: () -> Unit = {},
+    onSendTodayPrompt: (String) -> Unit = {},
 ) {
     val containerColor = if (isTwoPaneBench) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -262,6 +275,9 @@ fun ChatsHubScreen(
                 onFocusBotSessions = onFocusBotSessions,
                 onViewBotRoutines = onViewBotRoutines,
                 onSelectAppMode = onSelectAppMode,
+                showTodayEntry = uiState.showTodayEntry,
+                todayLiveDot = uiState.todayBoardRefreshedThisSession,
+                onOpenToday = onOpenTodaySheet,
             )
         } else {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -300,6 +316,9 @@ fun ChatsHubScreen(
                 }
 
                 ChatsFilterChipRow(
+                    showTodayEntry = uiState.showTodayEntry,
+                    todayLiveDot = uiState.todayBoardRefreshedThisSession,
+                    onOpenToday = onOpenTodaySheet,
                     showCronSessions = uiState.showCronSessions,
                     showOtherProfiles = uiState.showOtherProfiles,
                     showOtherProfilesChip = !isBotDrillDown,
@@ -590,6 +609,36 @@ fun ChatsHubScreen(
         }
     }
 
+    if (uiState.isTodaySheetOpen && uiState.pinnedTodayBoardId != null && todayDeps != null) {
+        TodayLivingBoardSheet(
+            boardId = uiState.pinnedTodayBoardId,
+            profileName = uiState.pinnedTodayBoardProfile ?: uiState.activeProfileName,
+            target = uiState.pinnedTodayBoardTarget,
+            deps = todayDeps,
+            isRefreshing = uiState.isTodayBoardRefreshing,
+            onRefresh = onRefreshTodayBoard,
+            onUnpin = {
+                val unpinnedId = uiState.pinnedTodayBoardId
+                val unpinnedProfile = uiState.pinnedTodayBoardProfile ?: uiState.activeProfileName
+                onUnpinTodayBoard()
+                snackbarScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result = snackbarHostState.showSnackbar(
+                        message = "Unpinned from Today",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onRepinTodayBoard(unpinnedId, unpinnedProfile)
+                    }
+                }
+            },
+            onDismiss = onDismissTodaySheet,
+            onSendPrompt = onSendTodayPrompt,
+            onBoardLoaded = onTodayBoardLoaded,
+        )
+    }
+
     val renameTarget = sessionPendingRename
     if (renameTarget != null) {
         RenameSessionDialog(
@@ -867,6 +916,9 @@ internal fun ChatsSearchPill(
 
 @Composable
 private fun ChatsFilterChipRow(
+    showTodayEntry: Boolean,
+    todayLiveDot: Boolean,
+    onOpenToday: () -> Unit,
     showCronSessions: Boolean,
     showOtherProfiles: Boolean,
     showArchivedSessions: Boolean,
@@ -895,6 +947,19 @@ private fun ChatsFilterChipRow(
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
             selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
+        AnimatedVisibility(
+            visible = showTodayEntry,
+            enter = expandHorizontally(HyloMotion.spatialFast()) + fadeIn(HyloMotion.effectsFast()),
+            exit = shrinkHorizontally(HyloMotion.spatialFast()) + fadeOut(HyloMotion.effectsFast()),
+        ) {
+            TodayEntryPill(
+                showLiveDot = todayLiveDot,
+                onClick = {
+                    haptics(HyloHapticEvent.TICK)
+                    onOpenToday()
+                },
+            )
+        }
         buildList {
             add(
                 Triple("Cron", showCronSessions, Icons.Rounded.Schedule) to

@@ -298,6 +298,8 @@ fun ChatThreadScreen(
     onMarkAllRoutineDeliveriesRead: () -> Unit = {},
     onRespondBrowserHandoff: (String, BrowserHandoffResult) -> Unit = { _, _ -> },
     browserStreamClientFactory: BrowserStreamClientFactory? = null,
+    pinnedBoards: PinnedBoardsChatBindings? = null,
+    onConsumeBrowserHandoffAutoOpen: () -> Unit = {},
     linkPreviewsEnabled: Boolean = true,
     chatStyle: ChatStyle = ChatStyle.STANDARD,
     dismissKeyboardOnSend: Boolean = true,
@@ -687,6 +689,7 @@ fun ChatThreadScreen(
                                                 },
                                                 onPrefillComposer = onDraftChanged,
                                                 onJumpToOwner = onJumpToOwner,
+                                                pinnedBoards = pinnedBoards,
                                             )
                                         }
                                     }
@@ -987,6 +990,31 @@ fun ChatThreadScreen(
     LaunchedEffect(activeBrowserHandoffId, openHandoffRequest) {
         if (activeBrowserHandoffId != null && openHandoffRequest == null) {
             activeBrowserHandoffId = null
+        }
+    }
+
+    // Deep link `OpenBrowserHandoff`: open the sheet for the matching still-pending request (`P5-5B`).
+    val autoOpen = uiState.browserHandoffAutoOpen
+    LaunchedEffect(autoOpen, uiState.inlineServerRequests, uiState.activeSessionId) {
+        if (autoOpen == null) return@LaunchedEffect
+        val sessionMatches = autoOpen.sessionId == uiState.activeSessionId ||
+            autoOpen.sessionId == uiState.storedSessionId
+        if (!sessionMatches) return@LaunchedEffect
+        val match = uiState.inlineServerRequests.firstOrNull { req ->
+            val handoff = req.payload as? ServerRequestPayload.BrowserHandoff
+            handoff != null && (
+                (autoOpen.requestId.isNotBlank() && req.id == autoOpen.requestId) ||
+                    (autoOpen.browserSessionId.isNotBlank() &&
+                        handoff.params.browserSessionId == autoOpen.browserSessionId)
+                )
+        }
+        if (match != null) {
+            activeBrowserHandoffId = match.id
+            onConsumeBrowserHandoffAutoOpen()
+        } else {
+            // Request already resolved or not delivered: give the socket a moment, then drop the marker.
+            kotlinx.coroutines.delay(BROWSER_HANDOFF_AUTO_OPEN_GRACE_MS)
+            onConsumeBrowserHandoffAutoOpen()
         }
     }
     val handoffPayload = openHandoffRequest?.payload as? ServerRequestPayload.BrowserHandoff
@@ -1815,6 +1843,7 @@ internal fun AssistantTurnBlock(
     onSendGenUiPrompt: (String) -> Unit,
     onPrefillComposer: (String) -> Unit,
     onJumpToOwner: (String) -> Unit,
+    pinnedBoards: PinnedBoardsChatBindings? = null,
 ) {
     val hasVisibleReasoning = displaySettings.showThinking &&
         (turn.reasoning.isNotBlank() || turn.isReasoningStreaming)
@@ -1939,6 +1968,13 @@ internal fun AssistantTurnBlock(
                                     onSendPrompt = onSendGenUiPrompt,
                                     onPrefillComposer = onPrefillComposer,
                                     onJumpToOwner = onJumpToOwner,
+                                    isPinnedToTeammate = pinnedBoards.isTeammatePinned(segment.blockId),
+                                    isPinnedToToday = pinnedBoards.isTodayPinned(segment.blockId),
+                                    pinnedTeammateLabel = pinnedBoards?.teammateLabel,
+                                    onPinToTeammate = pinnedBoards?.let { b -> { b.onPinToTeammate(segment.blockId) } },
+                                    onPinToToday = pinnedBoards?.let { b -> { b.onPinToToday(segment.blockId) } },
+                                    onUnpinFromTeammate = pinnedBoards?.onUnpinFromTeammate,
+                                    onUnpinFromToday = pinnedBoards?.onUnpinFromToday,
                                 )
                             }
                         }
@@ -1961,6 +1997,13 @@ internal fun AssistantTurnBlock(
                         onSendPrompt = onSendGenUiPrompt,
                         onPrefillComposer = onPrefillComposer,
                         onJumpToOwner = onJumpToOwner,
+                        isPinnedToTeammate = pinnedBoards.isTeammatePinned(part.blockId),
+                        isPinnedToToday = pinnedBoards.isTodayPinned(part.blockId),
+                        pinnedTeammateLabel = pinnedBoards?.teammateLabel,
+                        onPinToTeammate = pinnedBoards?.let { b -> { b.onPinToTeammate(part.blockId) } },
+                        onPinToToday = pinnedBoards?.let { b -> { b.onPinToToday(part.blockId) } },
+                        onUnpinFromTeammate = pinnedBoards?.onUnpinFromTeammate,
+                        onUnpinFromToday = pinnedBoards?.onUnpinFromToday,
                     )
                 }
 
@@ -4987,3 +5030,5 @@ private fun ChatDisplaySwitchRow(
         )
     }
 }
+
+private const val BROWSER_HANDOFF_AUTO_OPEN_GRACE_MS: Long = 15_000L

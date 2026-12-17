@@ -2,6 +2,11 @@
 
 package us.snakepit.hylo.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -129,6 +135,9 @@ internal fun BotModeChatsContent(
     onViewBotRoutines: (String) -> Unit,
     onSelectAppMode: (AppExperienceMode) -> Unit,
     modifier: Modifier = Modifier,
+    showTodayEntry: Boolean = false,
+    todayLiveDot: Boolean = false,
+    onOpenToday: () -> Unit = {},
 ) {
     val floatingBarInset = LocalHyloFloatingBarInset.current
     val haptics = rememberHyloHaptics()
@@ -158,6 +167,42 @@ internal fun BotModeChatsContent(
                     onClear = onClearSearchQuery,
                     modifier = Modifier.weight(1f),
                 )
+                AnimatedVisibility(
+                    visible = showTodayEntry,
+                    enter = expandHorizontally(HyloMotion.spatialFast()) + fadeIn(HyloMotion.effectsFast()),
+                    exit = shrinkHorizontally(HyloMotion.spatialFast()) + fadeOut(HyloMotion.effectsFast()),
+                ) {
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics(HyloHapticEvent.TICK)
+                                onOpenToday()
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            modifier = Modifier
+                                .size(HyloMotion.MinimumTouchTarget)
+                                .testTag(ChatTestTags.BOT_MODE_TODAY_BUTTON),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dashboard,
+                                contentDescription = "Open Today living board",
+                            )
+                        }
+                        if (todayLiveDot) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.tertiary),
+                            )
+                        }
+                    }
+                }
                 Box {
                     FilledTonalIconButton(
                         onClick = {

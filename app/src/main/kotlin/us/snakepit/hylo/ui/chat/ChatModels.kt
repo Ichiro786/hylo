@@ -31,6 +31,8 @@ object ChatTestTags {
     const val CHATS_FILTER_OTHER_PROFILES = "chats_filter_other_profiles"
     const val CHATS_FILTER_ARCHIVED = "chats_filter_archived"
     const val CHATS_PINNED_STRIP = "chats_pinned_strip"
+    const val CHATS_TODAY_PILL = "chats_today_pill"
+    const val BOT_MODE_TODAY_BUTTON = "bot_mode_today_button"
     const val CHATS_PINNED_CHIP_PREFIX = "chats_pinned_chip_"
     const val CHATS_TEAMMATES_STRIP = "chats_teammates_strip"
     const val CHATS_TEAMMATE_CHIP_PREFIX = "chats_teammate_chip_"
@@ -259,7 +261,17 @@ data class ChatsHubUiState(
     val selectedSessionKeys: Set<String> = emptySet(),
     val isBulkOperating: Boolean = false,
     val emptySessionsCount: Int = 0,
+    val pinnedTodayBoardId: String? = null,
+    val pinnedTodayBoardProfile: String? = null,
+    val pinnedTodayBoardTarget: GenUiGatewayTarget? = null,
+    val isTodaySheetOpen: Boolean = false,
+    val isTodayBoardRefreshing: Boolean = false,
+    val todayBoardRefreshedThisSession: Boolean = false,
 ) {
+    /** `P5-D3`: the `Today` entry collapses while searching or multi-selecting. */
+    val showTodayEntry: Boolean
+        get() = pinnedTodayBoardId != null && !isSelectionMode && searchQuery.isBlank()
+
     val hasMoreStoredSessions: Boolean
         get() = !nextCursor.isNullOrBlank()
 }
@@ -440,6 +452,17 @@ data class ContextUsageSummary(
     }
 }
 
+/**
+ * Deep link `OpenBrowserHandoff` hand-off (`P5-5B`): the Active Chat opens `LiveBrowserSheet` for the
+ * matching pending `browser.handoff` request once it appears, then consumes this marker.
+ */
+@Immutable
+data class BrowserHandoffAutoOpen(
+    val sessionId: String,
+    val requestId: String,
+    val browserSessionId: String,
+)
+
 @Immutable
 data class ChatThreadUiState(
     val machineId: String = "",
@@ -467,6 +490,7 @@ data class ChatThreadUiState(
     val draftAttachments: List<DraftImageAttachment> = emptyList(),
     val usageSummary: ContextUsageSummary = ContextUsageSummary(),
     val inlineServerRequests: List<PendingServerRequest> = emptyList(),
+    val browserHandoffAutoOpen: BrowserHandoffAutoOpen? = null,
     val activeSecretRequest: PendingServerRequest? = null,
     val statusCaption: String? = null,
     val statusNotice: String? = null,

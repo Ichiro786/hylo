@@ -62,6 +62,7 @@ import us.snakepit.hylo.ui.onboarding.OnboardingViewModel
 import us.snakepit.hylo.ui.routines.RoutinesViewModel
 import us.snakepit.hylo.ui.shell.OnboardingOverlayRequest
 import us.snakepit.hylo.ui.shell.PendingSystemActionEvent
+import us.snakepit.hylo.ui.shell.routePhaseFiveAction
 import us.snakepit.hylo.ui.shell.StudioDeckShell
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
 import javax.inject.Inject
@@ -301,7 +302,18 @@ fun HyloAppRoot(
                         is HyloSystemAction.OpenTeammate,
                         is HyloSystemAction.OpenLivingBoard,
                         -> {
-                            studioDeckViewModel.consumeSystemAction(event.eventId)
+                            val handled = routePhaseFiveAction(
+                                action = action,
+                                primaryMachineId = deckState.primaryMachine?.machineId.orEmpty(),
+                                availableProfiles = deckState.profiles,
+                                deck = studioDeckViewModel,
+                                chatsHub = chatsHubViewModel,
+                                chatThread = chatThreadViewModel,
+                                agents = agentsStudioViewModel,
+                            )
+                            if (handled) {
+                                studioDeckViewModel.consumeSystemAction(event.eventId)
+                            }
                         }
                     }
                 }

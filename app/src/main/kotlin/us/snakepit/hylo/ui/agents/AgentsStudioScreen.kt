@@ -72,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -99,6 +100,9 @@ import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.motion.rememberHyloHaptics
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
 import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
+import us.snakepit.hylo.ui.chat.AgentLivingBoardDrawer
+import us.snakepit.hylo.ui.chat.HeroLivingBoardConfig
+import us.snakepit.hylo.ui.chat.PinnedBoardHostDeps
 
 @Composable
 fun AgentsStudioScreen(
@@ -111,6 +115,8 @@ fun AgentsStudioScreen(
     chatStyle: ChatStyle = ChatStyle.STANDARD,
     dismissKeyboardOnSend: Boolean = true,
     showRoomActivityEmoji: Boolean = true,
+    pinnedBoardDeps: PinnedBoardHostDeps? = null,
+    onSendPinnedBoardPrompt: (AgentProfileEntity, String) -> Unit = { _, _ -> },
 ) {
     val haptics = rememberHyloHaptics()
     Column(
@@ -182,7 +188,27 @@ fun AgentsStudioScreen(
 
         when (uiState.selectedTab) {
             AgentsStudioTab.AGENTS -> {
+                val heroProfile = uiState.activeProfile
+                val heroLivingBoard = if (pinnedBoardDeps != null && heroProfile != null) {
+                    HeroLivingBoardConfig(
+                        deps = pinnedBoardDeps,
+                        target = uiState.pinnedBoardTarget,
+                        isRefreshing = uiState.isPinnedBoardRefreshing,
+                        expandRequestToken = if (uiState.livingBoardExpandProfile == heroProfile.profileName) {
+                            uiState.livingBoardExpandToken
+                        } else {
+                            0
+                        },
+                        onRefresh = { viewModel.refreshPinnedBoard(heroProfile) },
+                        onUnpin = { viewModel.unpinProfileBoard(heroProfile) },
+                        onSendPrompt = { prompt -> onSendPinnedBoardPrompt(heroProfile, prompt) },
+                        onBoardLoaded = { viewModel.onPinnedBoardLoaded(heroProfile) },
+                    )
+                } else {
+                    null
+                }
                 AgentsProfilesPane(
+                    heroLivingBoard = heroLivingBoard,
                     uiState = uiState,
                     onRefresh = viewModel::refreshProfiles,
                     onSelectActive = viewModel::setActiveAgent,
@@ -276,6 +302,7 @@ private fun AgentsProfilesPane(
     onExportAgent: (String) -> Unit,
     onImportAgent: (String, String?) -> Unit,
     onOpenBotChat: (AgentProfileEntity) -> Unit,
+    heroLivingBoard: HeroLivingBoardConfig? = null,
     modifier: Modifier = Modifier,
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -315,6 +342,7 @@ private fun AgentsProfilesPane(
                     } else {
                         null
                     },
+                    livingBoard = heroLivingBoard,
                 )
             }
         }
@@ -709,9 +737,11 @@ private fun ActiveAgentHeroCard(
     onEditDetails: () -> Unit,
     onRename: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    livingBoard: HeroLivingBoardConfig? = null,
 ) {
     var heroMenuExpanded by remember { mutableStateOf(false) }
     val resolvedName = profile.displayLabel()
+    val heroPadding = if (LocalConfiguration.current.screenWidthDp < 360) 16.dp else 20.dp
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -723,7 +753,7 @@ private fun ActiveAgentHeroCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(heroPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -897,6 +927,20 @@ private fun ActiveAgentHeroCard(
                     Spacer(Modifier.width(6.dp))
                     Text("Export", style = MaterialTheme.typography.labelLargeEmphasized)
                 }
+            }
+            if (livingBoard != null) {
+                AgentLivingBoardDrawer(
+                    profileName = profile.profileName,
+                    pinnedBoardId = profile.pinnedBoardId?.takeIf { it.isNotBlank() },
+                    target = livingBoard.target,
+                    deps = livingBoard.deps,
+                    isRefreshing = livingBoard.isRefreshing,
+                    expandRequestToken = livingBoard.expandRequestToken,
+                    onRefresh = livingBoard.onRefresh,
+                    onUnpin = livingBoard.onUnpin,
+                    onSendPrompt = livingBoard.onSendPrompt,
+                    onBoardLoaded = livingBoard.onBoardLoaded,
+                )
             }
         }
     }
