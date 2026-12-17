@@ -2,6 +2,27 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.5.0] - 2026-12-17
+
+### Added
+- **Nous Portal Login & Hermes Cloud Agents**:
+  - Added RFC 8628 device-code OAuth against `portal.nousresearch.com` (`client_id="hermes-cli"`, `scope="inference:invoke cloud_agents:manage"`) in Onboarding (`NousPortalCard`) and Manage Hosts (`Nous Portal & Cloud Agents`), hardware-backed `CredentialVault` storage, singleflight rotating refresh (`x-nous-refresh-token` header and `refresh_token` form field) preserving credentials on edge/WAF/server transients, multi-team org selection (`409 org_selection_required`), Hermes Cloud agent discovery/wake (`POST /api/agents/{id}/start`), RFC 8693 machine pass token exchange (`AuthKind.NOUS_CLOUD_PASS`) with transparent pass renewal on gateway `401`/`4401`, and graceful browser-PKCE fallback on `unauthorized_client`.
+  - Added gateway-hosted Nous Portal subscription controls in **Agents > Models** (`/api/providers/oauth*`), live quota plan/renewal display, confirmation-gated disconnect, and **Subscription** badges on `NOUS` models in chat and routing model pickers.
+- **Deterministic Guardrails & `agent.ping` (Phase 4)**:
+  - Added `ApprovalRulesModels` (`approval_rules_v1`) and REST integration for `/api/profiles/{profile}/approval-rules*`, `ApprovalRulesSheet` in **Agents** (protected Tier-0 floor banner, rule toggles/deletion, natural-language rule compiler preview/save, and dry-run simulator), `Always` scope preview on `ApprovalCard`, and non-blocking `agent.ping` pills.
+- **Specific Routine Notifications & Separated Chat vs. Routine Controls**:
+  - Added per-routine/per-run notification formatting with routine names, profile attribution, preview text, grouped IDs, signed direct deep-links, and non-run `cron.changed` suppression.
+  - Added **Host > Config > Settings > Notifications** (`NotificationSettingsSubScreen`) separating live active-chat reply/approval alerts from routine updates/approvals and per-routine opt-in notification toggles.
+- **Bot Mode Header & Interactive Mode Guide**:
+  - Added mode-aware header controls in `StudioDeckShell` and a `?` help action opening `ChatModeGuideSheet` explaining Classic Mode teammate chips and Bot Mode grouped bot trees.
+
+### Changed
+- **Models Studio Polish**: Refined the **Nous Portal** card with a compact header, stacked email/host subtitle, labeled token footer with confirmation-gated disconnect, deduplicated single-ring quota totals, and stacked provider/model lines on **Default Profile Model**.
+
+### Fixed
+- **Security & Stability Hardening**:
+  - Added reference-counted `WindowSecureGuard` (`FLAG_SECURE` overlap protection), `full_backup_content.xml` backup exclusion rules, hardened `LoopbackPkceServer` concurrency and cancellation handling, `HyloLatexMath` parser recursion depth guard (`MAX_LATEX_DEPTH = 24`), `HyloFrostedGlass` frame-paced backdrop invalidation, GenUI parser/chart/state hardening, `GatewaySessionEngine` & `HardenedCoilImageLoader` resilience, and scoped AAR metadata task configuration.
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
