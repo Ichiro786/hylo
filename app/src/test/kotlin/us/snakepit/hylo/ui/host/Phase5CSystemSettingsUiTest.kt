@@ -6,9 +6,11 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -227,16 +229,74 @@ class Phase5CSystemSettingsUiTest {
         composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
         composeTestRule.waitForIdle()
 
-        listOf(
+        // Scroll once to bring the entire HOME SCREEN segmented card into the viewport,
+        // then compare boundsInRoot.top in the same frame so vertical order is measured accurately.
+        composeTestRule.onNodeWithTag(HostControlTestTags.ANDROID16_SYSTEM_SCREEN)
+            .performScrollToNode(hasTestTag(HostControlTestTags.APP_PIN_RECENT_CHATS_WIDGET_ROW))
+        val orderedTags = listOf(
             HostControlTestTags.APP_PIN_TEAMMATES_WIDGET_ROW,
             HostControlTestTags.APP_PIN_LIVING_BRIEF_WIDGET_ROW,
             HostControlTestTags.APP_PIN_WIDGET_ROW,
             HostControlTestTags.APP_PIN_RECENT_CHATS_WIDGET_ROW,
-        ).forEach { tag ->
-            composeTestRule.onNodeWithTag(HostControlTestTags.ANDROID16_SYSTEM_SCREEN)
-                .performScrollToNode(hasTestTag(tag))
+        )
+        val topPositions = orderedTags.map { tag ->
             composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top
         }
+        assertTrue(
+            "Expected HOME SCREEN widget rows ordered Teammates, Living Brief, Quick Studio, Recent Chats, got tops=$topPositions",
+            topPositions.zipWithNext().all { (a, b) -> a < b },
+        )
+    }
+
+    @Test
+    fun android16System_keepAliveStartFailureRevertsPreferenceAndSurfacesNotice() {
+        val viewModel = HostControlViewModel(
+            machineDao = database.machineDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+            appContext = context,
+            preferencesRepository = preferencesRepository,
+            startKeepAliveService = { false },
+        ).also { mountedViewModels += it }
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val prefs by preferencesRepository.preferences.collectAsStateWithLifecycle(UserPreferences())
+                HostControlScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenAppearanceSheet = {},
+                    onOpenMachineSheet = {},
+                    onRequestAddMachine = {},
+                    onLaunchExternalUrl = {},
+                    userPreferences = prefs,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("${HostControlTestTags.TAB_PREFIX}${HostControlTab.CONFIG.name}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_MENU_LIST)
+            .performScrollToNode(hasTestTag(HostControlTestTags.APP_ANDROID16_ROW))
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(HostControlTestTags.ANDROID16_SYSTEM_SCREEN)
+            .performScrollToNode(hasTestTag(HostControlTestTags.APP_KEEP_ALERTS_LIVE_SWITCH))
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_KEEP_ALERTS_LIVE_SWITCH).performClick()
+
+        waitUntil {
+            val error = viewModel.uiState.value.errorMessage.orEmpty()
+            val pref = runBlocking { preferencesRepository.preferences.first().keepTeammateAlertsLiveEnabled }
+            error.contains("Could not start keep-alive service") && !pref
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.APP_KEEP_ALERTS_LIVE_SWITCH).assertIsOff()
+        composeTestRule.onNodeWithText(
+            "Could not start keep-alive service. Check Android background or notification restrictions.",
+        ).assertIsDisplayed()
     }
 
     private fun waitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean) {

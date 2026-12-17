@@ -1460,32 +1460,6 @@ private fun Android16SystemSubScreen(
                         HyloSegmentedCardGroup {
                             HyloSegmentedCardItem {
                                 AppSettingsNavigationRow(
-                                    categoryKey = "general",
-                                    icon = Icons.Rounded.Widgets,
-                                    title = "Pin Quick Studio widget",
-                                    subtitle = "One-tap launcher for new chats, Agents, Routines, and Host.",
-                                    onClick = {
-                                        haptics(HyloHapticEvent.TICK)
-                                        if (!HyloWidgetUpdater.requestPinQuickWidget(context)) showPinFallback()
-                                    },
-                                    modifier = Modifier.testTag(HostControlTestTags.APP_PIN_WIDGET_ROW),
-                                )
-                            }
-                            HyloSegmentedCardItem {
-                                AppSettingsNavigationRow(
-                                    categoryKey = "general",
-                                    icon = Icons.Rounded.Forum,
-                                    title = "Pin Recent Chats widget",
-                                    subtitle = "Resume your 3 latest conversations from the home screen.",
-                                    onClick = {
-                                        haptics(HyloHapticEvent.TICK)
-                                        if (!HyloWidgetUpdater.requestPinRecentChatsWidget(context)) showPinFallback()
-                                    },
-                                    modifier = Modifier.testTag(HostControlTestTags.APP_PIN_RECENT_CHATS_WIDGET_ROW),
-                                )
-                            }
-                            HyloSegmentedCardItem {
-                                AppSettingsNavigationRow(
                                     categoryKey = "agent",
                                     icon = Icons.Rounded.Group,
                                     title = "Pin Teammates widget",
@@ -1508,6 +1482,32 @@ private fun Android16SystemSubScreen(
                                         if (!HyloWidgetUpdater.requestPinLivingBriefWidget(context)) showPinFallback()
                                     },
                                     modifier = Modifier.testTag(HostControlTestTags.APP_PIN_LIVING_BRIEF_WIDGET_ROW),
+                                )
+                            }
+                            HyloSegmentedCardItem {
+                                AppSettingsNavigationRow(
+                                    categoryKey = "general",
+                                    icon = Icons.Rounded.Widgets,
+                                    title = "Pin Quick Studio widget",
+                                    subtitle = "One-tap launcher for new chats, Agents, Routines, and Host.",
+                                    onClick = {
+                                        haptics(HyloHapticEvent.TICK)
+                                        if (!HyloWidgetUpdater.requestPinQuickWidget(context)) showPinFallback()
+                                    },
+                                    modifier = Modifier.testTag(HostControlTestTags.APP_PIN_WIDGET_ROW),
+                                )
+                            }
+                            HyloSegmentedCardItem {
+                                AppSettingsNavigationRow(
+                                    categoryKey = "general",
+                                    icon = Icons.Rounded.Forum,
+                                    title = "Pin Recent Chats widget",
+                                    subtitle = "Resume your 3 latest conversations from the home screen.",
+                                    onClick = {
+                                        haptics(HyloHapticEvent.TICK)
+                                        if (!HyloWidgetUpdater.requestPinRecentChatsWidget(context)) showPinFallback()
+                                    },
+                                    modifier = Modifier.testTag(HostControlTestTags.APP_PIN_RECENT_CHATS_WIDGET_ROW),
                                 )
                             }
                         }

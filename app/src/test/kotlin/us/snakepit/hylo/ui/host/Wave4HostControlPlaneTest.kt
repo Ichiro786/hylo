@@ -489,6 +489,8 @@ class Wave4HostControlPlaneTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Android 16 System").assertIsDisplayed()
         composeTestRule.onNodeWithTag(HostControlTestTags.APP_LIVE_UPDATES_ROW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(HostControlTestTags.ANDROID16_SYSTEM_SCREEN)
+            .performScrollToNode(hasTestTag(HostControlTestTags.APP_PIN_WIDGET_ROW))
         composeTestRule.onNodeWithTag(HostControlTestTags.APP_PIN_WIDGET_ROW).assertIsDisplayed()
 
         composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()
@@ -505,6 +507,8 @@ class Wave4HostControlPlaneTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(HostControlTestTags.APP_ANDROID16_ROW).performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(HostControlTestTags.ANDROID16_SYSTEM_SCREEN)
+            .performScrollToNode(hasTestTag(HostControlTestTags.APP_PIN_WIDGET_ROW))
         composeTestRule.onNodeWithTag(HostControlTestTags.APP_PIN_WIDGET_ROW).assertIsDisplayed()
 
         composeTestRule.onNodeWithTag(HostControlTestTags.CONFIG_CATEGORY_BACK).performClick()

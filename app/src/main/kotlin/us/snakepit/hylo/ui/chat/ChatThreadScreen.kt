@@ -109,6 +109,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -122,6 +123,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -316,6 +323,7 @@ fun ChatThreadScreen(
     )
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -420,7 +428,53 @@ fun ChatThreadScreen(
         }
     }
 
-    // Resolve occurrenceKey -> LazyColumn item index lazily on click so token streaming never
+    val effectivePinnedBoards = remember(
+        pinnedBoards,
+        coroutineScope,
+        snackbarHostState,
+        uiState.profileName,
+    ) {
+        pinnedBoards?.let { bindings ->
+            PinnedBoardsChatBindings(
+                pinnedTodayBoardId = bindings.pinnedTodayBoardId,
+                pinnedTeammateBoardId = bindings.pinnedTeammateBoardId,
+                teammateLabel = bindings.teammateLabel,
+                onPinToTeammate = { blockId ->
+                    bindings.onPinToTeammate(blockId)
+                    val label = bindings.teammateLabel?.takeIf { it.isNotBlank() } ?: uiState.profileName
+                    coroutineScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val result = snackbarHostState.showSnackbar(
+                            message = "Pinned to @$label",
+                            actionLabel = "Open",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            bindings.onOpenTeammateLivingBoard()
+                        }
+                    }
+                },
+                onPinToToday = { blockId ->
+                    bindings.onPinToToday(blockId)
+                    coroutineScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val result = snackbarHostState.showSnackbar(
+                            message = "Pinned to Today",
+                            actionLabel = "Open",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            bindings.onOpenTodayBoard()
+                        }
+                    }
+                },
+                onUnpinFromTeammate = bindings.onUnpinFromTeammate,
+                onUnpinFromToday = bindings.onUnpinFromToday,
+                onOpenTodayBoard = bindings.onOpenTodayBoard,
+                onOpenTeammateLivingBoard = bindings.onOpenTeammateLivingBoard,
+            )
+        }
+    }
     // rebuilds a HashMap or invalidates historical AssistantTurnBlock lambdas on every frame.
     val headerOffset = if (uiState.canLoadOlderTranscript) 1 else 0
     val latestTimeline by rememberUpdatedState(uiState.timeline)
@@ -689,7 +743,7 @@ fun ChatThreadScreen(
                                                 },
                                                 onPrefillComposer = onDraftChanged,
                                                 onJumpToOwner = onJumpToOwner,
-                                                pinnedBoards = pinnedBoards,
+                                                pinnedBoards = effectivePinnedBoards,
                                             )
                                         }
                                     }
@@ -963,6 +1017,47 @@ fun ChatThreadScreen(
                     )
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = with(density) { dockHeightPx.toDp() + 12.dp }.coerceAtLeast(96.dp),
+                    )
+                    .testTag(ChatTestTags.CHAT_SNACKBAR_HOST),
+                snackbar = { snackbarData ->
+                    val actionLabel = snackbarData.visuals.actionLabel
+                    Snackbar(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        action = if (actionLabel != null) {
+                            {
+                                TextButton(
+                                    onClick = { snackbarData.performAction() },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = SnackbarDefaults.actionColor,
+                                    ),
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = HyloMotion.MinimumTouchTarget,
+                                            minHeight = HyloMotion.MinimumTouchTarget,
+                                        )
+                                        .testTag(ChatTestTags.CHAT_SNACKBAR_ACTION),
+                                ) {
+                                    Text(actionLabel)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    ) {
+                        Text(snackbarData.visuals.message)
+                    }
+                },
+            )
         }
     }
 

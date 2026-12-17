@@ -316,6 +316,8 @@ class AgentsStudioViewModel private constructor(
     private var pluginsRefreshJob: Job? = null
     private var mcpRefreshJob: Job? = null
     private var guardrailsRefreshJob: Job? = null
+    private val pinnedBoardRefreshLock = Any()
+    private var pinnedBoardRefreshJob: Job? = null
 
     private fun cancelMachineScopedJobs() {
         mcpOAuthPollJob?.cancel()
@@ -332,6 +334,10 @@ class AgentsStudioViewModel private constructor(
         pluginsRefreshJob?.cancel()
         mcpRefreshJob?.cancel()
         guardrailsRefreshJob?.cancel()
+        synchronized(pinnedBoardRefreshLock) {
+            pinnedBoardRefreshJob?.cancel()
+            pinnedBoardRefreshJob = null
+        }
     }
 
     private val primaryMachineFlow = machineDao.observePrimaryMachine()
@@ -516,14 +522,19 @@ class AgentsStudioViewModel private constructor(
         val manager = pinnedBoardsManager ?: return
         val boardId = profile.pinnedBoardId?.takeIf { it.isNotBlank() } ?: return
         val machine = currentPrimaryMachine.get() ?: return
-        if (working.value.isPinnedBoardRefreshing) return
         val target = machine.toGenUiGatewayTarget(profileOverride = profile.profileName)
-        viewModelScope.launch {
+        synchronized(pinnedBoardRefreshLock) {
+            if (pinnedBoardRefreshJob?.isActive == true) return
             working.update { it.copy(isPinnedBoardRefreshing = true) }
-            try {
-                manager.refreshPinnedBoard(target, boardId, profile.profileName)
-            } finally {
-                working.update { it.copy(isPinnedBoardRefreshing = false) }
+            pinnedBoardRefreshJob = viewModelScope.launch {
+                try {
+                    manager.refreshPinnedBoard(target, boardId, profile.profileName)
+                } finally {
+                    synchronized(pinnedBoardRefreshLock) {
+                        pinnedBoardRefreshJob = null
+                        working.update { it.copy(isPinnedBoardRefreshing = false) }
+                    }
+                }
             }
         }
     }

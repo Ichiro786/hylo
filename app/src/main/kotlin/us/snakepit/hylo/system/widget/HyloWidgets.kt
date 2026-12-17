@@ -138,8 +138,13 @@ object HyloWidgetUpdater {
             teammatesIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
         }
         if (livingBriefIds.isNotEmpty()) {
-            val views = buildLivingBriefWidgetViews(context, snapshot)
-            livingBriefIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
+            livingBriefIds.forEach { id ->
+                val minHeightDp = appWidgetManager.getAppWidgetOptions(id)
+                    ?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+                    ?.takeIf { it > 0 }
+                val views = buildLivingBriefWidgetViews(context, snapshot, minHeightDp = minHeightDp)
+                appWidgetManager.updateAppWidget(id, views)
+            }
         }
     }
 
@@ -394,7 +399,9 @@ object HyloWidgetUpdater {
             tileIds.forEachIndexed { idx, tileId ->
                 val profile = teammates.getOrNull(idx)
                 if (profile == null) {
-                    setViewVisibility(tileId, View.GONE)
+                    val keepSymmetricSlot = (teammates.size == 1 && idx == 1) ||
+                        (teammates.size == 3 && idx == 3)
+                    setViewVisibility(tileId, if (keepSymmetricSlot) View.INVISIBLE else View.GONE)
                 } else {
                     setViewVisibility(tileId, View.VISIBLE)
                     setTextViewText(nameIds[idx], profile.displayLabel())
@@ -439,6 +446,7 @@ object HyloWidgetUpdater {
     fun buildLivingBriefWidgetViews(
         context: Context,
         snapshot: WidgetSnapshot,
+        minHeightDp: Int? = null,
     ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_hylo_living_brief).apply {
         val brief = snapshot.livingBrief
         val kpiRowId = R.id.widget_brief_kpi_row
@@ -503,7 +511,7 @@ object HyloWidgetUpdater {
                 machineId = snapshot.machineId,
                 profileName = brief.profileName,
                 blockId = brief.blockId,
-                isTodayBoard = true,
+                isTodayBoard = brief.isTodayBoard,
             )
             val boardPendingIntent = HyloSystemIntents.activityPendingIntent(
                 context = context,
@@ -544,10 +552,17 @@ object HyloWidgetUpdater {
                 }
             }
 
+            val maxLinesForHeight = when {
+                minHeightDp == null -> LivingBriefWidgetSnapshot.MAX_LINES
+                minHeightDp < 195 && brief.kpis.isNotEmpty() -> 1
+                minHeightDp < 195 -> 2
+                minHeightDp < 215 && brief.kpis.isNotEmpty() -> 2
+                else -> LivingBriefWidgetSnapshot.MAX_LINES
+            }
             val onSurface = ContextCompat.getColor(context, R.color.widget_on_surface)
             val onSurfaceVariant = ContextCompat.getColor(context, R.color.widget_on_surface_variant)
             lineIds.forEachIndexed { idx, lineId ->
-                val line = brief.lines.getOrNull(idx)
+                val line = if (idx < maxLinesForHeight) brief.lines.getOrNull(idx) else null
                 if (line == null) {
                     setViewVisibility(lineId, View.GONE)
                 } else {
@@ -677,8 +692,34 @@ class HyloLivingBriefWidgetProvider : AppWidgetProvider() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val snapshot = HyloWidgetUpdater.loadSnapshot(context)
-                val views = HyloWidgetUpdater.buildLivingBriefWidgetViews(context, snapshot)
-                appWidgetIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
+                appWidgetIds.forEach { id ->
+                    val minHeightDp = appWidgetManager.getAppWidgetOptions(id)
+                        ?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+                        ?.takeIf { it > 0 }
+                    val views = HyloWidgetUpdater.buildLivingBriefWidgetViews(context, snapshot, minHeightDp = minHeightDp)
+                    appWidgetManager.updateAppWidget(id, views)
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: android.os.Bundle?,
+    ) {
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val snapshot = HyloWidgetUpdater.loadSnapshot(context)
+                val minHeightDp = newOptions
+                    ?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+                    ?.takeIf { it > 0 }
+                val views = HyloWidgetUpdater.buildLivingBriefWidgetViews(context, snapshot, minHeightDp = minHeightDp)
+                appWidgetManager.updateAppWidget(appWidgetId, views)
             } finally {
                 pendingResult.finish()
             }

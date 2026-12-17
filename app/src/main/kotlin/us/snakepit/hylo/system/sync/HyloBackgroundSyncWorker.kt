@@ -102,30 +102,35 @@ class HyloBackgroundSyncWorker(
             ensureConnected(engine, machine)
         }
 
-        val unreadCounts = LinkedHashMap<String, Int>()
         if (engine != null && engine.connectionState.value is ConnectionStatus.Connected) {
+            val existingCounts = WidgetInboxCache.readCounts(applicationContext, machine.machineId)
+            val unreadCounts = LinkedHashMap<String, Int>()
+            var anyInboxSuccess = false
             for (name in profileNames.take(12)) {
-                val count = try {
+                val fetchedCount = try {
                     engine.sendRpc<InboxListParams, InboxListResult>(
                         machineId = machine.machineId,
                         method = GatewayMethods.INBOX_LIST,
                         params = InboxListParams(profile = name, limit = 20),
-                    ).unreadCount
+                    ).unreadCount.also { anyInboxSuccess = true }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
-                    0
+                    existingCounts[name] ?: 0
                 }
-                if (count > 0) unreadCounts[name] = count
+                if (fetchedCount > 0) unreadCounts[name] = fetchedCount
+            }
+            if (anyInboxSuccess) {
+                WidgetInboxCache.updateCounts(applicationContext, machine.machineId, unreadCounts)
             }
         }
-        WidgetInboxCache.updateCounts(applicationContext, machine.machineId, unreadCounts)
 
         val repository = entryPoint.genUiBoardRepository()
         val todayBoardId = prefs.pinnedTodayBoardId
         val fallbackProfile = profiles.firstOrNull { !it.pinnedBoardId.isNullOrBlank() }
+        val isTodayBoard = !todayBoardId.isNullOrBlank()
         val boardId = todayBoardId ?: fallbackProfile?.pinnedBoardId
-        val boardProfile = if (todayBoardId != null) {
+        val boardProfile = if (isTodayBoard) {
             prefs.pinnedTodayBoardProfile?.takeIf { it.isNotBlank() } ?: activeProfile
         } else {
             fallbackProfile?.profileName ?: activeProfile
@@ -141,6 +146,7 @@ class HyloBackgroundSyncWorker(
                         board = ready.board,
                         blockId = boardId,
                         profileName = boardProfile,
+                        isTodayBoard = isTodayBoard,
                     )
                     entryPoint.preferencesRepository().setCachedLivingBriefJson(
                         Json.encodeToString(LivingBriefWidgetSnapshot.serializer(), snapshot),

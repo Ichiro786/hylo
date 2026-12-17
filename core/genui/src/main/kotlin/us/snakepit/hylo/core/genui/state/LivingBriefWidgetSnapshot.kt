@@ -39,6 +39,7 @@ data class LivingBriefWidgetSnapshot(
     val updatedAtEpochMs: Long,
     val kpis: List<LivingBriefKpiSnapshot> = emptyList(),
     val lines: List<LivingBriefLineSnapshot> = emptyList(),
+    val isTodayBoard: Boolean = true,
 ) {
     companion object {
         const val MAX_KPIS: Int = 3
@@ -65,6 +66,7 @@ object LivingBriefSnapshotExtractor {
         profileName: String,
         updatedAtEpochMs: Long = System.currentTimeMillis(),
         checkedTicksByKey: Map<String, Set<Int>> = emptyMap(),
+        isTodayBoard: Boolean = true,
     ): LivingBriefWidgetSnapshot {
         val normalizedBlockId = GenUiDirectiveParser.normalizeBlockId(blockId) ?: blockId.trim().lowercase()
         val cleanProfile = profileName.trim().ifBlank { "default" }
@@ -227,6 +229,7 @@ object LivingBriefSnapshotExtractor {
             updatedAtEpochMs = updatedAtEpochMs,
             kpis = kpis.take(LivingBriefWidgetSnapshot.MAX_KPIS),
             lines = combinedLines,
+            isTodayBoard = isTodayBoard,
         )
     }
 }

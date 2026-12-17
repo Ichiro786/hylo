@@ -53,6 +53,7 @@ import us.snakepit.hylo.system.sync.HyloBackgroundSyncEntryPoint
 import us.snakepit.hylo.system.sync.HyloBackgroundSyncScheduler
 import us.snakepit.hylo.system.sync.HyloBackgroundSyncWorker
 import us.snakepit.hylo.system.sync.HyloTeammateKeepAliveService
+import us.snakepit.hylo.system.widget.WidgetInboxCache
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import java.io.File
 
@@ -203,6 +204,84 @@ class Phase5CSystemReliabilityTest {
         liveUpdateManager.syncApprovalAlerts(emptyList())
         assertEquals(LiveTurnStage.THINKING, liveUpdateManager.activeTurn.value?.stage)
         assertEquals("Thinking…", liveUpdateManager.activeTurn.value?.detail)
+    }
+
+    @Test
+    fun browserHandoff_incomingLiveUpdatePreservesHandoffStageUntilResolved() {
+        liveUpdateManager.setAppInForeground(true)
+        liveUpdateManager.publishLiveUpdate(
+            LiveTurnSnapshot(
+                machineId = "m-1",
+                profileName = "research",
+                sessionId = "sess-bh",
+                title = "@research · Working",
+                stage = LiveTurnStage.THINKING,
+                detail = "Thinking…",
+                progress = LiveTurnStage.THINKING.defaultProgress,
+            ),
+        )
+        liveUpdateManager.syncApprovalAlerts(listOf(browserHandoffRequest()))
+        assertEquals(LiveTurnStage.BROWSER_HANDOFF, liveUpdateManager.activeTurn.value?.stage)
+
+        // Incoming live update during an active handoff must NOT overwrite BROWSER_HANDOFF.
+        liveUpdateManager.publishLiveUpdate(
+            LiveTurnSnapshot(
+                machineId = "m-1",
+                profileName = "research",
+                sessionId = "sess-bh",
+                title = "@research · Writing reply",
+                stage = LiveTurnStage.STREAMING,
+                detail = "Streaming reply…",
+                progress = LiveTurnStage.STREAMING.defaultProgress,
+            ),
+        )
+        assertEquals(LiveTurnStage.BROWSER_HANDOFF, liveUpdateManager.activeTurn.value?.stage)
+        assertTrue(liveUpdateManager.activeTurn.value?.detail.orEmpty().contains("portal.example.com"))
+
+        // Once the handoff resolves, the updated pre-handoff snapshot is restored.
+        liveUpdateManager.syncApprovalAlerts(emptyList())
+        assertEquals(LiveTurnStage.STREAMING, liveUpdateManager.activeTurn.value?.stage)
+        assertEquals("Streaming reply…", liveUpdateManager.activeTurn.value?.detail)
+    }
+
+    @Test
+    fun backgroundSyncWorker_offlineSyncPreservesExistingWidgetInboxUnreadCounts() = runBlocking {
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        database.machineDao().upsertAsPrimary(
+            MachineEntity(
+                machineId = "m-offline",
+                displayName = "Offline Host",
+                baseUrl = "http://127.0.0.1:1",
+                authKind = AuthKind.SESSION_TOKEN,
+                authProviderName = "",
+                allowPrivateCleartext = true,
+                activeProfileName = "default",
+                isPrimary = true,
+                createdAtEpochMs = 1L,
+            ),
+        )
+        WidgetInboxCache.updateCounts(
+            context = context,
+            machineId = "m-offline",
+            counts = mapOf("ops" to 3, "coder" to 1),
+        )
+        assertEquals(mapOf("ops" to 3, "coder" to 1), WidgetInboxCache.readCounts(context, "m-offline"))
+
+        HyloBackgroundSyncWorker.entryPointOverride = FakeSyncEntryPoint(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            genUiBoardRepository = genUiBoardRepository,
+            gatewaySessionEngine = sessionEngine,
+        )
+        val worker = TestListenableWorkerBuilder.from(context, HyloBackgroundSyncWorker::class.java).build()
+        val result = worker.doWork()
+        assertTrue("Expected Result.Success but was $result", result is ListenableWorker.Result.Success)
+        assertEquals(
+            "Offline background sync must preserve cached unread counts",
+            mapOf("ops" to 3, "coder" to 1),
+            WidgetInboxCache.readCounts(context, "m-offline"),
+        )
     }
 
     @Test

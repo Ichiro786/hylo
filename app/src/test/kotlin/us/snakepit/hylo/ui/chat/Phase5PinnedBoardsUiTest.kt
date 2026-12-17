@@ -10,9 +10,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasNoClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -76,6 +81,9 @@ import us.snakepit.hylo.core.protocol.SessionsChangedPayload
 import us.snakepit.hylo.core.security.EndpointSecurityValidator
 import us.snakepit.hylo.core.security.InMemoryCredentialVault
 import us.snakepit.hylo.system.intent.HyloSystemAction
+import us.snakepit.hylo.system.intent.HyloSystemIntents
+import us.snakepit.hylo.system.widget.HyloWidgetUpdater
+import us.snakepit.hylo.system.widget.WidgetSnapshot
 import us.snakepit.hylo.ui.agents.AgentsStudioViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.shell.StudioDeckViewModel
@@ -84,6 +92,8 @@ import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -375,11 +385,16 @@ class Phase5PinnedBoardsUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag(PinnedBoardTestTags.LIVING_BOARD_BODY).assertDoesNotExist()
+        // Chevron is purely decorative inside LIVING_BOARD_HEADER (single TalkBack focus stop).
+        composeTestRule.onNodeWithTag(PinnedBoardTestTags.LIVING_BOARD_CHEVRON).assert(hasNoClickAction())
         composeTestRule.onNodeWithTag(PinnedBoardTestTags.LIVING_BOARD_HEADER)
             .performScrollTo()
             .assertHeightIsAtLeast(48.dp)
             .performClick()
         awaitUi { composeTestRule.onAllNodesExist(PinnedBoardTestTags.LIVING_BOARD_BODY) }
+        composeTestRule.onAllNodes(
+            hasTestTag("genui_board_container_$blockId") and hasAnyAncestor(hasTestTag(PinnedBoardTestTags.LIVING_BOARD_BODY)),
+        ).assertCountEquals(1)
 
         // Pinned scope owns its own occurrence: no `Updated above` duplicate pointer in either place.
         composeTestRule.onNodeWithTag("genui_jump_pill_$blockId").assertDoesNotExist()
@@ -622,6 +637,301 @@ class Phase5PinnedBoardsUiTest {
                 agents = agents,
             ),
         )
+    }
+
+    @Test
+    fun fallbackLivingBrief_cachesIsTodayBoardFalse_emitsFalseIntent_andRoutesToTeammateLivingBoardDrawer() {
+        val machine = runBlocking { seedMachine(activeProfile = "coder") }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = manager()
+        val researcherTarget = machine.toGenUiGatewayTarget(profileOverride = "researcher")
+        runBlocking {
+            repository.loadOrRefreshBoard(researcherTarget, blockId)
+            manager.pinToTeammate(machine.machineId, "researcher", blockId)
+        }
+        val prefs = runBlocking { preferencesRepository.preferences.first() }
+        assertNull(prefs.pinnedTodayBoardId)
+        val cachedSnapshot = Json.decodeFromString(
+            LivingBriefWidgetSnapshot.serializer(),
+            checkNotNull(prefs.cachedLivingBriefJson),
+        )
+        assertFalse(
+            "Fallback teammate-pinned brief must record isTodayBoard=false",
+            cachedSnapshot.isTodayBoard,
+        )
+        assertEquals("researcher", cachedSnapshot.profileName)
+
+        val views = HyloWidgetUpdater.buildLivingBriefWidgetViews(
+            context = context,
+            snapshot = WidgetSnapshot(
+                hostDisplayName = "Aurora Bench",
+                activeProfileName = "coder",
+                machineId = machine.machineId,
+                livingBrief = cachedSnapshot,
+                isConnected = true,
+            ),
+        )
+        val openBoardIntent = extractWidgetPendingIntents(views)
+            .map { Shadows.shadowOf(it).savedIntent }
+            .first { it.action == HyloSystemIntents.ACTION_OPEN_BOARD }
+        assertFalse(
+            "Living Brief widget must emit EXTRA_IS_TODAY_BOARD=false for fallback brief",
+            openBoardIntent.getBooleanExtra(HyloSystemIntents.EXTRA_IS_TODAY_BOARD, true),
+        )
+        val parsed = HyloSystemIntents.parseSystemAction(context, openBoardIntent)
+            as HyloSystemAction.OpenLivingBoard
+        assertFalse(parsed.isTodayBoard)
+        assertEquals("researcher", parsed.profileName)
+
+        val deck = StudioDeckViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            preferencesRepository = preferencesRepository,
+            gatewaySessionEngine = sessionEngine,
+            credentialVault = vault,
+            savedStateHandle = SavedStateHandle(),
+        )
+        val hub = ChatsHubViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            sessionSummaryDao = database.sessionSummaryDao(),
+            gatewaySessionEngine = sessionEngine,
+            genUiLivingBoardRegistry = registry,
+            preferencesRepository = preferencesRepository,
+            pinnedBoardsManager = manager,
+        )
+        val thread = ChatThreadViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            sessionSummaryDao = database.sessionSummaryDao(),
+            pendingSubmissionDao = database.pendingSubmissionDao(),
+            gatewaySessionEngine = sessionEngine,
+            genUiBoardRepository = repository,
+            genUiLivingBoardRegistry = registry,
+            photoAttachmentEncoder = AndroidPhotoAttachmentEncoder(context),
+        )
+        val agents = AgentsStudioViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+            pinnedBoardsManager = manager,
+        )
+        mountedViewModels.addAll(listOf(deck, hub, thread, agents))
+        composeTestRule.setContent {
+            val d by deck.uiState.collectAsStateWithLifecycle()
+            val h by hub.uiState.collectAsStateWithLifecycle()
+            val t by thread.uiState.collectAsStateWithLifecycle()
+            val a by agents.uiState.collectAsStateWithLifecycle()
+            androidx.compose.material3.Text("${d.hasPairedMachine}|${h.machineId}|${t.machineId}|${a.machineId}")
+        }
+        awaitUi { deck.uiState.value.primaryMachine != null }
+
+        assertTrue(
+            routePhaseFiveAction(
+                action = parsed,
+                primaryMachineId = machine.machineId,
+                availableProfiles = deck.uiState.value.profiles,
+                deck = deck,
+                chatsHub = hub,
+                chatThread = thread,
+                agents = agents,
+            ),
+        )
+        awaitUi {
+            deck.uiState.value.currentDestination == TopLevelDestination.AGENTS &&
+                agents.uiState.value.livingBoardExpandProfile == "researcher" &&
+                agents.uiState.value.livingBoardExpandToken >= 1
+        }
+        assertFalse("Fallback teammate board must NOT open a masked Today sheet", hub.uiState.value.isTodaySheetOpen)
+    }
+
+    @Test
+    fun chatThreadScreen_pinToTodayAndPinToTeammate_showSnackbarWith48dpOpenAction() {
+        val machine = runBlocking { seedMachine() }
+        val target = machine.toGenUiGatewayTarget(profileOverride = "coder")
+        val events = CopyOnWriteArrayList<String>()
+        val openTodayCount = AtomicInteger(0)
+        val openTeammateCount = AtomicInteger(0)
+        val turn = TimelineItem.AssistantTurn(
+            itemKey = "turn-pin-snackbar",
+            turnId = "turn-pin-snackbar",
+            parts = listOf(
+                AssistantTurnPart.ProseSegment(
+                    partId = "prose-1",
+                    segmentIndex = 0,
+                    rawText = "::blocks{id=\"$blockId\"}",
+                    isSealed = true,
+                ),
+            ),
+        )
+
+        composeTestRule.setContent {
+            HyloExpressiveTheme {
+                ChatThreadScreen(
+                    uiState = ChatThreadUiState(
+                        machineId = machine.machineId,
+                        profileName = "coder",
+                        activeSessionId = "sess-snackbar",
+                        sessionTitle = "Pin Snackbar Test",
+                        genUiTarget = target,
+                        timeline = listOf(turn),
+                    ),
+                    genUiRepository = repository,
+                    genUiLivingRegistry = registry,
+                    isExpandedWidth = false,
+                    showBackButton = true,
+                    onNavigateBack = {},
+                    onDraftChanged = {},
+                    onSendPrompt = { _, _ -> },
+                    onRetryOutbox = {},
+                    onStopTurn = {},
+                    onSteerTurn = {},
+                    onUndoLastTurn = {},
+                    onLoadOlderTranscript = {},
+                    onSteerQueuedAdmission = {},
+                    onReplaceQueuedAdmission = { _, _ -> },
+                    onResumeHeldQueue = {},
+                    onAttachPhotos = {},
+                    onRemoveAttachment = {},
+                    onRenameSession = {},
+                    onArchiveSession = {},
+                    onDeleteSession = {},
+                    onOpenAgentSwitcher = {},
+                    onRespondApproval = { _, _ -> },
+                    onRespondClarify = { _, _ -> },
+                    onRespondSecret = { _, _ -> },
+                    onRejectSecret = {},
+                    pinnedBoards = PinnedBoardsChatBindings(
+                        teammateLabel = "coder",
+                        onPinToToday = { events += "pin_today:$it" },
+                        onPinToTeammate = { events += "pin_teammate:$it" },
+                        onOpenTodayBoard = { openTodayCount.incrementAndGet() },
+                        onOpenTeammateLivingBoard = { openTeammateCount.incrementAndGet() },
+                    ),
+                )
+            }
+        }
+        awaitUi { composeTestRule.onAllNodesExist("genui_more_$blockId") }
+
+        // 1. Pin to Today -> shows "Pinned to Today" snackbar with 48dp "Open" action -> invokes Today-sheet open path.
+        composeTestRule.onNodeWithTag("genui_more_$blockId").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("genui_menu_pin_today_$blockId").performClick()
+        awaitUi {
+            composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Pinned to Today")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Pinned to Today").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_SNACKBAR_ACTION)
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Open")
+            .assertIsDisplayed()
+            .performClick()
+        awaitUi { openTodayCount.get() == 1 }
+        assertTrue("pin_today:$blockId" in events)
+
+        // 2. Pin to @coder -> shows "Pinned to @coder" snackbar with 48dp "Open" action -> invokes teammate Living Board open path.
+        composeTestRule.onNodeWithTag("genui_more_$blockId").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("genui_menu_pin_teammate_$blockId").performClick()
+        awaitUi {
+            composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Pinned to @coder")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Pinned to @coder").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ChatTestTags.CHAT_SNACKBAR_ACTION)
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        awaitUi { openTeammateCount.get() == 1 }
+        assertTrue("pin_teammate:$blockId" in events)
+    }
+
+    @Test
+    fun agentsStudioViewModel_concurrentRefreshPinnedBoardBurstsCoalesceSingleFlight() {
+        val boardFetchCount = AtomicInteger(0)
+        val releaseFirstFetch = CountDownLatch(1)
+        val firstFetchEntered = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty().substringBefore('?')
+                return if (path == "/api/plugins/hermes-genui/blocks/$blockId") {
+                    val count = boardFetchCount.incrementAndGet()
+                    if (count == 1) {
+                        firstFetchEntered.countDown()
+                        releaseFirstFetch.await(3, TimeUnit.SECONDS)
+                    }
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(boardJson("Coalesced Board"))
+                } else {
+                    MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val machine = runBlocking {
+            val m = seedMachine(activeProfile = "coder")
+            database.agentProfileDao().updatePinnedBoard(m.machineId, "coder", blockId, 1_797_290_000_000L)
+            m
+        }
+        val manager = manager()
+        val agents = AgentsStudioViewModel(
+            machineDao = database.machineDao(),
+            agentProfileDao = database.agentProfileDao(),
+            restClient = restClient,
+            gatewaySessionEngine = sessionEngine,
+            pinnedBoardsManager = manager,
+        )
+        mountedViewModels += agents
+        composeTestRule.setContent {
+            val a by agents.uiState.collectAsStateWithLifecycle()
+            androidx.compose.material3.Text("${a.machineId}|${a.isPinnedBoardRefreshing}")
+        }
+        awaitUi { agents.uiState.value.activeProfile?.pinnedBoardId == blockId }
+        val profile = checkNotNull(agents.uiState.value.activeProfile)
+
+        // Rapid burst of concurrent refresh requests must coalesce to one in-flight network call.
+        repeat(5) {
+            agents.refreshPinnedBoard(profile)
+        }
+        assertTrue(firstFetchEntered.await(3, TimeUnit.SECONDS))
+        releaseFirstFetch.countDown()
+        awaitUi { !agents.uiState.value.isPinnedBoardRefreshing }
+        assertEquals(1, boardFetchCount.get())
+    }
+
+    private fun extractWidgetPendingIntents(views: android.widget.RemoteViews): List<android.app.PendingIntent> {
+        val actionsField = android.widget.RemoteViews::class.java.getDeclaredField("mActions").apply { isAccessible = true }
+        val actions = actionsField.get(views) as? List<*> ?: return emptyList()
+        val result = mutableListOf<android.app.PendingIntent>()
+        for (action in actions) {
+            if (action == null) continue
+            val cls = action.javaClass
+            val response = runCatching {
+                cls.getDeclaredField("mResponse").apply { isAccessible = true }.get(action)
+            }.getOrNull()
+            if (response != null) {
+                val pi = runCatching {
+                    response.javaClass.getDeclaredField("mPendingIntent")
+                        .apply { isAccessible = true }
+                        .get(response) as? android.app.PendingIntent
+                }.getOrNull()
+                if (pi != null) result += pi
+                continue
+            }
+            val methodName = runCatching {
+                cls.superclass.getDeclaredField("mMethodName").apply { isAccessible = true }.get(action) as? String
+            }.getOrNull()
+            if (methodName == "setOnClickPendingIntent") {
+                val value = runCatching {
+                    cls.getDeclaredField("mValue").apply { isAccessible = true }.get(action)
+                }.getOrNull()
+                if (value is android.app.PendingIntent) result += value
+            }
+        }
+        return result
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────

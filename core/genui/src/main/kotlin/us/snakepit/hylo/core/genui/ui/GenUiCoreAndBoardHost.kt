@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -192,6 +193,7 @@ fun GenUiBoardHost(
     onUnpin: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     showPinnedIndicator: Boolean = true,
+    shape: Shape = HyloShapeTokens.LargeIncreased,
 ) {
     val context = LocalContext.current
     val overflowSpec = remember(
@@ -299,14 +301,16 @@ fun GenUiBoardHost(
             val palette = rememberGenUiColorPalette()
 
             Surface(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .testTag("genui_board_container_$blockId"),
-                shape = HyloShapeTokens.LargeIncreased,
+                modifier = modifier.fillMaxWidth(),
+                shape = shape,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
             ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("genui_board_container_$blockId"),
+                ) {
                     val innerPadding = if (maxWidth >= 600.dp) 16.dp else 12.dp
                     val contentWidth = (maxWidth - innerPadding * 2).coerceAtLeast(160.dp)
                     Column(
@@ -1167,6 +1171,11 @@ private fun GenUiFullScreenExpandDialog(
                             fontFamily = HyloMonoFontFamily,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (overflowSpec?.hasAnyAction == true) {

@@ -54,7 +54,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +61,7 @@ import us.snakepit.hylo.core.designsystem.component.HyloBottomSheet
 import us.snakepit.hylo.core.designsystem.component.HyloLoadingIndicator
 import us.snakepit.hylo.core.designsystem.motion.HyloMotion
 import us.snakepit.hylo.core.designsystem.shape.HyloShapeTokens
+import us.snakepit.hylo.core.designsystem.type.HyloMonoFontFamily
 import us.snakepit.hylo.core.genui.state.GenUiBoardLoadState
 import us.snakepit.hylo.core.genui.state.GenUiBoardRepository
 import us.snakepit.hylo.core.genui.state.GenUiGatewayTarget
@@ -87,6 +87,8 @@ class PinnedBoardsChatBindings(
     val onPinToToday: (blockId: String) -> Unit = {},
     val onUnpinFromTeammate: () -> Unit = {},
     val onUnpinFromToday: () -> Unit = {},
+    val onOpenTodayBoard: () -> Unit = {},
+    val onOpenTeammateLivingBoard: () -> Unit = {},
 )
 
 /** Everything the hero card needs to mount its `Living Board` drawer (`P5-D2`). */
@@ -202,7 +204,7 @@ fun TodayLivingBoardSheet(
                         append("@").append(profileName).append(" \u00B7 ").append(title)
                         if (isRefreshing) append(" \u00B7 refreshing")
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HyloMonoFontFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -396,14 +398,12 @@ fun AgentLivingBoardDrawer(
             Box(
                 modifier = Modifier
                     .size(HyloMotion.MinimumTouchTarget)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .testTag(PinnedBoardTestTags.LIVING_BOARD_CHEVRON)
-                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+                    .testTag(PinnedBoardTestTags.LIVING_BOARD_CHEVRON),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "Collapse Living Board" else "Expand Living Board",
+                    contentDescription = null,
                     tint = onContainer,
                     modifier = Modifier
                         .size(20.dp)
@@ -437,32 +437,25 @@ fun AgentLivingBoardDrawer(
                     )
                 }
             } else {
-                Surface(
+                GenUiBoardHost(
+                    blockId = pinnedBoardId,
+                    sessionId = GenUiLivingBoardRegistry.pinnedProfileSessionKey(profileName),
+                    occurrenceKey = "hero_${profileName}_$pinnedBoardId",
+                    target = target,
+                    repository = deps.repository,
+                    livingRegistry = deps.registry,
+                    onSendPrompt = onSendPrompt,
+                    showPinnedIndicator = false,
+                    isPinnedToTeammate = true,
+                    pinnedTeammateLabel = profileName,
+                    onUnpin = onUnpin,
+                    onRefresh = onRefresh,
                     shape = HyloShapeTokens.Large,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 4.dp)
                         .testTag(PinnedBoardTestTags.LIVING_BOARD_BODY),
-                ) {
-                    Box(modifier = Modifier.padding(4.dp)) {
-                        GenUiBoardHost(
-                            blockId = pinnedBoardId,
-                            sessionId = GenUiLivingBoardRegistry.pinnedProfileSessionKey(profileName),
-                            occurrenceKey = "hero_${profileName}_$pinnedBoardId",
-                            target = target,
-                            repository = deps.repository,
-                            livingRegistry = deps.registry,
-                            onSendPrompt = onSendPrompt,
-                            showPinnedIndicator = false,
-                            isPinnedToTeammate = true,
-                            pinnedTeammateLabel = profileName,
-                            onUnpin = onUnpin,
-                            onRefresh = onRefresh,
-                        )
-                    }
-                }
+                )
             }
         }
     }

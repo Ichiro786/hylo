@@ -429,6 +429,7 @@ fun StudioDeckShell(
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    onSelectDestination = onSelectDestination,
                     onSelectAgentProfile = onSelectAgentProfile,
                     onAppModeChange = onAppModeChange,
                     onChatSettingsAction = onChatSettingsAction,
@@ -566,7 +567,15 @@ fun StudioDeckShell(
                 onRejectSecret = compactThreadVm::rejectSecretRequest,
                 onRespondBrowserHandoff = compactThreadVm::respondBrowserHandoff,
                 browserStreamClientFactory = compactThreadVm.browserStreamClientFactory,
-                pinnedBoards = rememberPinnedBoardsChatBindings(chatsHubViewModel, chatThreadState, compactThreadVm),
+                pinnedBoards = rememberPinnedBoardsChatBindings(
+                    chatsHubViewModel = chatsHubViewModel,
+                    agentsStudioViewModel = agentsStudioViewModel,
+                    chatThreadState = chatThreadState,
+                    chatThreadViewModel = compactThreadVm,
+                    useWideRail = false,
+                    onSelectDestination = onSelectDestination,
+                    onSelectAgentProfile = onSelectAgentProfile,
+                ),
                 onConsumeBrowserHandoffAutoOpen = compactThreadVm::consumeBrowserHandoffAutoOpen,
                 modifier = Modifier
                     .fillMaxSize()
@@ -633,6 +642,7 @@ fun StudioDeckShell(
                     onRequestAddMachine = onRequestAddMachine,
                     onLinkPreviewsChange = onLinkPreviewsChange,
                     onCronNotificationsChange = onCronNotificationsChange,
+                    onSelectDestination = onSelectDestination,
                     onSelectAgentProfile = onSelectAgentProfile,
                     onAppModeChange = onAppModeChange,
                     onChatSettingsAction = onChatSettingsAction,
@@ -781,6 +791,7 @@ private fun StudioMainWorkspace(
     hideCompactChromeForRoom: Boolean = false,
     onLinkPreviewsChange: (Boolean) -> Unit = {},
     onCronNotificationsChange: (Boolean) -> Unit = {},
+    onSelectDestination: (TopLevelDestination) -> Unit = {},
     onSelectAgentProfile: (String) -> Unit = {},
     onAppModeChange: (AppExperienceMode) -> Unit = {},
     onChatSettingsAction: (ChatSettingsAction) -> Unit = {},
@@ -880,7 +891,9 @@ private fun StudioMainWorkspace(
                 chatThreadState = chatThreadState,
                 chatsHubViewModel = chatsHubViewModel,
                 chatThreadViewModel = chatThreadViewModel,
+                agentsStudioViewModel = agentsStudioViewModel,
                 onOpenAgentSwitcher = onOpenAgentSwitcher,
+                onSelectDestination = onSelectDestination,
                 onSelectAgentProfile = onSelectAgentProfile,
                 onSelectAppMode = onAppModeChange,
                 onUpdateChatDisplayOverrides = onUpdateChatDisplayOverrides,
@@ -1005,7 +1018,9 @@ private fun StudioChatsHubWorkspace(
     chatThreadViewModel: ChatThreadViewModel?,
     onOpenAgentSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
+    agentsStudioViewModel: AgentsStudioViewModel? = null,
     preferences: us.snakepit.hylo.core.database.prefs.UserPreferences = us.snakepit.hylo.core.database.prefs.UserPreferences(),
+    onSelectDestination: (TopLevelDestination) -> Unit = {},
     onSelectAgentProfile: (String) -> Unit = {},
     onSelectAppMode: (AppExperienceMode) -> Unit = {},
     onUpdateChatDisplayOverrides: (String, ChatDisplayOverrides) -> Unit = { _, _ -> },
@@ -1312,7 +1327,15 @@ private fun StudioChatsHubWorkspace(
                                 onRejectSecret = chatThreadViewModel::rejectSecretRequest,
                                 onRespondBrowserHandoff = chatThreadViewModel::respondBrowserHandoff,
                                 browserStreamClientFactory = chatThreadViewModel.browserStreamClientFactory,
-                                pinnedBoards = rememberPinnedBoardsChatBindings(chatsHubViewModel, chatThreadState, chatThreadViewModel),
+                                pinnedBoards = rememberPinnedBoardsChatBindings(
+                                    chatsHubViewModel = chatsHubViewModel,
+                                    agentsStudioViewModel = agentsStudioViewModel,
+                                    chatThreadState = chatThreadState,
+                                    chatThreadViewModel = chatThreadViewModel,
+                                    useWideRail = useWideRail,
+                                    onSelectDestination = onSelectDestination,
+                                    onSelectAgentProfile = onSelectAgentProfile,
+                                ),
                                 onConsumeBrowserHandoffAutoOpen = chatThreadViewModel::consumeBrowserHandoffAutoOpen,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -2271,8 +2294,12 @@ private fun MachineDiagnosticsSheet(
 @Composable
 private fun rememberPinnedBoardsChatBindings(
     chatsHubViewModel: ChatsHubViewModel?,
+    agentsStudioViewModel: AgentsStudioViewModel?,
     chatThreadState: ChatThreadUiState,
     chatThreadViewModel: ChatThreadViewModel,
+    useWideRail: Boolean,
+    onSelectDestination: (TopLevelDestination) -> Unit,
+    onSelectAgentProfile: (String) -> Unit,
 ): PinnedBoardsChatBindings? {
     val hub = chatsHubViewModel ?: return null
     val hubState by hub.uiState.collectAsStateWithLifecycle()
@@ -2281,21 +2308,41 @@ private fun rememberPinnedBoardsChatBindings(
         .firstOrNull { it.profileName == profileName }
         ?.pinnedBoardId
     val todayBoardId = hubState.pinnedTodayBoardId
-    return remember(hub, chatThreadViewModel, profileName, teammateBoardId, todayBoardId) {
+    return remember(
+        hub,
+        agentsStudioViewModel,
+        chatThreadViewModel,
+        profileName,
+        teammateBoardId,
+        todayBoardId,
+        useWideRail,
+        onSelectDestination,
+        onSelectAgentProfile,
+    ) {
         PinnedBoardsChatBindings(
             pinnedTodayBoardId = todayBoardId,
             pinnedTeammateBoardId = teammateBoardId,
             teammateLabel = profileName,
             onPinToTeammate = { blockId ->
                 hub.pinBoardToTeammate(blockId, profileName)
-                chatThreadViewModel.postInfoNotice("Pinned to @$profileName. Open it from Agents.")
             },
             onPinToToday = { blockId ->
                 hub.pinBoardToToday(blockId, profileName)
-                chatThreadViewModel.postInfoNotice("Pinned to Today. Open it from Chats.")
             },
             onUnpinFromTeammate = { hub.unpinBoardFromTeammate(profileName) },
             onUnpinFromToday = { hub.unpinTodayBoard() },
+            onOpenTodayBoard = {
+                if (!useWideRail) {
+                    chatThreadViewModel.closeActiveSession()
+                }
+                onSelectDestination(TopLevelDestination.CHATS)
+                hub.openTodaySheet()
+            },
+            onOpenTeammateLivingBoard = {
+                onSelectAgentProfile(profileName)
+                agentsStudioViewModel?.requestExpandLivingBoard(profileName)
+                onSelectDestination(TopLevelDestination.AGENTS)
+            },
         )
     }
 }

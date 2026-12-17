@@ -147,6 +147,8 @@ object ChatTestTags {
     const val CHAT_QUEUED_RESUME = "chat_queued_resume"
     const val CHAT_QUEUED_EDIT_INPUT = "chat_queued_edit_input"
     const val CHAT_QUEUED_EDIT_SAVE = "chat_queued_edit_save"
+    const val CHAT_SNACKBAR_HOST = "chat_snackbar_host"
+    const val CHAT_SNACKBAR_ACTION = "chat_snackbar_action"
 
     const val SERVER_REQ_APPROVAL_CARD = "server_req_approval_card"
     const val APPROVAL_BTN_ONCE = "approval_btn_once"

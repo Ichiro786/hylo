@@ -6,7 +6,10 @@
     android:background="@drawable/widget_m3e_surface"
     android:minHeight="48dp"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:paddingStart="14dp"
+    android:paddingTop="12dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="12dp">
 
     <LinearLayout
         android:id="@+id/widget_brief_header"
@@ -84,7 +87,7 @@
         android:id="@+id/widget_brief_kpi_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:orientation="horizontal"
         android:visibility="gone">
 
@@ -215,11 +218,11 @@
         android:id="@+id/widget_brief_line_1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingTop="3dp"
-        android:paddingBottom="3dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
         android:textColor="@color/widget_on_surface"
         android:textSize="12sp"
         android:visibility="gone" />
@@ -231,8 +234,8 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingTop="3dp"
-        android:paddingBottom="3dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
         android:textColor="@color/widget_on_surface"
         android:textSize="12sp"
         android:visibility="gone" />
@@ -244,8 +247,8 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingTop="3dp"
-        android:paddingBottom="3dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
         android:textColor="@color/widget_on_surface"
         android:textSize="12sp"
         android:visibility="gone" />

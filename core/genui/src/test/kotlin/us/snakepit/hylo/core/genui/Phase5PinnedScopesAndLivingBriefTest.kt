@@ -216,6 +216,27 @@ class Phase5PinnedScopesAndLivingBriefTest {
         val encoded = HyloJson.encodeToString(LivingBriefWidgetSnapshot.serializer(), snapshot)
         val decoded = HyloJson.decodeFromString(LivingBriefWidgetSnapshot.serializer(), encoded)
         assertEquals(snapshot, decoded)
+        assertTrue(decoded.isTodayBoard)
+
+        // Backward-compatible deserialization: legacy JSON without `isTodayBoard` defaults to `true`.
+        val legacyJson = """{"title":"Legacy Brief","blockId":"7f3a09bc","profileName":"coder","updatedAtEpochMs":123}"""
+        val legacyDecoded = HyloJson.decodeFromString(LivingBriefWidgetSnapshot.serializer(), legacyJson)
+        assertTrue(legacyDecoded.isTodayBoard)
+
+        // Teammate fallback scope threads `isTodayBoard = false` cleanly.
+        val fallbackSnap = LivingBriefSnapshotExtractor.extract(
+            board = board,
+            blockId = "7f3a09bc",
+            profileName = "researcher",
+            updatedAtEpochMs = 456L,
+            isTodayBoard = false,
+        )
+        assertFalse(fallbackSnap.isTodayBoard)
+        val fallbackDecoded = HyloJson.decodeFromString(
+            LivingBriefWidgetSnapshot.serializer(),
+            HyloJson.encodeToString(LivingBriefWidgetSnapshot.serializer(), fallbackSnap),
+        )
+        assertFalse(fallbackDecoded.isTodayBoard)
     }
 
     @Test

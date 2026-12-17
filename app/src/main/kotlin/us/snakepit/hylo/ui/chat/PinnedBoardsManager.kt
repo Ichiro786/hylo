@@ -99,7 +99,7 @@ class PinnedBoardsManager internal constructor(
         preferencesRepository.setPinnedTodayBoard(cleanId, profileName.ifBlank { MachineEntity.DEFAULT_PROFILE_NAME })
         val target = targetFor(machineId, profileName)
         if (target != null) {
-            cacheSnapshotFromHolder(target, cleanId, profileName)
+            cacheSnapshotFromHolder(target, cleanId, profileName, isTodayBoard = true)
         }
         requestWidgetRefresh()
     }
@@ -141,7 +141,7 @@ class PinnedBoardsManager internal constructor(
         val isFallback = prefs.pinnedTodayBoardId == null &&
             agentProfileDao.getProfile(target.machineId, profileName)?.pinnedBoardId == cleanId
         if (!isToday && !isFallback) return
-        if (cacheSnapshotFromHolder(target, cleanId, profileName)) {
+        if (cacheSnapshotFromHolder(target, cleanId, profileName, isTodayBoard = isToday)) {
             requestWidgetRefresh()
         }
     }
@@ -156,13 +156,14 @@ class PinnedBoardsManager internal constructor(
     ) {
         if (preferencesRepository.preferences.first().pinnedTodayBoardId != null) return
         val target = targetFor(machineId, profileName) ?: return
-        cacheSnapshotFromHolder(target, blockId, profileName)
+        cacheSnapshotFromHolder(target, blockId, profileName, isTodayBoard = false)
     }
 
     private suspend fun cacheSnapshotFromHolder(
         target: GenUiGatewayTarget,
         blockId: String,
         profileName: String,
+        isTodayBoard: Boolean,
     ): Boolean {
         val ready = genUiBoardRepository.stateHolderFor(target, blockId).loadState.value
             as? GenUiBoardLoadState.Ready ?: return false
@@ -171,6 +172,7 @@ class PinnedBoardsManager internal constructor(
             blockId = blockId,
             profileName = profileName,
             updatedAtEpochMs = clock(),
+            isTodayBoard = isTodayBoard,
         )
         preferencesRepository.setCachedLivingBriefJson(
             Json.encodeToString(LivingBriefWidgetSnapshot.serializer(), snapshot),

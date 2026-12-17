@@ -129,6 +129,7 @@ class HostControlViewModel private constructor(
     val browserStreamClientFactory: BrowserStreamClientFactory?,
     private val appContext: Context?,
     private val preferencesRepository: HyloPreferencesRepository?,
+    private val startKeepAliveService: (Context) -> Boolean = HyloTeammateKeepAliveService::start,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
 
@@ -147,6 +148,7 @@ class HostControlViewModel private constructor(
         browserStreamClientFactory = browserStreamClientFactory,
         appContext = context,
         preferencesRepository = preferencesRepository,
+        startKeepAliveService = HyloTeammateKeepAliveService::start,
         unusedConstructorTag = false,
     )
 
@@ -156,6 +158,7 @@ class HostControlViewModel private constructor(
         gatewaySessionEngine: GatewaySessionEngine,
         appContext: Context? = null,
         preferencesRepository: HyloPreferencesRepository? = null,
+        startKeepAliveService: (Context) -> Boolean = HyloTeammateKeepAliveService::start,
     ) : this(
         machineDao = machineDao,
         restClient = restClient,
@@ -163,6 +166,7 @@ class HostControlViewModel private constructor(
         browserStreamClientFactory = null,
         appContext = appContext,
         preferencesRepository = preferencesRepository,
+        startKeepAliveService = startKeepAliveService,
         unusedConstructorTag = true,
     )
 
@@ -1605,9 +1609,20 @@ class HostControlViewModel private constructor(
                     runCatching { preferencesRepository?.setKeepTeammateAlertsLiveEnabled(action.enabled) }
                     val ctx = appContext ?: return@launch
                     if (action.enabled) {
-                        HyloTeammateKeepAliveService.start(ctx)
+                        val started = startKeepAliveService(ctx)
+                        if (started) {
+                            _state.update { it.copy(errorMessage = null) }
+                        } else {
+                            runCatching { preferencesRepository?.setKeepTeammateAlertsLiveEnabled(false) }
+                            _state.update {
+                                it.copy(
+                                    errorMessage = "Could not start keep-alive service. Check Android background or notification restrictions.",
+                                )
+                            }
+                        }
                     } else {
                         HyloTeammateKeepAliveService.stop(ctx)
+                        _state.update { it.copy(errorMessage = null) }
                     }
                 }
 

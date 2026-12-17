@@ -1643,14 +1643,19 @@ class HyloLiveUpdateManager private constructor(
 
     private fun publishLiveUpdateForSession(sessionKey: String, snapshot: LiveTurnSnapshot) {
         val notificationId: Int
+        val publishedSnapshot: LiveTurnSnapshot
         synchronized(runLock) {
             val existing = activeRuns[sessionKey]
             notificationId = existing?.notificationId ?: allocateNotificationIdLocked(sessionKey)
             val subIds = existing?.activeSubagentIds?.let { LinkedHashSet(it) } ?: LinkedHashSet()
             val isParentStage = snapshot.stage != LiveTurnStage.SUBAGENT
+            val handoffActive = existing?.handoffActive == true
+            val preserveHandoff = handoffActive && snapshot.stage != LiveTurnStage.BROWSER_HANDOFF
+            val effectiveSnapshot = if (preserveHandoff && existing != null) existing.snapshot else snapshot
+            val preHandoff = if (preserveHandoff) snapshot else existing?.preHandoffSnapshot
             activeRuns[sessionKey] = LiveRunEntry(
                 notificationId = notificationId,
-                snapshot = snapshot,
+                snapshot = effectiveSnapshot,
                 activeSubagentIds = subIds,
                 previewTextTail = existing?.previewTextTail.orEmpty(),
                 hasActiveMainTurn = true,
@@ -1659,10 +1664,13 @@ class HyloLiveUpdateManager private constructor(
                 parentProgress = if (isParentStage) snapshot.progress else (existing?.parentProgress ?: snapshot.progress),
                 pendingReplyTitle = null,
                 pendingReplySummary = null,
+                handoffActive = handoffActive,
+                preHandoffSnapshot = preHandoff,
             )
             refreshPrimaryActiveTurnLocked()
+            publishedSnapshot = effectiveSnapshot
         }
-        notifyLiveUpdate(notificationId, snapshot)
+        notifyLiveUpdate(notificationId, publishedSnapshot)
     }
 
     private fun notifyLiveUpdate(notificationId: Int, snapshot: LiveTurnSnapshot) {

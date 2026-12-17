@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -312,6 +313,82 @@ class Phase5CWidgetsTest {
         assertAllPendingIntentsSigned(quickViews)
         val recentsViews = HyloWidgetUpdater.buildRecentChatsViews(context, snapshot)
         assertAllPendingIntentsSigned(recentsViews)
+    }
+
+    @Test
+    fun teammatesWidget_oddTeammateCountsKeepSymmetricInvisibleSlotWithNoClickListener() {
+        val oneTeammate = populatedSnapshot().copy(
+            profiles = listOf(profile("default", "Default", pinned = true)),
+        )
+        val oneInflated = inflate(HyloWidgetUpdater.buildTeammatesWidgetViews(context, oneTeammate))
+        assertEquals(View.VISIBLE, oneInflated.findViewById<View>(R.id.widget_teammates_row_1).visibility)
+        assertEquals(View.GONE, oneInflated.findViewById<View>(R.id.widget_teammates_row_2).visibility)
+        assertEquals(View.VISIBLE, oneInflated.findViewById<View>(R.id.widget_teammates_tile_1).visibility)
+        assertTrue(oneInflated.findViewById<View>(R.id.widget_teammates_tile_1).hasOnClickListeners())
+        assertEquals(View.INVISIBLE, oneInflated.findViewById<View>(R.id.widget_teammates_tile_2).visibility)
+        assertFalse(oneInflated.findViewById<View>(R.id.widget_teammates_tile_2).hasOnClickListeners())
+
+        val threeTeammates = populatedSnapshot().copy(
+            profiles = listOf(
+                profile("default", "Default", pinned = true),
+                profile("ops", "Ops"),
+                profile("radar", "Radar"),
+            ),
+        )
+        val threeInflated = inflate(HyloWidgetUpdater.buildTeammatesWidgetViews(context, threeTeammates))
+        assertEquals(View.VISIBLE, threeInflated.findViewById<View>(R.id.widget_teammates_row_1).visibility)
+        assertEquals(View.VISIBLE, threeInflated.findViewById<View>(R.id.widget_teammates_row_2).visibility)
+        assertEquals(View.VISIBLE, threeInflated.findViewById<View>(R.id.widget_teammates_tile_3).visibility)
+        assertTrue(threeInflated.findViewById<View>(R.id.widget_teammates_tile_3).hasOnClickListeners())
+        assertEquals(View.INVISIBLE, threeInflated.findViewById<View>(R.id.widget_teammates_tile_4).visibility)
+        assertFalse(threeInflated.findViewById<View>(R.id.widget_teammates_tile_4).hasOnClickListeners())
+    }
+
+    @Test
+    fun livingBriefWidget_adaptsLineCountOnCompactHeightAndFallbackSnapshotEmitsIsTodayFalse() {
+        val fallbackSnapshot = populatedSnapshot().copy(
+            livingBrief = populatedSnapshot().livingBrief!!.copy(
+                profileName = "researcher",
+                isTodayBoard = false,
+            ),
+        )
+        val compactViews = HyloWidgetUpdater.buildLivingBriefWidgetViews(context, fallbackSnapshot, minHeightDp = 180)
+        val compactInflated = inflate(compactViews)
+        assertEquals(View.VISIBLE, compactInflated.findViewById<View>(R.id.widget_brief_line_1).visibility)
+        assertEquals(View.GONE, compactInflated.findViewById<View>(R.id.widget_brief_line_2).visibility)
+        assertEquals(View.GONE, compactInflated.findViewById<View>(R.id.widget_brief_line_3).visibility)
+
+        val boardIntent = extractClickPendingIntents(compactViews)
+            .map { Shadows.shadowOf(it).savedIntent }
+            .first { it.action == HyloSystemIntents.ACTION_OPEN_BOARD }
+        assertFalse(boardIntent.getBooleanExtra(HyloSystemIntents.EXTRA_IS_TODAY_BOARD, true))
+        val parsed = HyloSystemIntents.parseSystemAction(context, boardIntent)
+            as us.snakepit.hylo.system.intent.HyloSystemAction.OpenLivingBoard
+        assertFalse(parsed.isTodayBoard)
+        assertEquals("researcher", parsed.profileName)
+
+        // Verify provider info XML minimum dimensions prevent vertical clipping.
+        val teammatesInfo = readProviderAttr(R.xml.widget_hylo_teammates_info)
+        assertTrue((parseDp(teammatesInfo["minHeight"]) ?: 0) >= 190)
+        assertTrue((parseDp(teammatesInfo["minResizeHeight"]) ?: 0) >= 180)
+        val briefInfo = readProviderAttr(R.xml.widget_hylo_living_brief_info)
+        assertTrue((parseDp(briefInfo["minHeight"]) ?: 0) >= 210)
+        assertTrue((parseDp(briefInfo["minResizeHeight"]) ?: 0) >= 180)
+    }
+
+    private fun readProviderAttr(xmlResId: Int): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        context.resources.getXml(xmlResId).use { parser ->
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "appwidget-provider") {
+                    parser.getAttributeValue(ANDROID_NS, "minHeight")?.let { out["minHeight"] = it }
+                    parser.getAttributeValue(ANDROID_NS, "minResizeHeight")?.let { out["minResizeHeight"] = it }
+                }
+                event = parser.next()
+            }
+        }
+        return out
     }
 
     private fun assertLayoutClickTargetsAtLeast48dp(layoutResId: Int, clickableIds: List<Int>) {
