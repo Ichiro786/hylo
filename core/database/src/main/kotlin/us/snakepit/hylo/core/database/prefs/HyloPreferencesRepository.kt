@@ -120,6 +120,11 @@ data class UserPreferences(
     val openLinksInApp: Boolean = true,
     val showRoomActivityEmoji: Boolean = true,
     val chatDisplayOverrides: Map<String, ChatDisplayOverrides> = emptyMap(),
+    val pinnedTodayBoardId: String? = null,
+    val pinnedTodayBoardProfile: String? = null,
+    val cachedLivingBriefJson: String? = null,
+    val keepTeammateAlertsLiveEnabled: Boolean = false,
+    val backgroundPeriodicSyncEnabled: Boolean = true,
 ) {
     fun resolveChatDisplay(sessionKey: String?): EffectiveChatDisplaySettings {
         val ov = sessionKey?.let { chatDisplayOverrides[it] }
@@ -236,6 +241,11 @@ class HyloPreferencesRepository @Inject constructor(
             val openLinksInApp = prefs[KEY_OPEN_LINKS_IN_APP] ?: true
             val showRoomActivityEmoji = prefs[KEY_SHOW_ROOM_ACTIVITY_EMOJI] ?: true
             val chatDisplayOverrides = decodeOverrides(prefs[KEY_CHAT_DISPLAY_OVERRIDES_JSON])
+            val pinnedTodayBoardId = prefs[KEY_PINNED_TODAY_BOARD_ID]?.trim()?.takeIf { it.isNotEmpty() }
+            val pinnedTodayBoardProfile = prefs[KEY_PINNED_TODAY_BOARD_PROFILE]?.trim()?.takeIf { it.isNotEmpty() }
+            val cachedLivingBriefJson = prefs[KEY_CACHED_LIVING_BRIEF_JSON]?.takeIf { it.isNotBlank() }
+            val keepTeammateAlertsLiveEnabled = prefs[KEY_KEEP_TEAMMATE_ALERTS_LIVE_ENABLED] ?: false
+            val backgroundPeriodicSyncEnabled = prefs[KEY_BACKGROUND_PERIODIC_SYNC_ENABLED] ?: true
 
             UserPreferences(
                 themeMode = themeMode,
@@ -261,6 +271,11 @@ class HyloPreferencesRepository @Inject constructor(
                 openLinksInApp = openLinksInApp,
                 showRoomActivityEmoji = showRoomActivityEmoji,
                 chatDisplayOverrides = chatDisplayOverrides,
+                pinnedTodayBoardId = pinnedTodayBoardId,
+                pinnedTodayBoardProfile = pinnedTodayBoardProfile,
+                cachedLivingBriefJson = cachedLivingBriefJson,
+                keepTeammateAlertsLiveEnabled = keepTeammateAlertsLiveEnabled,
+                backgroundPeriodicSyncEnabled = backgroundPeriodicSyncEnabled,
             )
         }
 
@@ -460,6 +475,65 @@ class HyloPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setPinnedTodayBoard(
+        boardId: String?,
+        profileName: String?,
+    ) {
+        val cleanId = boardId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
+        dataStore.edit { prefs ->
+            if (cleanId == null) {
+                prefs.remove(KEY_PINNED_TODAY_BOARD_ID)
+                prefs.remove(KEY_PINNED_TODAY_BOARD_PROFILE)
+                prefs.remove(KEY_CACHED_LIVING_BRIEF_JSON)
+            } else {
+                prefs[KEY_PINNED_TODAY_BOARD_ID] = cleanId
+                if (cleanProfile != null) {
+                    prefs[KEY_PINNED_TODAY_BOARD_PROFILE] = cleanProfile
+                } else {
+                    prefs.remove(KEY_PINNED_TODAY_BOARD_PROFILE)
+                }
+            }
+        }
+    }
+
+    suspend fun clearPinnedTodayBoard() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_PINNED_TODAY_BOARD_ID)
+            prefs.remove(KEY_PINNED_TODAY_BOARD_PROFILE)
+            prefs.remove(KEY_CACHED_LIVING_BRIEF_JSON)
+        }
+    }
+
+    suspend fun setCachedLivingBriefJson(json: String?) {
+        val clean = json?.takeIf { it.isNotBlank() }
+        dataStore.edit { prefs ->
+            if (clean == null) {
+                prefs.remove(KEY_CACHED_LIVING_BRIEF_JSON)
+            } else {
+                prefs[KEY_CACHED_LIVING_BRIEF_JSON] = clean
+            }
+        }
+    }
+
+    suspend fun clearCachedLivingBriefJson() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_CACHED_LIVING_BRIEF_JSON)
+        }
+    }
+
+    suspend fun setKeepTeammateAlertsLiveEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_KEEP_TEAMMATE_ALERTS_LIVE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setBackgroundPeriodicSyncEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_BACKGROUND_PERIODIC_SYNC_ENABLED] = enabled
+        }
+    }
+
     companion object {
         private const val MAX_CHAT_DISPLAY_OVERRIDE_ENTRIES = 200
         private const val MAX_ROUTINE_ALERT_OVERRIDE_ENTRIES = 500
@@ -495,6 +569,11 @@ class HyloPreferencesRepository @Inject constructor(
         private val KEY_OPEN_LINKS_IN_APP = booleanPreferencesKey("open_links_in_app")
         private val KEY_SHOW_ROOM_ACTIVITY_EMOJI = booleanPreferencesKey("show_room_activity_emoji")
         private val KEY_CHAT_DISPLAY_OVERRIDES_JSON = stringPreferencesKey("chat_display_overrides_json")
+        private val KEY_PINNED_TODAY_BOARD_ID = stringPreferencesKey("pinned_today_board_id")
+        private val KEY_PINNED_TODAY_BOARD_PROFILE = stringPreferencesKey("pinned_today_board_profile")
+        private val KEY_CACHED_LIVING_BRIEF_JSON = stringPreferencesKey("cached_living_brief_json")
+        private val KEY_KEEP_TEAMMATE_ALERTS_LIVE_ENABLED = booleanPreferencesKey("keep_teammate_alerts_live_enabled")
+        private val KEY_BACKGROUND_PERIODIC_SYNC_ENABLED = booleanPreferencesKey("background_periodic_sync_enabled")
 
         private fun decodeOverrides(raw: String?): Map<String, ChatDisplayOverrides> {
             if (raw.isNullOrBlank()) return emptyMap()

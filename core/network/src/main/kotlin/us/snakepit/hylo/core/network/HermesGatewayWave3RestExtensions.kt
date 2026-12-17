@@ -1,7 +1,15 @@
 package us.snakepit.hylo.core.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import us.snakepit.hylo.core.database.entity.MachineEntity
 import us.snakepit.hylo.core.protocol.ApprovalRuleCompileRequest
 import us.snakepit.hylo.core.protocol.ApprovalRuleCompileResponse
@@ -1027,3 +1035,67 @@ suspend fun HermesGatewayRestClient.refreshGatewayCloudMachines(
     bodyFactory = { emptyRequestBody() },
     serializer = GatewayCloudMachinesResponse.serializer(),
 )
+
+// ── Phase 5: Optional Profile Pinned Board Sync (`PUT /api/profiles/{name}/pinned-board`) ──────
+
+suspend fun HermesGatewayRestClient.putProfilePinnedBoard(
+    machine: MachineEntity,
+    profileName: String,
+    pinnedBoardId: String?,
+): Result<Boolean> {
+    val cleanProfile = profileName.trim().ifBlank { MachineEntity.DEFAULT_PROFILE_NAME }
+    val normalizedBoardId = pinnedBoardId?.trim()?.takeIf { it.isNotEmpty() }
+    val payload = buildJsonObject {
+        put("pinned_board_id", normalizedBoardId)
+    }
+    return try {
+        val responseObj = executeAuthenticatedJson(
+            machineId = machine.machineId,
+            baseUrl = machine.baseUrl,
+            allowPrivateCleartext = machine.allowPrivateCleartext,
+            path = buildApiPath(listOf("api", "profiles", cleanProfile, "pinned-board")),
+            method = "PUT",
+            bodyFactory = { encodeJsonBody(JsonObject.serializer(), payload) },
+            serializer = JsonObject.serializer(),
+        )
+        val rpcError = responseObj["error"] as? JsonObject
+        if (rpcError != null) {
+            val code = (rpcError["code"] as? JsonPrimitive)?.intOrNull
+            if (code == -32601) {
+                return Result.success(false)
+            }
+            val msg = (rpcError["message"] as? JsonPrimitive)?.content ?: "Gateway RPC error"
+            return Result.failure(
+                GatewayNetworkException(
+                    GatewayNetworkError.HttpStatus(statusCode = 500, detail = msg),
+                ),
+            )
+        }
+        val okFlag = (responseObj["ok"] as? JsonPrimitive)?.booleanOrNull
+        if (okFlag == false) {
+            val detailText = (responseObj["detail"] as? JsonPrimitive)?.content
+                ?: (responseObj["message"] as? JsonPrimitive)?.content
+                ?: ""
+            if (detailText.contains("-32601")) {
+                return Result.success(false)
+            }
+            return Result.success(false)
+        }
+        Result.success(true)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (netEx: GatewayNetworkException) {
+        val httpErr = netEx.error as? GatewayNetworkError.HttpStatus
+        if (httpErr != null &&
+            (httpErr.statusCode in UNSUPPORTED_PINNED_BOARD_STATUS_CODES || httpErr.detail.contains("-32601"))
+        ) {
+            Result.success(false)
+        } else {
+            Result.failure(netEx)
+        }
+    } catch (other: Throwable) {
+        Result.failure(other)
+    }
+}
+
+private val UNSUPPORTED_PINNED_BOARD_STATUS_CODES: Set<Int> = setOf(404, 405, 501)

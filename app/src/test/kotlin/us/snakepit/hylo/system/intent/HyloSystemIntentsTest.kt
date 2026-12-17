@@ -86,6 +86,117 @@ class HyloSystemIntentsTest {
     }
 
     @Test
+    fun phase5DeepLinkIntents_roundTripWithValidTokenAndRejectMissingOrForgedToken() {
+        // 1. ACTION_OPEN_BROWSER_HANDOFF
+        val browserIntent = HyloSystemIntents.openBrowserHandoffIntent(
+            context = context,
+            machineId = "m-1",
+            profileName = "research",
+            sessionId = "sess-browser-1",
+            requestId = "srq-99",
+            browserSessionId = "profile-research",
+            title = "Portal Login",
+        )
+        val parsedBrowser = HyloSystemIntents.parseSystemAction(context, browserIntent) as? HyloSystemAction.OpenBrowserHandoff
+        assertEquals(
+            HyloSystemAction.OpenBrowserHandoff(
+                machineId = "m-1",
+                profileName = "research",
+                sessionId = "sess-browser-1",
+                requestId = "srq-99",
+                browserSessionId = "profile-research",
+                title = "Portal Login",
+            ),
+            parsedBrowser,
+        )
+        HyloSystemIntents.clearConsumedSystemAction(browserIntent)
+        assertNull(HyloSystemIntents.parseSystemAction(context, browserIntent))
+        assertFalse(browserIntent.hasExtra(HyloSystemIntents.EXTRA_INTERNAL_TOKEN))
+        assertFalse(browserIntent.hasExtra(HyloSystemIntents.EXTRA_REQUEST_ID))
+        assertFalse(browserIntent.hasExtra(HyloSystemIntents.EXTRA_BROWSER_SESSION_ID))
+
+        val missingBrowser = Intent(HyloSystemIntents.ACTION_OPEN_BROWSER_HANDOFF).apply {
+            putExtra(HyloSystemIntents.EXTRA_MACHINE_ID, "m-1")
+            putExtra(HyloSystemIntents.EXTRA_SESSION_ID, "sess-browser-1")
+            putExtra(HyloSystemIntents.EXTRA_REQUEST_ID, "srq-99")
+            putExtra(HyloSystemIntents.EXTRA_BROWSER_SESSION_ID, "profile-research")
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, missingBrowser))
+
+        val forgedBrowser = Intent(missingBrowser).apply {
+            putExtra(HyloSystemIntents.EXTRA_INTERNAL_TOKEN, "forged-token")
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, forgedBrowser))
+
+        // 2. ACTION_OPEN_TEAMMATE
+        val teammateIntent = HyloSystemIntents.openTeammateIntent(
+            context = context,
+            machineId = "m-1",
+            profileName = "ops",
+            canonicalSessionId = "sess-ops-canon",
+        )
+        val parsedTeammate = HyloSystemIntents.parseSystemAction(context, teammateIntent) as? HyloSystemAction.OpenTeammate
+        assertEquals(
+            HyloSystemAction.OpenTeammate(
+                machineId = "m-1",
+                profileName = "ops",
+                canonicalSessionId = "sess-ops-canon",
+            ),
+            parsedTeammate,
+        )
+        HyloSystemIntents.clearConsumedSystemAction(teammateIntent)
+        assertNull(HyloSystemIntents.parseSystemAction(context, teammateIntent))
+        assertFalse(teammateIntent.hasExtra(HyloSystemIntents.EXTRA_CANONICAL_SESSION_ID))
+
+        val missingTeammate = Intent(HyloSystemIntents.ACTION_OPEN_TEAMMATE).apply {
+            putExtra(HyloSystemIntents.EXTRA_MACHINE_ID, "m-1")
+            putExtra(HyloSystemIntents.EXTRA_PROFILE_NAME, "ops")
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, missingTeammate))
+
+        val forgedTeammate = Intent(missingTeammate).apply {
+            putExtra(HyloSystemIntents.EXTRA_INTERNAL_TOKEN, "00".repeat(32))
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, forgedTeammate))
+
+        // 3. ACTION_OPEN_BOARD
+        val boardIntent = HyloSystemIntents.openBoardIntent(
+            context = context,
+            machineId = "m-1",
+            profileName = "coder",
+            blockId = "7f3a09bc",
+            isTodayBoard = true,
+        )
+        val parsedBoard = HyloSystemIntents.parseSystemAction(context, boardIntent) as? HyloSystemAction.OpenLivingBoard
+        assertEquals(
+            HyloSystemAction.OpenLivingBoard(
+                machineId = "m-1",
+                profileName = "coder",
+                blockId = "7f3a09bc",
+                isTodayBoard = true,
+            ),
+            parsedBoard,
+        )
+        HyloSystemIntents.clearConsumedSystemAction(boardIntent)
+        assertNull(HyloSystemIntents.parseSystemAction(context, boardIntent))
+        assertFalse(boardIntent.hasExtra(HyloSystemIntents.EXTRA_BLOCK_ID))
+        assertFalse(boardIntent.hasExtra(HyloSystemIntents.EXTRA_IS_TODAY_BOARD))
+
+        val missingBoard = Intent(HyloSystemIntents.ACTION_OPEN_BOARD).apply {
+            putExtra(HyloSystemIntents.EXTRA_MACHINE_ID, "m-1")
+            putExtra(HyloSystemIntents.EXTRA_PROFILE_NAME, "coder")
+            putExtra(HyloSystemIntents.EXTRA_BLOCK_ID, "7f3a09bc")
+            putExtra(HyloSystemIntents.EXTRA_IS_TODAY_BOARD, true)
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, missingBoard))
+
+        val forgedBoard = Intent(missingBoard).apply {
+            putExtra(HyloSystemIntents.EXTRA_INTERNAL_TOKEN, "forged-board-token")
+        }
+        assertNull(HyloSystemIntents.parseSystemAction(context, forgedBoard))
+    }
+
+    @Test
     fun shareSheetIntents_requireConfirmationAndFilterUnsafeOrSelfAuthorityUris() {
         val externalUri = Uri.parse("content://media/external/images/media/42")
         val fileUri = Uri.parse("file:///data/data/us.snakepit.hylo/no_backup/hylo_credentials_v1.enc")

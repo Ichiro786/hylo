@@ -296,6 +296,13 @@ fun HyloAppRoot(
                             }
                             studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
+
+                        is HyloSystemAction.OpenBrowserHandoff,
+                        is HyloSystemAction.OpenTeammate,
+                        is HyloSystemAction.OpenLivingBoard,
+                        -> {
+                            studioDeckViewModel.consumeSystemAction(event.eventId)
+                        }
                     }
                 }
 

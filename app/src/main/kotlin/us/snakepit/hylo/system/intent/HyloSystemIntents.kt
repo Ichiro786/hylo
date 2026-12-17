@@ -36,12 +36,37 @@ sealed interface HyloSystemAction {
     data class SelectDestination(
         val destination: TopLevelDestination,
     ) : HyloSystemAction
+
+    data class OpenBrowserHandoff(
+        val machineId: String,
+        val profileName: String,
+        val sessionId: String,
+        val requestId: String,
+        val browserSessionId: String,
+        val title: String = "",
+    ) : HyloSystemAction
+
+    data class OpenTeammate(
+        val machineId: String,
+        val profileName: String,
+        val canonicalSessionId: String? = null,
+    ) : HyloSystemAction
+
+    data class OpenLivingBoard(
+        val machineId: String,
+        val profileName: String,
+        val blockId: String,
+        val isTodayBoard: Boolean = false,
+    ) : HyloSystemAction
 }
 
 object HyloSystemIntents {
     const val ACTION_NEW_CHAT: String = "us.snakepit.hylo.action.NEW_CHAT"
     const val ACTION_OPEN_SESSION: String = "us.snakepit.hylo.action.OPEN_SESSION"
     const val ACTION_OPEN_DESTINATION: String = "us.snakepit.hylo.action.OPEN_DESTINATION"
+    const val ACTION_OPEN_BROWSER_HANDOFF: String = "us.snakepit.hylo.action.OPEN_BROWSER_HANDOFF"
+    const val ACTION_OPEN_TEAMMATE: String = "us.snakepit.hylo.action.OPEN_TEAMMATE"
+    const val ACTION_OPEN_BOARD: String = "us.snakepit.hylo.action.OPEN_BOARD"
     const val ACTION_NOTIFICATION_APPROVAL: String = "us.snakepit.hylo.action.NOTIFICATION_APPROVAL"
     const val ACTION_NOTIFICATION_CLARIFY_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_CLARIFY_REPLY"
     const val ACTION_NOTIFICATION_QUICK_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_QUICK_REPLY"
@@ -61,6 +86,10 @@ object HyloSystemIntents {
     const val EXTRA_QUESTION_ID: String = "us.snakepit.hylo.extra.QUESTION_ID"
     const val EXTRA_APPROVED_ONCE: String = "us.snakepit.hylo.extra.APPROVED_ONCE"
     const val EXTRA_NOTIFICATION_ID: String = "us.snakepit.hylo.extra.NOTIFICATION_ID"
+    const val EXTRA_BROWSER_SESSION_ID: String = "us.snakepit.hylo.extra.BROWSER_SESSION_ID"
+    const val EXTRA_CANONICAL_SESSION_ID: String = "us.snakepit.hylo.extra.CANONICAL_SESSION_ID"
+    const val EXTRA_BLOCK_ID: String = "us.snakepit.hylo.extra.BLOCK_ID"
+    const val EXTRA_IS_TODAY_BOARD: String = "us.snakepit.hylo.extra.IS_TODAY_BOARD"
     const val KEY_REMOTE_INPUT_REPLY: String = "hylo_remote_input_reply"
 
     private const val INTERNAL_PREFS_NAME: String = "hylo_internal_intent_auth"
@@ -148,6 +177,58 @@ object HyloSystemIntents {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
         putExtra(EXTRA_DESTINATION, destination.name)
+    }
+
+    fun openBrowserHandoffIntent(
+        context: Context,
+        machineId: String,
+        profileName: String,
+        sessionId: String,
+        requestId: String,
+        browserSessionId: String,
+        title: String = "",
+    ): Intent = Intent(context, MainActivity::class.java).apply {
+        action = ACTION_OPEN_BROWSER_HANDOFF
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_MACHINE_ID, machineId)
+        putExtra(EXTRA_PROFILE_NAME, profileName)
+        putExtra(EXTRA_SESSION_ID, sessionId)
+        putExtra(EXTRA_REQUEST_ID, requestId)
+        putExtra(EXTRA_BROWSER_SESSION_ID, browserSessionId)
+        if (title.isNotBlank()) putExtra(EXTRA_SESSION_TITLE, title)
+    }
+
+    fun openTeammateIntent(
+        context: Context,
+        machineId: String,
+        profileName: String,
+        canonicalSessionId: String? = null,
+    ): Intent = Intent(context, MainActivity::class.java).apply {
+        action = ACTION_OPEN_TEAMMATE
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_MACHINE_ID, machineId)
+        putExtra(EXTRA_PROFILE_NAME, profileName)
+        if (!canonicalSessionId.isNullOrBlank()) {
+            putExtra(EXTRA_CANONICAL_SESSION_ID, canonicalSessionId.trim())
+        }
+    }
+
+    fun openBoardIntent(
+        context: Context,
+        machineId: String,
+        profileName: String,
+        blockId: String,
+        isTodayBoard: Boolean = false,
+    ): Intent = Intent(context, MainActivity::class.java).apply {
+        action = ACTION_OPEN_BOARD
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        putExtra(EXTRA_MACHINE_ID, machineId)
+        putExtra(EXTRA_PROFILE_NAME, profileName)
+        putExtra(EXTRA_BLOCK_ID, blockId)
+        putExtra(EXTRA_IS_TODAY_BOARD, isTodayBoard)
     }
 
     fun activityPendingIntent(
@@ -256,6 +337,55 @@ object HyloSystemIntents {
                 HyloSystemAction.SelectDestination(destination)
             }
 
+            ACTION_OPEN_BROWSER_HANDOFF -> {
+                if (!hasValidInternalToken(context, intent)) return null
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
+                val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.trim().orEmpty()
+                if (sessionId.isBlank() || requestId.isBlank()) {
+                    null
+                } else {
+                    HyloSystemAction.OpenBrowserHandoff(
+                        machineId = intent.getStringExtra(EXTRA_MACHINE_ID)?.trim().orEmpty(),
+                        profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim().orEmpty().ifBlank { "default" },
+                        sessionId = sessionId,
+                        requestId = requestId,
+                        browserSessionId = intent.getStringExtra(EXTRA_BROWSER_SESSION_ID)?.trim().orEmpty(),
+                        title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty(),
+                    )
+                }
+            }
+
+            ACTION_OPEN_TEAMMATE -> {
+                if (!hasValidInternalToken(context, intent)) return null
+                val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim().orEmpty()
+                if (profileName.isBlank()) {
+                    null
+                } else {
+                    HyloSystemAction.OpenTeammate(
+                        machineId = intent.getStringExtra(EXTRA_MACHINE_ID)?.trim().orEmpty(),
+                        profileName = profileName,
+                        canonicalSessionId = intent.getStringExtra(EXTRA_CANONICAL_SESSION_ID)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() },
+                    )
+                }
+            }
+
+            ACTION_OPEN_BOARD -> {
+                if (!hasValidInternalToken(context, intent)) return null
+                val blockId = intent.getStringExtra(EXTRA_BLOCK_ID)?.trim().orEmpty()
+                if (blockId.isBlank()) {
+                    null
+                } else {
+                    HyloSystemAction.OpenLivingBoard(
+                        machineId = intent.getStringExtra(EXTRA_MACHINE_ID)?.trim().orEmpty(),
+                        profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim().orEmpty().ifBlank { "default" },
+                        blockId = blockId,
+                        isTodayBoard = intent.getBooleanExtra(EXTRA_IS_TODAY_BOARD, false),
+                    )
+                }
+            }
+
             Intent.ACTION_SEND -> parseShareSendIntent(context, intent)
             Intent.ACTION_SEND_MULTIPLE -> parseShareMultipleIntent(context, intent)
             else -> null
@@ -268,6 +398,9 @@ object HyloSystemIntents {
             ACTION_NEW_CHAT,
             ACTION_OPEN_SESSION,
             ACTION_OPEN_DESTINATION,
+            ACTION_OPEN_BROWSER_HANDOFF,
+            ACTION_OPEN_TEAMMATE,
+            ACTION_OPEN_BOARD,
             Intent.ACTION_SEND,
             Intent.ACTION_SEND_MULTIPLE,
             -> {
@@ -280,6 +413,11 @@ object HyloSystemIntents {
                 intent.removeExtra(EXTRA_SESSION_MODEL)
                 intent.removeExtra(EXTRA_DESTINATION)
                 intent.removeExtra(EXTRA_INITIAL_TEXT)
+                intent.removeExtra(EXTRA_REQUEST_ID)
+                intent.removeExtra(EXTRA_BROWSER_SESSION_ID)
+                intent.removeExtra(EXTRA_CANONICAL_SESSION_ID)
+                intent.removeExtra(EXTRA_BLOCK_ID)
+                intent.removeExtra(EXTRA_IS_TODAY_BOARD)
                 intent.removeExtra(Intent.EXTRA_TEXT)
                 intent.removeExtra(Intent.EXTRA_SUBJECT)
                 intent.removeExtra(Intent.EXTRA_STREAM)

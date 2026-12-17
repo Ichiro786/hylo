@@ -222,4 +222,21 @@ class GenUiLivingBoardRegistry @Inject constructor() {
 
     private fun addressKey(sessionId: String, blockId: String): AddressKey =
         AddressKey(sessionId = sessionId, blockId = blockId.trim().lowercase())
+
+    companion object {
+        const val PINNED_PROFILE_SCOPE_PREFIX: String = "pinned::profile::"
+        const val PINNED_TODAY_SCOPE: String = "pinned::today"
+
+        fun pinnedProfileSessionKey(profileName: String): String {
+            val normalized = profileName.trim().lowercase().ifBlank { "default" }
+            return "$PINNED_PROFILE_SCOPE_PREFIX$normalized"
+        }
+
+        fun isPinnedScope(sessionId: String): Boolean {
+            val trimmed = sessionId.trim()
+            return trimmed == PINNED_TODAY_SCOPE ||
+                (trimmed.startsWith(PINNED_PROFILE_SCOPE_PREFIX) &&
+                    trimmed.length > PINNED_PROFILE_SCOPE_PREFIX.length)
+        }
+    }
 }
