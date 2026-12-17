@@ -55,6 +55,8 @@ import us.snakepit.hylo.ui.chat.ChatsHubViewModel
 import us.snakepit.hylo.ui.chat.LocalChatLinkPreviewFetcher
 import us.snakepit.hylo.ui.chat.LocalGatewayMediaLoader
 import us.snakepit.hylo.ui.chat.LocalLinkPreviewImageLoader
+import us.snakepit.hylo.ui.host.ConfigSubMode
+import us.snakepit.hylo.ui.host.HostControlTab
 import us.snakepit.hylo.ui.host.HostControlViewModel
 import us.snakepit.hylo.ui.navigation.TopLevelDestination
 import us.snakepit.hylo.ui.onboarding.OnboardingScreen
@@ -248,6 +250,11 @@ fun HyloAppRoot(
                     when (val action = event.action) {
                         is HyloSystemAction.SelectDestination -> {
                             studioDeckViewModel.selectDestination(action.destination)
+                            if (!action.configCategory.isNullOrBlank()) {
+                                hostControlViewModel.selectTab(HostControlTab.CONFIG)
+                                hostControlViewModel.selectConfigSubMode(ConfigSubMode.SCHEMA)
+                                hostControlViewModel.selectConfigCategory(action.configCategory)
+                            }
                             studioDeckViewModel.consumeSystemAction(event.eventId)
                         }
 

@@ -35,6 +35,7 @@ sealed interface HyloSystemAction {
 
     data class SelectDestination(
         val destination: TopLevelDestination,
+        val configCategory: String? = null,
     ) : HyloSystemAction
 
     data class OpenBrowserHandoff(
@@ -67,6 +68,7 @@ object HyloSystemIntents {
     const val ACTION_OPEN_BROWSER_HANDOFF: String = "us.snakepit.hylo.action.OPEN_BROWSER_HANDOFF"
     const val ACTION_OPEN_TEAMMATE: String = "us.snakepit.hylo.action.OPEN_TEAMMATE"
     const val ACTION_OPEN_BOARD: String = "us.snakepit.hylo.action.OPEN_BOARD"
+    const val ACTION_STOP_KEEP_ALIVE: String = "us.snakepit.hylo.action.STOP_KEEP_ALIVE"
     const val ACTION_NOTIFICATION_APPROVAL: String = "us.snakepit.hylo.action.NOTIFICATION_APPROVAL"
     const val ACTION_NOTIFICATION_CLARIFY_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_CLARIFY_REPLY"
     const val ACTION_NOTIFICATION_QUICK_REPLY: String = "us.snakepit.hylo.action.NOTIFICATION_QUICK_REPLY"
@@ -90,6 +92,8 @@ object HyloSystemIntents {
     const val EXTRA_CANONICAL_SESSION_ID: String = "us.snakepit.hylo.extra.CANONICAL_SESSION_ID"
     const val EXTRA_BLOCK_ID: String = "us.snakepit.hylo.extra.BLOCK_ID"
     const val EXTRA_IS_TODAY_BOARD: String = "us.snakepit.hylo.extra.IS_TODAY_BOARD"
+    const val EXTRA_CONFIG_CATEGORY: String = "us.snakepit.hylo.extra.CONFIG_CATEGORY"
+    const val ANDROID16_SYSTEM_CATEGORY_KEY: String = "__app_android16_system__"
     const val KEY_REMOTE_INPUT_REPLY: String = "hylo_remote_input_reply"
 
     private const val INTERNAL_PREFS_NAME: String = "hylo_internal_intent_auth"
@@ -172,12 +176,29 @@ object HyloSystemIntents {
     fun openDestinationIntent(
         context: Context,
         destination: TopLevelDestination,
+        configCategory: String? = null,
     ): Intent = Intent(context, MainActivity::class.java).apply {
         action = ACTION_OPEN_DESTINATION
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
         putExtra(EXTRA_DESTINATION, destination.name)
+        if (!configCategory.isNullOrBlank()) putExtra(EXTRA_CONFIG_CATEGORY, configCategory)
     }
+
+    /** Signed tap-to-open intent for the in-app `Android 16 System` settings sub-screen. */
+    fun openAndroid16SystemIntent(context: Context): Intent =
+        openDestinationIntent(
+            context = context,
+            destination = TopLevelDestination.HOST,
+            configCategory = ANDROID16_SYSTEM_CATEGORY_KEY,
+        )
+
+    /** Signed stop action for the opt-in `"Keep teammate alerts live"` foreground service notification. */
+    fun notificationKeepAliveStopIntent(context: Context): Intent =
+        Intent(context, us.snakepit.hylo.system.sync.HyloKeepAliveActionReceiver::class.java).apply {
+            action = ACTION_STOP_KEEP_ALIVE
+            putExtra(EXTRA_INTERNAL_TOKEN, getOrCreateInternalToken(context))
+        }
 
     fun openBrowserHandoffIntent(
         context: Context,
@@ -334,7 +355,12 @@ object HyloSystemIntents {
                 val rawDest = intent.getStringExtra(EXTRA_DESTINATION).orEmpty()
                 val destination = TopLevelDestination.entries.firstOrNull { it.name == rawDest }
                     ?: return null
-                HyloSystemAction.SelectDestination(destination)
+                HyloSystemAction.SelectDestination(
+                    destination = destination,
+                    configCategory = intent.getStringExtra(EXTRA_CONFIG_CATEGORY)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
+                )
             }
 
             ACTION_OPEN_BROWSER_HANDOFF -> {
@@ -412,6 +438,7 @@ object HyloSystemIntents {
                 intent.removeExtra(EXTRA_SESSION_TITLE)
                 intent.removeExtra(EXTRA_SESSION_MODEL)
                 intent.removeExtra(EXTRA_DESTINATION)
+                intent.removeExtra(EXTRA_CONFIG_CATEGORY)
                 intent.removeExtra(EXTRA_INITIAL_TEXT)
                 intent.removeExtra(EXTRA_REQUEST_ID)
                 intent.removeExtra(EXTRA_BROWSER_SESSION_ID)

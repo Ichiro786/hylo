@@ -7,4 +7,7 @@
     <color name="widget_on_surface">#FF1C1A26</color>
     <color name="widget_on_surface_variant">#FF5D5770</color>
     <color name="widget_outline">#FFC7C1D9</color>
+    <color name="widget_status_running">#FF146648</color>
+    <color name="widget_error">#FFBA1A1A</color>
+    <color name="widget_on_error">#FFFFFFFF</color>
 </resources>

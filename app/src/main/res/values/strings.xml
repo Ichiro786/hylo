@@ -14,4 +14,16 @@
     <string name="widget_recent_chats_subtitle">\@default · Recent chats</string>
     <string name="widget_action_new_short">+ New</string>
     <string name="widget_recent_chats_empty">No recent chats yet. Tap + New to start.</string>
+    <string name="widget_teammates_name">Hylo Teammates</string>
+    <string name="widget_teammates_header">Teammates</string>
+    <string name="widget_teammates_desc">Up to 4 teammates with live status dots and unread counts.</string>
+    <string name="widget_teammates_empty_text">No teammates synced yet. Open Hylo to connect a host.</string>
+    <string name="widget_teammates_chats">Chats</string>
+    <string name="widget_teammates_open_hylo">Open Hylo</string>
+    <string name="widget_living_brief_name">Hylo Living Brief</string>
+    <string name="widget_living_brief_desc">Cached KPIs and checklist lines from your pinned Living Board.</string>
+    <string name="widget_living_brief_empty_title">No Living Brief pinned</string>
+    <string name="widget_living_brief_empty_body">Open a GenUI board in chat and tap Pin to Today.</string>
+    <string name="widget_living_brief_open">Open</string>
+    <string name="widget_living_brief_chats">Chats</string>
 </resources>

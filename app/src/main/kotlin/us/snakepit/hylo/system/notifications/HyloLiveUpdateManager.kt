@@ -75,6 +75,7 @@ enum class LiveTurnStage(val label: String, val defaultProgress: Int) {
     TOOL_RUNNING("Running tools", 55),
     STREAMING("Writing reply", 82),
     SUBAGENT("Subagent active", 65),
+    BROWSER_HANDOFF("Browser takeover", 78),
 }
 
 data class LiveTurnSnapshot(
@@ -95,6 +96,7 @@ data class LiveTurnSnapshot(
             activeSubagents > 0 -> "${activeSubagents} sub"
             stage == LiveTurnStage.TOOL_RUNNING -> "Tools"
             stage == LiveTurnStage.STREAMING -> "Reply"
+            stage == LiveTurnStage.BROWSER_HANDOFF -> "Handoff"
             else -> "Hermes"
         }
 }
@@ -180,6 +182,8 @@ class HyloLiveUpdateManager private constructor(
         val parentProgress: Int = snapshot.progress,
         val pendingReplyTitle: String? = null,
         val pendingReplySummary: String? = null,
+        val handoffActive: Boolean = false,
+        val preHandoffSnapshot: LiveTurnSnapshot? = null,
     )
 
     private data class LiveNotificationThrottleState(
@@ -624,6 +628,8 @@ class HyloLiveUpdateManager private constructor(
                                 parentStage = restoredStage,
                                 parentDetail = restoredSnapshot.detail,
                                 parentProgress = restoredSnapshot.progress,
+                                handoffActive = existing.handoffActive,
+                                preHandoffSnapshot = existing.preHandoffSnapshot,
                             )
                             notificationIdToPublish = nid
                             snapshotToPublish = restoredSnapshot
@@ -651,6 +657,8 @@ class HyloLiveUpdateManager private constructor(
                             parentProgress = savedParentProgress,
                             pendingReplyTitle = existing?.pendingReplyTitle,
                             pendingReplySummary = existing?.pendingReplySummary,
+                            handoffActive = existing?.handoffActive ?: false,
+                            preHandoffSnapshot = existing?.preHandoffSnapshot,
                         )
                         notificationIdToPublish = nid
                         snapshotToPublish = updated
@@ -804,7 +812,7 @@ class HyloLiveUpdateManager private constructor(
                 val notifId = completionNotificationId(
                     "bg:${event.payload.taskId.ifBlank { sessionId.ifBlank { "default" } }}",
                 )
-                notificationManager.notify(
+                postNotificationSafely(
                     notifId,
                     buildStatusAlertNotification(
                         channelId = channelId,
@@ -888,7 +896,7 @@ class HyloLiveUpdateManager private constructor(
                 HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
             }
             val notifId = routineNotificationId(dedupKey)
-            notificationManager.notify(
+            postNotificationSafely(
                 notifId,
                 buildStatusAlertNotification(
                     channelId = CHANNEL_CRON_BACKGROUND,
@@ -914,7 +922,7 @@ class HyloLiveUpdateManager private constructor(
             summary = summary,
             notificationId = notifId,
         )
-        notificationManager.notify(notifId, notification)
+        postNotificationSafely(notifId, notification)
     }
 
     private fun handleCronChangedEvent(
@@ -1468,7 +1476,7 @@ class HyloLiveUpdateManager private constructor(
             HyloSystemIntents.openDestinationIntent(context, TopLevelDestination.ROUTINES)
         }
         val notifId = routineNotificationId(dedupKey)
-        notificationManager.notify(
+        postNotificationSafely(
             notifId,
             buildStatusAlertNotification(
                 channelId = CHANNEL_CRON_BACKGROUND,
@@ -1497,7 +1505,10 @@ class HyloLiveUpdateManager private constructor(
                 notifiedRequestIds.remove(requestId)
             }
 
-            if (appInForeground.get()) return
+            if (appInForeground.get()) {
+                reconcileBrowserHandoffStages(pendingRequests)
+                return
+            }
 
             // Notify any newly arrived (or newly enabled) interactive requests while backgrounded.
             pendingRequests.forEach { req ->
@@ -1506,6 +1517,63 @@ class HyloLiveUpdateManager private constructor(
                     notifiedRequestIds.add(req.id)
                 }
             }
+            reconcileBrowserHandoffStages(pendingRequests)
+        }
+    }
+
+    /**
+     * Reflects active `browser.handoff` server requests in in-flight Live Update progress
+     * (`LiveTurnStage.BROWSER_HANDOFF`) and restores the prior stage once the handoff resolves.
+     */
+    private fun reconcileBrowserHandoffStages(pendingRequests: List<PendingServerRequest>) {
+        val handoffBySession = pendingRequests
+            .mapNotNull { req ->
+                val params = (req.payload as? ServerRequestPayload.BrowserHandoff)?.params ?: return@mapNotNull null
+                val sid = req.sessionId.ifBlank { params.sessionId }
+                if (sid.isBlank()) null else sid to params
+            }
+            .associate { it.first to it.second }
+
+        val toNotify = ArrayList<Pair<Int, LiveTurnSnapshot>>()
+        synchronized(runLock) {
+            var primaryChanged = false
+            for ((sessionKey, entry) in activeRuns.entries) {
+                val handoff = handoffBySession[sessionKey]
+                if (handoff != null && !entry.handoffActive) {
+                    val preSnapshot = entry.snapshot
+                    val updated = preSnapshot.copy(
+                        stage = LiveTurnStage.BROWSER_HANDOFF,
+                        detail = "Browser takeover needed · ${handoff.displayOrigin.ifBlank { "remote browser" }}",
+                        progress = LiveTurnStage.BROWSER_HANDOFF.defaultProgress,
+                    )
+                    activeRuns[sessionKey] = entry.copy(
+                        snapshot = updated,
+                        handoffActive = true,
+                        preHandoffSnapshot = preSnapshot,
+                    )
+                    primaryChanged = true
+                    toNotify.add(entry.notificationId to updated)
+                } else if (handoff == null && entry.handoffActive) {
+                    val restored = entry.preHandoffSnapshot ?: entry.snapshot.copy(
+                        stage = entry.parentStage,
+                        detail = entry.parentDetail,
+                        progress = entry.parentProgress,
+                    )
+                    activeRuns[sessionKey] = entry.copy(
+                        snapshot = restored,
+                        handoffActive = false,
+                        preHandoffSnapshot = null,
+                    )
+                    primaryChanged = true
+                    toNotify.add(entry.notificationId to restored)
+                }
+            }
+            if (primaryChanged) {
+                refreshPrimaryActiveTurnLocked()
+            }
+        }
+        toNotify.forEach { (notificationId, snapshot) ->
+            notifyLiveUpdate(notificationId, snapshot)
         }
     }
 
@@ -1660,7 +1728,7 @@ class HyloLiveUpdateManager private constructor(
         if (!canPostNotifications(context)) return
         ensureChannelsCreated()
         val notification = buildLiveUpdateNotification(snapshot, notificationId)
-        notificationManager.notify(notificationId, notification)
+        postNotificationSafely(notificationId, notification)
     }
 
     private fun cancelPendingLiveUpdate(notificationId: Int) {
@@ -1738,7 +1806,7 @@ class HyloLiveUpdateManager private constructor(
         if (!shouldPostApprovalAlert(request)) return
         ensureChannelsCreated()
         val notification = buildApprovalNotification(request)
-        notificationManager.notify(approvalNotificationId(request.id), notification)
+        postNotificationSafely(approvalNotificationId(request.id), notification)
     }
 
     internal fun buildLiveUpdateNotification(
@@ -1872,15 +1940,36 @@ class HyloLiveUpdateManager private constructor(
         }
 
         val notifId = approvalNotificationId(request.id)
-        val channelId = if (isRoutine) CHANNEL_ROUTINE_APPROVALS else CHANNEL_APPROVALS
-        val groupKey = if (isRoutine) GROUP_ROUTINE_APPROVALS else GROUP_CHAT_APPROVALS
-        val tapIntent = HyloSystemIntents.openSessionIntent(
-            context = context,
-            machineId = request.machineId,
-            profileName = resolvedProfile,
-            sessionId = request.sessionId,
-            title = title,
-        )
+        val browserHandoffPayload = request.payload as? ServerRequestPayload.BrowserHandoff
+        val channelId = when {
+            browserHandoffPayload != null -> CHANNEL_APPROVALS
+            isRoutine -> CHANNEL_ROUTINE_APPROVALS
+            else -> CHANNEL_APPROVALS
+        }
+        val groupKey = when {
+            browserHandoffPayload != null -> GROUP_CHAT_APPROVALS
+            isRoutine -> GROUP_ROUTINE_APPROVALS
+            else -> GROUP_CHAT_APPROVALS
+        }
+        val tapIntent = if (browserHandoffPayload != null) {
+            HyloSystemIntents.openBrowserHandoffIntent(
+                context = context,
+                machineId = request.machineId,
+                profileName = resolvedProfile,
+                sessionId = request.sessionId,
+                requestId = request.id,
+                browserSessionId = browserHandoffPayload.params.browserSessionId,
+                title = title,
+            )
+        } else {
+            HyloSystemIntents.openSessionIntent(
+                context = context,
+                machineId = request.machineId,
+                profileName = resolvedProfile,
+                sessionId = request.sessionId,
+                title = title,
+            )
+        }
         val contentIntent = HyloSystemIntents.activityPendingIntent(
             context = context,
             requestCode = notifId,
@@ -2052,6 +2141,21 @@ class HyloLiveUpdateManager private constructor(
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
+    }
+
+    private fun postNotificationSafely(notificationId: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        try {
+            notificationManager.notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked or notification policy blocked the post; ignore safely.
+        }
     }
 
     internal fun setPreferencesForTest(preferences: UserPreferences) {

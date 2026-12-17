@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.serialization.json.buildJsonObject
 import us.snakepit.hylo.core.protocol.HyloJson
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.network.BrowserStreamClientFactory
 import us.snakepit.hylo.core.network.ConnectionStatus
 import us.snakepit.hylo.core.network.GatewayNetworkError
@@ -115,6 +117,8 @@ import us.snakepit.hylo.core.protocol.SubagentRosterResult
 import us.snakepit.hylo.core.protocol.SubagentSteerParams
 import us.snakepit.hylo.core.protocol.SubagentSteerResult
 import us.snakepit.hylo.core.protocol.SubagentTailResult
+import us.snakepit.hylo.system.sync.HyloBackgroundSyncScheduler
+import us.snakepit.hylo.system.sync.HyloTeammateKeepAliveService
 import javax.inject.Inject
 
 @HiltViewModel
@@ -123,6 +127,8 @@ class HostControlViewModel private constructor(
     private val restClient: HermesGatewayRestClient,
     private val gatewaySessionEngine: GatewaySessionEngine,
     val browserStreamClientFactory: BrowserStreamClientFactory?,
+    private val appContext: Context?,
+    private val preferencesRepository: HyloPreferencesRepository?,
     @Suppress("UNUSED_PARAMETER") unusedConstructorTag: Boolean,
 ) : ViewModel() {
 
@@ -132,11 +138,15 @@ class HostControlViewModel private constructor(
         restClient: HermesGatewayRestClient,
         gatewaySessionEngine: GatewaySessionEngine,
         browserStreamClientFactory: BrowserStreamClientFactory,
+        @ApplicationContext context: Context,
+        preferencesRepository: HyloPreferencesRepository,
     ) : this(
         machineDao = machineDao,
         restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         browserStreamClientFactory = browserStreamClientFactory,
+        appContext = context,
+        preferencesRepository = preferencesRepository,
         unusedConstructorTag = false,
     )
 
@@ -144,11 +154,15 @@ class HostControlViewModel private constructor(
         machineDao: MachineDao,
         restClient: HermesGatewayRestClient,
         gatewaySessionEngine: GatewaySessionEngine,
+        appContext: Context? = null,
+        preferencesRepository: HyloPreferencesRepository? = null,
     ) : this(
         machineDao = machineDao,
         restClient = restClient,
         gatewaySessionEngine = gatewaySessionEngine,
         browserStreamClientFactory = null,
+        appContext = appContext,
+        preferencesRepository = preferencesRepository,
         unusedConstructorTag = true,
     )
 
@@ -1581,6 +1595,28 @@ class HostControlViewModel private constructor(
         _state.update { it.copy(selectedConfigCategory = category) }
         if (category == APP_NOTIFICATIONS_CATEGORY_KEY) {
             refreshNotificationRoutines()
+        }
+    }
+
+    fun applySystemReliabilityAction(action: SystemReliabilityAction) {
+        viewModelScope.launch {
+            when (action) {
+                is SystemReliabilityAction.SetKeepTeammateAlertsLive -> {
+                    runCatching { preferencesRepository?.setKeepTeammateAlertsLiveEnabled(action.enabled) }
+                    val ctx = appContext ?: return@launch
+                    if (action.enabled) {
+                        HyloTeammateKeepAliveService.start(ctx)
+                    } else {
+                        HyloTeammateKeepAliveService.stop(ctx)
+                    }
+                }
+
+                is SystemReliabilityAction.SetBackgroundPeriodicSyncEnabled -> {
+                    runCatching { preferencesRepository?.setBackgroundPeriodicSyncEnabled(action.enabled) }
+                    val ctx = appContext ?: return@launch
+                    runCatching { HyloBackgroundSyncScheduler.reconcile(ctx, action.enabled) }
+                }
+            }
         }
     }
 

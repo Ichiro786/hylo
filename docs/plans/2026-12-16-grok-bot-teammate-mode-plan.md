@@ -1,13 +1,13 @@
 # Hylo Teammate Mode (Grok-Bot Parity on Hermes Agent) — Implementation Plan
 
 *Created: 2026-12-16*  
-*Updated: 2026-12-16 (Updated after `v1.3.0` & `v1.4.0` — Phases 1, 2, 3A + Bot-First Mode & Chat Settings shipped)*  
-*Status: In Progress — Phases 1, 2, 3A + Bot-First Mode & Chat Settings Shipped (`v1.3.0`–`v1.4.0`); Phases 4, 5, and 3B Remaining*  
+*Updated: 2026-12-17 (Updated after `v1.5.0` — Phases 1, 2, 3A, 4, 5 + Bot Mode & Chat Settings shipped)*
+*Status: In Progress — Phases 1, 2, 3A, 4, 5 + Bot-First Mode & Chat Settings Shipped (`v1.3.0`–`v1.5.0`); Phase 3B and Wave 6 Voice Deferred*
 *Target Repos: `~/projects/Hylo` (`us.snakepit.hylo`, Android Kotlin/Compose, 7 modules, Room v5) + Hermes Gateway Webapp (`hermes webapp` / `hermes gateway`)*
 
 ---
 
-## 0. Current Progress & Remaining Roadmap (as of `v1.4.0`)
+## 0. Current Progress & Remaining Roadmap (as of `v1.5.0` + Phase 5C)
 
 ### Completed in `v1.3.0`
 - **Phase 1 — Persistent Teammate Threads & Routine Inbox Routing (`Chats` + `Agents`):**
@@ -33,21 +33,25 @@
   - Added `ChatSettingsSubScreen` under `Host > Config > Settings > Chat` featuring **Standard** vs **Bubbles** preview cards, **Dismiss keyboard after sending**, **Workspace location** header subtitle toggle (`~` path collapse vs. project name), **Stream replies** toggle (holding in-flight prose behind a `"Writing reply..."` pill until finished when off), **In New Chats** defaults (**Tool calls**, **Thinking**, **Fold finished turns**, **Link previews**, **Memory updates**), **Open links in Hylo** (Chrome Custom Tabs via `ChatUrlOpener` with browser fallback), and Group Room **Activity emoji** (`resolveRoomActivityEmoji`).
   - Added per-chat **Chat display** bottom sheet in active chats' top-right avatar overflow menu with 200-entry capped DataStore persistence (`ChatDisplayOverrides`) and **Reset to defaults** (`ChatSettingsPhase2Test`, `HyloDatabaseTest`).
 
+### Completed in `v1.5.0` (Shipped Alongside Teammate Mode)
+- **Phase 4 — Deterministic Standing Approval Rules ("Auto Review") & Cross-Bot Pings:**
+  - Added `approval_rules_v1` support (`/api/profiles/{name}/approval-rules`, `/compile`, `/simulate`), `ApprovalCard` armed-`Always` rule-scope preview, `Agents > [Profile] > Guardrails` (`ApprovalRulesSheet`), and teammate-branded `agent.ping` tool pill in `ChatThreadScreen`.
+- **Phase 5 — Pinned Living Boards & Multi-Profile Android 16 Presence (`:core:genui` + `:app/system`):**
+  - **5A Foundation:** WorkManager 2.10.1 catalog wiring, `GenUiLivingBoardRegistry` pinned scopes, `LivingBriefWidgetSnapshot` extractor, `HyloPreferencesRepository` Phase 5 prefs (`keepTeammateAlertsLiveEnabled`, `backgroundPeriodicSyncEnabled`, `cachedLivingBriefJson`), and signed intent builders (`openBrowserHandoffIntent`, `openTeammateIntent`, `openBoardIntent`, `openAndroid16SystemIntent`).
+  - **5B Pinned Boards UI:** `PinnedBoardsManager` persistence + snapshot cache, `GenUiBoardHost` `"Pin to Teammate"` / `"Pin to Today"` controls, `ActiveAgentHeroCard` Living Board drawer, `ChatsHub` Today pill/sheet in Classic and Bot Mode, and Phase 5 deep-link routing (`routePhaseFiveAction`).
+  - **5C Android 16 Presence, Tier 5A Sync/Keep-Alive & Home Widgets:** `LiveTurnStage.BROWSER_HANDOFF` progress + tap-to-open signed browser handoff alerts with zero one-tap actions; `HyloBackgroundSyncWorker` + `HyloBackgroundSyncScheduler` (15-min WorkManager periodic sync with `NetworkType.CONNECTED`); opt-in `HyloTeammateKeepAliveService` foreground keep-alive with stop action; **Android 16 System > BACKGROUND RELIABILITY** switches and **HOME SCREEN** widget pin rows; 48dp M3E XML `RemoteViews` **Teammates Quick-DM** and **Living Brief** widgets plus updated Quick Launcher / Recent Chats widgets, all using signed `EXTRA_INTERNAL_TOKEN` intents.
+- **Specific Routine vs. Live-Chat Notification Controls & Bot Mode Polish:**
+  - Per-routine notification mode/approval overrides, bot-mode header and interactive guide, and security/resilience hardening.
+- **Sign in with Nous Portal (Hermes Cloud Agents & Subscription Models):**
+  - First-class **"Sign in with Nous Portal"** onboarding and **Manage Hosts** flow (RFC 8252 PKCE via Chrome Custom Tab, Android Keystore token storage), cloud agent auto-discovery, and Nous subscription model / quota visibility.
+
 ### Remaining Work
-- **Phase 4 — Deterministic Standing Approval Rules ("Auto Review") & Cross-Bot Pings (`agent.ping`):**
-  - Hermes `/api/profiles/{name}/approval-rules` (`approval_rules.yaml` 4-tier evaluator + `/compile` + `/simulate`), `ApprovalCard` rule-scope preview on armed `Always`, `Agents > [Profile] > Guardrails` (`ApprovalRulesSheet`), and teammate-branded `agent.ping` tool pill in `ChatThreadScreen`.
-- **Phase 5 — Pinned Living Boards & Multi-Profile Android 16 Presence:**
-  - `GenUiBoardHost` `"Pin to Teammate"` / `"Pin to Today"` backed by existing `AgentProfileEntity.pinnedBoardId` + `GenUiLivingBoardRegistry` pinned scopes; multi-profile event attribution and `browser.handoff` notification flow in `HyloLiveUpdateManager`; **specific, actionable routine & background notifications** (replacing generic `"Scheduled routine update"` alerts with `@profile · Routine Name`, outcome, preview text, run-level dedup, and direct deep links); WorkManager / optional keep-alive background delivery (and optional future UnifiedPush/`ntfy` bridge); 48dp-compliant M3E `Teammates Quick-DM` + `Living Brief` Home Widgets (`HyloWidgets`).
 - **Phase 3B (Deferred / Experimental) — Show-Once Browser Workflow Capture ("Teach Routine"):**
   - `browser_record_v1` semantic DOM/AX recorder with fail-closed password/OTP/PII scrubbing, `Record` controls in `LiveBrowserSheet`, and Draft `SKILL.md` review sheet.
 - **Chat Settings Deferred Voice Controls (Wave 6 — Voice & Audio Stack):**
   - **Collapsed Voice Button** (`Voice message` / `Live voice`) and **Dictation** (`On this phone` / `Hermes`) once Hylo adds composer mic capture (`RECORD_AUDIO`), on-device STT, and Hermes `/api/audio/*` Live Voice streaming.
-- **Sign in with Nous Portal (Hermes Cloud Agents & Subscription Models):**
-  - Add a first-class **"Sign in with Nous Portal"** option in `OnboardingScreen` and **Manage Hosts** alongside self-hosted gateway URL entry (RFC 8252 PKCE via Chrome Custom Tab, hardware-backed Android Keystore token storage, singleflight refresh, and account sign-out/switching).
-  - Auto-discover and connect to the signed-in user's **Hermes Cloud agents / hosted gateways** (`/api/cloud/*` & Nous Portal directory) without manual URL or session-token entry.
-  - Surface **Nous Portal subscription models** and live plan/credit/top-up quota visibility (`nous_plan`, `nous_topup`, `nous_usage`, `nous_route`) across **Agents > Models** and the per-chat model picker.
-- **Hermes Gateway Companion Extensions:**
-  - Verify/ship companion backend support (`browser_handoff_v1`, `browser_stream_v1`, `event_triggers_v1`, optional `teammate_cron_delivery_v1`, and upcoming `approval_rules_v1`, `agent_ping_v1`, `browser_record_v1`) while keeping Hylo gracefully degraded on stock gateways.
+- **Hermes Gateway Companion Extensions (optional):**
+  - Verify/ship companion backend support (`browser_handoff_v1`, `browser_stream_v1`, `event_triggers_v1`, optional `teammate_cron_delivery_v1`, `approval_rules_v1`, `agent_ping_v1`, `browser_record_v1`) while keeping Hylo gracefully degraded on stock gateways.
 
 ---
 
@@ -321,7 +325,7 @@ export JAVA_HOME="$HOME/.jdks/ms-21.0.9" ANDROID_HOME="$HOME/Android/Sdk"
 
 ---
 
-### Phase 4: Deterministic Standing Approval Rules ("Auto Review") & Cross-Bot Pings (`Agents` + `Chats`) [REMAINING]
+### Phase 4: Deterministic Standing Approval Rules ("Auto Review") & Cross-Bot Pings (`Agents` + `Chats`) [DONE — `v1.5.0`]
 *(Sequenced ahead of Phase 3B because standing guardrails make Phases 1–3A genuinely usable day-to-day without notification fatigue.)*
 
 **Objective:** Allow trusted background routines and teammates to run smoothly without constant phone interruptions, while enforcing deterministic, prompt-injection-proof guardrails—and enabling lightweight cross-teammate consultation.
@@ -384,7 +388,7 @@ export JAVA_HOME="$HOME/.jdks/ms-21.0.9" ANDROID_HOME="$HOME/Android/Sdk"
 
 ---
 
-### Phase 5: Pinned Living Boards & Multi-Profile Android 16 Presence (`:core:genui` + `:app/system`) [REMAINING]
+### Phase 5: Pinned Living Boards & Multi-Profile Android 16 Presence (`:core:genui` + `:app/system`) [DONE — `v1.5.0`]
 **Objective:** Surface routine outputs and teammate state as live, glanceable native UI and reliable Android 16 notifications rather than buried chat logs.
 
 #### 5.1 Pinned Living Boards Inside Hylo (`:core:genui` + `:app`)
@@ -462,10 +466,10 @@ export JAVA_HOME="$HOME/.jdks/ms-21.0.9" ANDROID_HOME="$HOME/Android/Sdk"
 | **Phase 3A** | Unified Event Triggers (Webhook/Mail/GitHub) | Medium (HMAC router, dedup, framing, `/api/triggers/*`) | `Routines` `All \| Schedule \| Events` filter, trigger editor, delivery logs | Medium | **3rd** | **Done (`v1.3.0`)** |
 | **App Mode & Chat UX** | Bot/Classic modes + Chat Settings & per-chat display + Host polish | **None** | Room v5, `BotModeChatsContent`, `ChatSettingsSubScreen`, `ChatDisplaySettingsSheet`, Host/Shell polish | Low-Medium | **Companion** | **Done (`v1.4.0`)** |
 | **Phase 4** | Deterministic `approval_rules.yaml` + Guardrails UI + `agent.ping` | Medium (4-tier evaluator, `/compile`, `agent.ping` tool) | `ApprovalCard` rule preview, `Agents > Guardrails`, ping tool pill | Medium | **4th** | **Done (`v1.5.0`)** |
-| **Phase 5** | Pinned Living Boards + Multi-Profile Android 16 Presence + Widgets | Minimal (optional pinned-board sync + profile tag on events) | `HyloLiveUpdateManager` attribution, `GenUiBoardHost` pinning, `RemoteViews` widgets | Low-Medium | **5th** | **Remaining** |
+| **Phase 5** | Pinned Living Boards + Multi-Profile Android 16 Presence + Widgets | Minimal (optional pinned-board sync + profile tag on events) | `HyloLiveUpdateManager` attribution, `GenUiBoardHost` pinning, `RemoteViews` widgets, WorkManager sync + keep-alive service | Low-Medium | **5th** | **Done (`v1.5.0`)** |
 | **Phase 3B** | Show-Once Browser Recorder ("Teach Routine") | High (CDP DOM/AX observer, PII scrubber, `SKILL.md` synthesizer) | Record controls in `LiveBrowserSheet`, Draft Skill review sheet | High | **6th** | **Remaining (Deferred)** |
 | **Chat Voice Settings** | Collapsed Voice Button & Dictation modes | `/api/audio/*` Live Voice + server STT | Composer mic (`RECORD_AUDIO`), local STT, Wave 6 audio integration | Medium | **Wave 6** | **Remaining (Deferred)** |
 | **Nous Portal Sign-In** | Direct Nous Portal OAuth for Hermes Cloud agents & subscription models | Nous Portal OAuth + `/api/cloud/*` agent discovery & subscription model routing | Onboarding & Manage Hosts **Sign in with Nous Portal** (device code + Keystore), cloud agent auto-discovery, Nous subscription model & quota UI | Medium | **Next / Parallel** | **Done (`v1.5.0`)** |
 
-### Delivery Checkpoint (`v1.5.0`)
-Phases **1**, **2**, and **3A** landed in **`v1.3.0`**, followed in **`v1.4.0`** by **Bot Mode / Classic Mode**, **Chat Settings & Per-Chat Display Controls**, at-a-glance active-agent indicators, and Host control-plane polish, and in **`v1.5.0`** by **Phase 4** (`approval_rules_v1`, `ApprovalRulesSheet` Guardrails, `Always` scope preview, `agent.ping`), **Nous Portal Login & Hermes Cloud Agents**, **Specific Routine vs. Live-Chat Notification Controls**, **Bot Mode Header & Interactive Guide**, and security/resilience hardening. Remaining work includes **Phase 5** (pinned Living Boards + multi-profile Android 16 presence & Home Widgets) and deferred **Phase 3B** + **Wave 6 Voice/Dictation**.
+### Delivery Checkpoint (`v1.5.0` + Phase 5C)
+Phases **1**, **2**, and **3A** landed in **`v1.3.0`**, followed in **`v1.4.0`** by **Bot Mode / Classic Mode**, **Chat Settings & Per-Chat Display Controls**, at-a-glance active-agent indicators, and Host control-plane polish. In **`v1.5.0`** Hylo shipped **Phase 4** (`approval_rules_v1`, `ApprovalRulesSheet` Guardrails, `Always` scope preview, `agent.ping`), **Phase 5** (5A pinned-board scopes/prefs/signed intents, 5B Pinned Living Boards UI + deep-link routing, 5C `BROWSER_HANDOFF` Live Updates + Tier 5A WorkManager sync/opt-in keep-alive + 48dp M3E Teammates/Living Brief Home Widgets), **Nous Portal Login & Hermes Cloud Agents**, **Specific Routine vs. Live-Chat Notification Controls**, **Bot Mode Header & Interactive Guide**, and security/resilience hardening. Remaining work is deferred **Phase 3B** (show-once browser workflow capture) and **Wave 6 Voice/Dictation** (plus optional Hermes Gateway companion extensions).

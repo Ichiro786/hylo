@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -21,9 +22,12 @@ import us.snakepit.hylo.coil.HardenedCoilImageLoader
 import us.snakepit.hylo.core.database.dao.MachineDao
 import us.snakepit.hylo.core.database.dao.SessionSummaryDao
 import us.snakepit.hylo.core.database.entity.MachineEntity
+import us.snakepit.hylo.core.database.prefs.HyloPreferencesRepository
 import us.snakepit.hylo.core.network.di.GatewayEngineScope
 import us.snakepit.hylo.system.intent.HyloSystemIntents
 import us.snakepit.hylo.system.notifications.HyloLiveUpdateManager
+import us.snakepit.hylo.system.sync.HyloBackgroundSyncScheduler
+import us.snakepit.hylo.system.sync.HyloTeammateKeepAliveService
 import us.snakepit.hylo.system.widget.HyloWidgetUpdater
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -47,6 +51,9 @@ class HyloApplication : Application(), SingletonImageLoader.Factory {
     lateinit var liveUpdateManagerProvider: Provider<HyloLiveUpdateManager>
 
     @Inject
+    lateinit var preferencesRepositoryProvider: Provider<HyloPreferencesRepository>
+
+    @Inject
     @GatewayEngineScope
     lateinit var engineScope: CoroutineScope
 
@@ -67,6 +74,25 @@ class HyloApplication : Application(), SingletonImageLoader.Factory {
         }
         if (::engineScope.isInitialized) {
             HyloSystemIntents.warmInternalTokenAsync(this, engineScope)
+        }
+        if (::engineScope.isInitialized && ::preferencesRepositoryProvider.isInitialized) {
+            engineScope.launch {
+                try {
+                    val prefs = preferencesRepositoryProvider.get().preferences.first()
+                    HyloBackgroundSyncScheduler.reconcile(
+                        this@HyloApplication,
+                        prefs.backgroundPeriodicSyncEnabled,
+                    )
+                    HyloTeammateKeepAliveService.reconcile(
+                        this@HyloApplication,
+                        prefs.keepTeammateAlertsLiveEnabled,
+                    )
+                } catch (_: SecurityException) {
+                    // Foreground-service or WorkManager permission blocked; app boot must never crash.
+                } catch (_: Throwable) {
+                    // Best-effort background reconciliation on app boot.
+                }
+            }
         }
         if (::engineScope.isInitialized && ::machineDaoProvider.isInitialized) {
             engineScope.launch {

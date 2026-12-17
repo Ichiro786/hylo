@@ -81,6 +81,11 @@ sealed interface NotificationSettingsAction {
     data object ClearAllRoutineAlertOverrides : NotificationSettingsAction
 }
 
+sealed interface SystemReliabilityAction {
+    data class SetKeepTeammateAlertsLive(val enabled: Boolean) : SystemReliabilityAction
+    data class SetBackgroundPeriodicSyncEnabled(val enabled: Boolean) : SystemReliabilityAction
+}
+
 sealed interface ChatSettingsAction {
     data class SetChatStyle(val style: ChatStyle) : ChatSettingsAction
     data class SetDismissKeyboardOnSend(val enabled: Boolean) : ChatSettingsAction
@@ -219,6 +224,12 @@ object HostControlTestTags {
     const val APP_ANDROID16_ROW = "host_app_android16_row"
     const val APP_LIVE_UPDATES_ROW = "host_app_live_updates_row"
     const val APP_PIN_WIDGET_ROW = "host_app_pin_widget_row"
+    const val APP_PIN_TEAMMATES_WIDGET_ROW = "host_app_pin_teammates_widget_row"
+    const val APP_PIN_LIVING_BRIEF_WIDGET_ROW = "host_app_pin_living_brief_widget_row"
+    const val APP_PIN_RECENT_CHATS_WIDGET_ROW = "host_app_pin_recent_chats_widget_row"
+    const val APP_KEEP_ALERTS_LIVE_SWITCH = "host_app_keep_alerts_live_switch"
+    const val APP_BACKGROUND_SYNC_SWITCH = "host_app_background_sync_switch"
+    const val ANDROID16_SYSTEM_SCREEN = "host_android16_system_screen"
     const val APP_LINK_PREVIEWS_SWITCH = "host_app_link_previews_switch"
     const val APP_CRON_NOTIFICATIONS_SWITCH = "host_app_cron_notifications_switch"
     const val APP_NOTIFICATIONS_ROW = "host_app_notifications_row"
