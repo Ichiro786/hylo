@@ -2,6 +2,22 @@
 
 All notable changes to Hylo are documented in this file.
 
+## [1.6.0] - 2026-12-17
+
+### Added
+- **Pinned Living Boards (Phase 5.1)**:
+  - Added `"Pin to Teammate"`, `"Pin to Today"`, `"Unpin"`, `"Refresh"`, and `"Copy"` actions in `GenUiBoardHost`'s overflow menu with pinned status chips, optional shape customization, and synthetic `GenUiLivingBoardRegistry` scopes (`pinned::profile::<name>`, `pinned::today`) isolated from in-transcript `DuplicatePointer` ownership.
+  - Added `PinnedBoardsManager` persisting teammate pins to Room (`AgentProfileEntity.pinnedBoardId`), Today board pins and compact `LivingBriefWidgetSnapshot` JSON to DataStore (`HyloPreferencesRepository`), and best-effort `PUT /api/profiles/{name}/pinned-board` sync with graceful `404`/`405`/`501`/`-32601` fallback for stock Hermes Gateways.
+  - Mounted an expandable single-surface **Living Board** drawer inside `ActiveAgentHeroCard` (`Agents`) and a compact **Today** pill/icon button and bottom sheet in `ChatsHubScreen` (both Classic Mode and Bot Mode), with automatic in-place refresh on `cron.changed` and `sessions.changed` events and auto-dismissing 48dp `"Open"` discovery snackbars.
+- **Android 16 Presence, Signed Deep Links & Tier 5A Background Reliability (Phase 5.2)**:
+  - Added `LiveTurnStage.BROWSER_HANDOFF` with handoff-state preservation across live updates and signed tap-to-open `ACTION_OPEN_BROWSER_HANDOFF` alerts (zero one-tap notification actions) opening straight into `LiveBrowserSheet`, plus signed `ACTION_OPEN_TEAMMATE` and `ACTION_OPEN_BOARD` deep links verified via constant-time `EXTRA_INTERNAL_TOKEN` checks.
+  - Added WorkManager (`2.10.1`) periodic background sync (`HyloBackgroundSyncWorker` / `HyloBackgroundSyncScheduler`, 15-minute minimum interval, network-connected constraint) refreshing inbox unread counts (preserving cached badges while offline) and cached pinned Living Brief snapshots.
+  - Added opt-in **Keep teammate alerts live** foreground service (`HyloTeammateKeepAliveService`, `foregroundServiceType="dataSync"`) and **Periodic widget & inbox sync** toggles in **Host > Config > Settings > Android 16 System > BACKGROUND RELIABILITY** with immediate start/stop reconciliation and failure rollback.
+- **48dp Material 3 Expressive Home Screen Widgets (Phase 5.3)**:
+  - Added **Teammates Quick-DM** (`HyloTeammatesWidgetProvider`) rendering up to 4 pinned/active teammates in a symmetric 2x2 grid with live running dots, unread badges, and signed `ACTION_OPEN_TEAMMATE` tap targets (`>= 48dp`).
+  - Added **Living Brief** (`HyloLivingBriefWidgetProvider`) rendering up to 3 cached KPI metric pills and up to 3 checklist/summary lines from `LivingBriefWidgetSnapshot` with adaptive height line capping, fallback teammate-board routing (`isTodayBoard`), and signed `ACTION_OPEN_BOARD` tap-through (`>= 48dp`).
+  - Added WCAG-verified Light/Dark/Material You widget color tokens and pin actions for both new widgets in **Android 16 System > HOME SCREEN**.
+
 ## [1.5.0] - 2026-12-17
 
 ### Added
